@@ -9,6 +9,7 @@
  *     y del remito (alta, Validarremito, manage_remitos y _validarnumeroremito capturados el 29/10).
  */
 import { camposFormulario, numeroNormalizado, type CampoForm, type DatosCliente } from "@/lib/zomatik/np"
+import { CODIGOS_ARTICULO, claveMaterial } from "@/lib/control-ingresos/cruce"
 
 const r3 = (n: number) => Math.round(Number(n) * 1000) / 1000
 const TOL = 0.001
@@ -666,11 +667,16 @@ export const MSJ_COMPROBANTES_ILEGIBLES = "No se pudieron leer los comprobantes 
 //   crea el remito interno (RMI) de materia prima, que es lo que descuenta el stock. El robot se la salteaba.
 // ---------------------------------------------------------------------------
 
-/** Lo que descuenta un material: código de artículo de Zomatik, nombre y toneladas (el valor de `adescontar_<id>`). */
-export type MaterialMp = { codigo: string; nombre: string; toneladas: number }
+/**
+ * Lo que descuenta un material: código de artículo de Zomatik, nombre y toneladas (el valor de `adescontar_<id>` que se
+ * MANDA). Con la arena húmeda prendida (spec 2026-11-23), las filas de arena suman `propuesto` (lo que precargó Zomatik,
+ * en seco) y `humedad_pct` (la humedad usada; null = sin humedad confiable, se mandó lo de Zomatik).
+ */
+export type MaterialMp = { codigo: string; nombre: string; toneladas: number; propuesto?: number; humedad_pct?: number | null }
 
 export type FormularioMp =
-  | { ok: true; campos: CampoForm[]; materiales: MaterialMp[]; multipart: boolean }
+  /** `camposMaterial[i]`: el nombre del `adescontar_<id>` de `materiales[i]` */
+  | { ok: true; campos: CampoForm[]; materiales: MaterialMp[]; camposMaterial: string[]; multipart: boolean }
   /** `sin_composicion`: el artículo no tiene composición en Zomatik. `formato`: la pantalla no es la capturada. */
   | { ok: false; motivo: "sin_composicion" | "formato"; mensaje: string }
 
@@ -705,6 +711,7 @@ export function formularioMpOf(html: string, codigoOf: number): FormularioMp {
   if (invalido) return mal(`${invalido.nombre} vale "${invalido.valor}", no un número mayor que 0`)
   // El detalle de cada material: la fila de su input (código de artículo · nombre · cantidad · input)
   const materiales: MaterialMp[] = []
+  const camposMaterial: string[] = []
   for (const tr of forms[0].match(/<tr\b(?:(?!<tr\b)[\s\S])*?<\/tr>/gi) ?? []) {
     const ids = [...tr.matchAll(/name\s*=\s*["']?(adescontar_\d+)/gi)].map((m) => m[1])
     if (!ids.length) continue
@@ -713,9 +720,81 @@ export function formularioMpOf(html: string, codigoOf: number): FormularioMp {
     const nombre = (celdas[1] ?? "").replace(/:\s*$/, "").trim()
     if (ids.length !== 1 || !campo || !/^\d{3,}$/.test(celdas[0] ?? "") || !nombre) return mal("una fila de material no trae código de artículo y nombre")
     materiales.push({ codigo: celdas[0], nombre, toneladas: Number(campo.valor) })
+    camposMaterial.push(campo.nombre)
   }
-  if (materiales.length !== aDescontar.length) return mal("los materiales no vienen uno por fila")
-  return { ok: true, campos: f.orden, materiales, multipart: esMultipart(limpio, /ordenfabricacioncompo/i) }
+  if (materiales.length !== aDescontar.length || new Set(camposMaterial).size !== aDescontar.length) return mal("los materiales no vienen uno por fila")
+  return { ok: true, campos: f.orden, materiales, camposMaterial, multipart: esMultipart(limpio, /ordenfabricacioncompo/i) }
+}
+
+// ---------------------------------------------------------------------------
+// Arena húmeda (docs/specs/2026-11-23-of-arena-humeda.md). La arena entra al stock de Zomatik con el peso húmedo del
+// remito del proveedor, pero la composición del artículo descuenta arena SECA: el stock de arena crece de más. Con la
+// llave prendida (ZOMATIK_OF_ARENA_HUMEDA=1) el robot manda, SOLO en las filas de arena, lo de Zomatik × (1 + humedad),
+// con la humedad real de los despachos de la OF. Todo lo demás, sin tocar.
+// ---------------------------------------------------------------------------
+
+export type ClaveArena = "arena_fina" | "arena_0_6"
+/** Los artículos de arena de Zomatik (los de `CODIGOS_ARTICULO`): 10000004 CCTS ARENA ESPECIAL, 10000001 CCTS PIEDRA 06. */
+export const ARENAS_ZOMATIK: Readonly<Record<string, ClaveArena>> = Object.fromEntries(
+  Object.entries(CODIGOS_ARTICULO).filter(([, c]) => c === "arena_fina" || c === "arena_0_6"),
+) as Record<string, ClaveArena>
+/** Humedad máxima que se acepta (fracción). Más que esto (o 0, o nada) es "sin humedad": va lo de Zomatik. */
+export const HUMEDAD_MAX = 0.2
+/** La humedad de cada arena en los despachos de la OF, en fracción (0,05 = 5 %); null o ausente = no se sabe. */
+export type HumedadArena = Partial<Record<ClaveArena, number | null>>
+
+/**
+ * La humedad de cada arena con lo que descontó nuestro sistema en los despachos de la OF (`dispatch_materials`):
+ * Σ húmedo / Σ seco − 1, o sea la humedad de cada despacho ponderada por los kg secos. Es el mismo factor con el que el
+ * despacho descontó nuestro stock (kg_humedo = kg_seco × (1 + humedad)). Solo filas con los dos pesos > 0. El material
+ * se reconoce por el nombre (`claveMaterial`: "Arena Fina", "Arena Trituración 0/6"…). Redondeada a 0,01 %.
+ */
+export function humedadDeConsumos(filas: { nombre: string; seco: number | null | undefined; humedo: number | null | undefined }[]): HumedadArena {
+  const suma: Partial<Record<ClaveArena, { seco: number; humedo: number }>> = {}
+  for (const f of filas) {
+    const clave = claveMaterial(f.nombre)
+    if (clave !== "arena_fina" && clave !== "arena_0_6") continue
+    const seco = Number(f.seco)
+    const humedo = Number(f.humedo)
+    if (!(seco > 0) || !(humedo > 0) || !Number.isFinite(seco) || !Number.isFinite(humedo)) continue
+    const s = (suma[clave] ||= { seco: 0, humedo: 0 })
+    s.seco += seco
+    s.humedo += humedo
+  }
+  const out: HumedadArena = {}
+  for (const [clave, s] of Object.entries(suma) as [ClaveArena, { seco: number; humedo: number }][]) out[clave] = Math.round((s.humedo / s.seco - 1) * 10_000) / 10_000
+  return out
+}
+
+/** ¿Sirve la humedad? Un número mayor que 0 y hasta 20 %. */
+export const humedadValida = (h: unknown): h is number => typeof h === "number" && Number.isFinite(h) && h > 0 && h <= HUMEDAD_MAX
+
+export const msjArenaSinHumedad = (nombres: string[]) =>
+  `Arena sin humedad confiable en los despachos de la OF: se mandó lo que propone Zomatik (${nombres.join(", ")}).`
+
+/**
+ * Corrige SOLO las filas de arena de la pantalla "Composicion": valor de Zomatik × (1 + humedad), en toneladas con 3
+ * decimales (kg). Los demás campos (nombres, orden, cemento, piedras, aditivos, `ordenfabricacion`, `fparam`) quedan
+ * como vinieron. Sin humedad confiable para esa arena: el valor de Zomatik, y la fila queda con `humedad_pct: null`.
+ */
+export function corregirArena(f: { campos: CampoForm[]; materiales: MaterialMp[]; camposMaterial: string[] }, humedad: HumedadArena): { campos: CampoForm[]; materiales: MaterialMp[]; sinHumedad: string[] } {
+  const nuevos = new Map<string, string>()
+  const sinHumedad: string[] = []
+  const materiales = f.materiales.map((m, i) => {
+    const clave = ARENAS_ZOMATIK[m.codigo]
+    if (!clave) return m
+    const h = humedad[clave]
+    // En kg enteros (el 1e-6 evita que 0,95 × 1,03 = 0,97849999… redondee para abajo)
+    const valor = humedadValida(h) ? (Math.round(m.toneladas * (1 + h) * 1000 + 1e-6) / 1000).toFixed(3) : null
+    if (valor === null || !(Number(valor) > 0)) {
+      sinHumedad.push(m.nombre)
+      return { ...m, propuesto: m.toneladas, humedad_pct: null }
+    }
+    nuevos.set(f.camposMaterial[i], valor)
+    return { ...m, toneladas: Number(valor), propuesto: m.toneladas, humedad_pct: Math.round(h! * 10_000) / 100 }
+  })
+  const campos = f.campos.map((c) => (nuevos.has(c.nombre) ? { nombre: c.nombre, valor: nuevos.get(c.nombre)! } : c))
+  return { campos, materiales, sinHumedad }
 }
 
 /** Un remito interno del listado: su código, "RMI 0001-00006857" sin el prefijo, la fecha y la OF a la que está ligado. */
@@ -801,9 +880,15 @@ export const msjMpCambioDespachos = (of: string) => `Se anularon o editaron desp
 /** Se suma si la fila ya tenía la marca de un envío que se cortó (pudo llegar a Zomatik). */
 export const MSJ_MP_ENVIO_CORTADO = " (se había mandado la materia prima y se cortó: mirá primero si ya tiene su remito interno)"
 
-/** "CCTS ARENA ESPECIAL (10000004): 0,93 t · …": el detalle de lo descontado, para Actividad. */
+/**
+ * "CCTS ARENA ESPECIAL (10000004): 0,93 t · …": el detalle de lo descontado, para Actividad. Una arena corregida por la
+ * humedad dice además "(Zomatik 0,93 t + 5,2 % de humedad)"; una sin humedad, "(sin humedad: lo de Zomatik)".
+ */
 export function textoMateriales(ms: MaterialMp[]): string {
-  return ms.map((m) => `${m.nombre} (${m.codigo}): ${String(Math.round(m.toneladas * 1000) / 1000).replace(".", ",")} t`).join(" · ")
+  const t = (x: number) => String(Math.round(x * 1000) / 1000).replace(".", ",")
+  const arena = (m: MaterialMp) =>
+    m.propuesto === undefined ? "" : m.humedad_pct == null ? " (sin humedad: lo de Zomatik)" : ` (Zomatik ${t(m.propuesto)} t + ${String(m.humedad_pct).replace(".", ",")} % de humedad)`
+  return ms.map((m) => `${m.nombre} (${m.codigo}): ${t(m.toneladas)} t${arena(m)}`).join(" · ")
 }
 
 // "Continuar" del remito sin los pendientes de la NP (20/11, NP 0001-00001201): la NP volvió a "por autorizar"

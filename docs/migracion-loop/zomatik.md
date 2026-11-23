@@ -2188,3 +2188,10 @@ de las OF del robot (~72 t de cemento) y nadie se enteró en una semana.
 - **Cuándo:** pg_cron `control-despacho-lectura`, 05:42 y 06:42 de Argentina, y "Actualizar ahora" en Control de stock.
   Con el turno del robot.
 - **Ningún grupo de escritura cambia.** No toca `z1-*` ni el robot de las OF.
+
+## 33. Arena húmeda en la materia prima de la OF (23/11/2026) — cambia 30 ("Lo que no entra")
+
+Spec: `docs/specs/2026-11-23-of-arena-humeda.md`. Llave `ZOMATIK_OF_ARENA_HUMEDA=1` (env, **apagada**). Con la llave,
+en la pantalla "Composicion" solo las filas de arena (10000004, 10000001) van × (1 + humedad), con la humedad de los
+despachos del remito (Σ `wet_quantity` / Σ `dry_quantity` − 1). Sin humedad confiable (nada, 0, > 20 %): lo de Zomatik y
+"sin humedad" en `of_mp_mensaje`. `of_mp_detalle` suma `propuesto` y `humedad_pct` en las arenas. Sin cambios de base.

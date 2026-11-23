@@ -36,7 +36,7 @@ import { diaAR, hoyAR, quedaTiempo } from "@/lib/zomatik/np"
 import { PASO_MP, descontarMpOf, elegirNumeroRemito, errorInterno, generarOf, generarRemito, remitirOf, remitoAManoEnNp, type LlaveZ1, type ResultadoZ1 } from "@/lib/zomatik/z1-robot"
 import {
   MAX_SIN_STOCK, MSJ_MP_ENVIO_CORTADO, cambiosDespachos, entregaRemito, marcaOfSuelta, marcaZ1, msjDosRemitos, msjMpCambioDespachos, msjMpRemitoAMano, msjRemitoAMano, observacionesRemito, planificarRemitos, textoCambio, textoMateriales, ultimosDias,
-  type DespachoZ1, type MaterialMp, type NpZ1, type RemitoNuestro,
+  type DespachoZ1, type MaterialMp, type NpZ1, type RemitoNuestro, humedadDeConsumos, type HumedadArena,
 } from "@/lib/zomatik/z1"
 import type { NavegadorNp } from "@/lib/zomatik/np-robot"
 import { PASO_SIN_AUTORIZAR } from "@/lib/zomatik/np-servidor"
@@ -287,6 +287,40 @@ export type DependenciasZ1 = {
   ajuste?: Partial<DependenciasAjuste>
   /** Aviso a Bautista y Juan cuando la materia prima de una OF queda sin descontar (sin esto, `avisarMpOf`) */
   avisarMp?: (sb: SB, titulo: string, lineas: string[]) => Promise<{ enviado: boolean; motivo?: string }>
+  /** Arena húmeda en la materia prima de la OF (spec 2026-11-23). Sin esto, `llaveArenaHumeda()` (la variable de entorno). */
+  arenaHumeda?: boolean
+}
+
+/**
+ * Llave de la arena húmeda (spec 2026-11-23): `ZOMATIK_OF_ARENA_HUMEDA=1` en Vercel. APAGADA por defecto: sin la
+ * variable (o con otro valor) la materia prima de la OF manda lo que propone Zomatik, como antes.
+ */
+export const llaveArenaHumeda = (): boolean => process.env.ZOMATIK_OF_ARENA_HUMEDA === "1"
+
+/**
+ * La humedad de cada arena en los despachos de un remito (`zomatik_remito_despachos` → `dispatch_materials`), con lo
+ * que nuestro sistema descontó en cada despacho (Σ húmedo / Σ seco − 1: `humedadDeConsumos`). Solo lectura, sin joins.
+ * Si la base falla: {} (sin humedad → va lo de Zomatik, como antes) y queda en el log.
+ */
+export async function humedadArenaDeRemito(sb: SB, remitoId: string): Promise<HumedadArena> {
+  try {
+    const { data: links, error: e1 } = await sb.from("zomatik_remito_despachos").select("dispatch_id").eq("remito_id", remitoId)
+    if (e1) throw e1
+    const ids = [...new Set(((links as { dispatch_id: string }[]) || []).map((l) => l.dispatch_id))]
+    if (!ids.length) return {}
+    const { data: dm, error: e2 } = await sb.from("dispatch_materials").select("dispatch_id, material_id, quantity, dry_quantity, wet_quantity").in("dispatch_id", ids)
+    if (e2) throw e2
+    const filas = (dm as { material_id: string; quantity: number | null; dry_quantity: number | null; wet_quantity: number | null }[]) || []
+    const mids = [...new Set(filas.map((f) => f.material_id))]
+    if (!mids.length) return {}
+    const { data: mats, error: e3 } = await sb.from("materials").select("id, name").in("id", mids)
+    if (e3) throw e3
+    const nombre = new Map(((mats as { id: string; name: string }[]) || []).map((m) => [m.id, m.name]))
+    return humedadDeConsumos(filas.map((f) => ({ nombre: nombre.get(f.material_id) || "", seco: f.dry_quantity, humedo: f.wet_quantity ?? f.quantity })))
+  } catch (e) {
+    console.error("[zomatik-z1] humedad de la arena:", (e as Error)?.message)
+    return {}
+  }
 }
 export const DEPENDENCIAS_Z1: DependenciasZ1 = { navegador: navegadorZ1, avisar: avisarGerenciales, robot: { generarOf, descontarMpOf, remitirOf, generarRemito, elegirNumeroRemito, autorizarNp, remitoAManoEnNp }, avisarError: avisarErrorZomatik, avisarMp: avisarMpOf }
 
@@ -469,6 +503,7 @@ export async function procesarZ1(o: { usuario: string; inicio: number; pedidoId?
   // Materia prima de la OF (19/11): solo con su migración. Sin ella no se piden ni se escriben sus columnas
   const conMp = await hayMigracionMp(sb)
   const avisarMp = dep.avisarMp ?? avisarMpOf
+  const arenaHumeda = dep.arenaHumeda ?? llaveArenaHumeda()
   const columnas = conMp ? `${COLUMNAS_REMITO}, ${COLUMNAS_MP}` : COLUMNAS_REMITO
   /**
    * OF viejas para regularizar (spec 3.4): lo que marca el script. Filas que NO están en curso (ya cerradas, o frenadas
@@ -570,7 +605,9 @@ export async function procesarZ1(o: { usuario: string; inicio: number; pedidoId?
       r.of_mp_at = marca
     }
     const desde = [String(r.fecha), r.of_foto_dia].filter((y): y is string => !!y).sort()[0]
-    const res0 = await dep.robot.descontarMpOf(nav, { codigo: r.of_codigo, numero: r.of_numero, deposito: x.deposito, desde, yaEnviado: !!r.of_mp_at }, { hoy: hoyAR(), alPaso: alPasoMp })
+    // Arena húmeda (spec 2026-11-23): solo con la llave y si todavía no se mandó (con la marca puesta solo se cuenta)
+    const humedadArena = arenaHumeda && !r.of_mp_at ? await humedadArenaDeRemito(sb, r.id) : null
+    const res0 = await dep.robot.descontarMpOf(nav, { codigo: r.of_codigo, numero: r.of_numero, deposito: x.deposito, desde, yaEnviado: !!r.of_mp_at, ...(humedadArena ? { humedadArena } : {}) }, { hoy: hoyAR(), alPaso: alPasoMp })
     if (falloBase) throw falloBase
     if (marcaNegada) return cambio("La materia prima de la OF ya tenía la marca de un envío, o la fila cambió: no se mandó nada")
     const laOf = r.of_numero || "OF"
