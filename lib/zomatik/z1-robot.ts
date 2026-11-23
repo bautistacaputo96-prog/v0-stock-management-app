@@ -26,7 +26,7 @@ import {
   formularioRemito, itemsRemito, listaOf, listadoOf, listadoRemitos, MSJ_COMPROBANTES_ILEGIBLES, msjRemitoAMano, numeroRemitoLibre, ofNuevas, opcionDeSelect, paginadoDe,
   registrosTotal, remitosAjenos, siguienteNumeroRemito, tieneDeposito,
   tieneTransporte, formularioMpOf, listadoRmi, rmiDeOf, rmiEnOrden, rmiLlegaHasta, tieneRmiDeMp, type FilaOf, type MaterialMp, type RemitoNuestro,
-  corregirArena, msjArenaSinHumedad, type HumedadArena,
+  arenaDelSistema, msjArenaZomatik, type ConsumoArena,
 } from "@/lib/zomatik/z1"
 import type { NavegadorNp, RespuestaNav } from "@/lib/zomatik/np-robot"
 import { MSJ_NP_NO_AJUSTADA, comprobantesDeNp } from "@/lib/zomatik/ajuste"
@@ -334,10 +334,11 @@ export type DatosMpOf = {
   /** La fila ya tiene la marca de un envío anterior (pudo llegar a Zomatik): solo se cuenta, NUNCA se manda otra vez */
   yaEnviado: boolean
   /**
-   * Arena húmeda (spec 2026-11-23): solo viene con la llave prendida (ZOMATIK_OF_ARENA_HUMEDA=1). Con esto, las filas de
-   * arena se mandan × (1 + humedad); una arena sin humedad confiable, con lo de Zomatik. Sin esto, todo como antes.
+   * Arena del sistema (spec 2026-11-23): solo viene con la llave prendida (ZOMATIK_OF_ARENA_SISTEMA=1). Las filas de
+   * arena se mandan con lo que descontó nuestro stock (`arenaDelSistema`); null = no se pudo leer (va lo de Zomatik).
+   * Sin este campo, todo como antes.
    */
-  humedadArena?: HumedadArena
+  arenaSistema?: ConsumoArena | null
 }
 
 /** Días para atrás que pide la búsqueda por fechas de remitos internos, para ver que llega antes de `desde`. */
@@ -375,7 +376,7 @@ async function contarRmi(nav: NavegadorNp, numero: string, desde: string, hoy: s
 
 /**
  * Manda "Continuar" de la pantalla "Composicion" de la OF. `campos`: los que trajo la pantalla, en su orden; con la
- * arena húmeda prendida, las filas de arena con su valor corregido (`corregirArena`), el resto sin tocar.
+ * llave de la arena del sistema, las filas de arena con lo que descontó nuestro stock (`arenaDelSistema`), el resto sin tocar.
  */
 async function enviarMp(nav: NavegadorNp, codigoOf: number, multipart: boolean, campos: CampoForm[], boundary: string): Promise<RespuestaNav> {
   if (multipart) {
@@ -394,8 +395,8 @@ async function enviarMp(nav: NavegadorNp, codigoOf: number, multipart: boolean, 
  *      mandar (sin composición: con ese texto).
  *   4. `alPaso(PASO_MP, { mp })` ANTES del POST: quien llama pone la marca en la base en una sola sentencia y, si no la
  *      pudo poner (otro proceso ya la puso, o la fila cambió), tira y no se manda nada.
- *   5. POST con los mismos campos y valores de la pantalla (con `humedadArena`, la arena × (1 + humedad): spec
- *      2026-11-23), y se vuelve a contar: exactamente uno más → ok.
+ *   5. POST con los mismos campos y valores de la pantalla (con `arenaSistema`, la arena con lo que descontó nuestro
+ *      stock: spec 2026-11-23), y se vuelve a contar: exactamente uno más → ok.
  * NUNCA se manda dos veces: con `yaEnviado` (la marca de un intento anterior) solo se cuenta; si el remito interno no
  * está, "revisar" (no se sabe si el envío llegó). La respuesta del POST no está capturada: no se usa para decidir.
  * "pendiente" (otra sucursal, red o sesión, o una FIN sin remitos internos) cuenta para el tope (`sinStock`). Un listado
@@ -429,9 +430,9 @@ export async function descontarMpOf(nav: NavegadorNp, d: DatosMpOf, o: OpcionesZ
     if (sucursalDe(pag.html) !== SUCURSAL_REBUCRET) return pendiente(`La pantalla de materia prima de la ${ofTexto} vino de otra sucursal (otro sistema la cambió). No se mandó nada.`, recorte(pag.html))
     const f = formularioMpOf(pag.html, codigo)
     if (!f.ok) return revisar(f.motivo === "sin_composicion" ? `${f.mensaje} (${ofTexto})` : f.mensaje, recorte(pag.html))
-    // Arena húmeda (solo con la llave): cambia el valor de las filas de arena; nombres y demás campos, iguales
-    const c = d.humedadArena ? corregirArena(f, d.humedadArena) : { campos: f.campos, materiales: f.materiales, sinHumedad: [] as string[] }
-    const nota = c.sinHumedad.length ? msjArenaSinHumedad(c.sinHumedad) : null
+    // Arena del sistema (solo con la llave): cambia el valor de las filas de arena; nombres y demás campos, iguales
+    const c = d.arenaSistema !== undefined ? arenaDelSistema(f, d.arenaSistema) : { campos: f.campos, materiales: f.materiales, notas: [] as string[] }
+    const nota = c.notas.length ? msjArenaZomatik(c.notas) : null
     await aRebucret(nav)
     // La marca, ANTES de mandar: si quien llama no la puede poner, tira y no sale nada
     await marcar(PASO_MP, { mp: c.materiales })
