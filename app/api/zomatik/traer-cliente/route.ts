@@ -8,7 +8,7 @@
  */
 import { NextResponse } from "next/server"
 import { exigirSesion, modoPruebaLocal, respuestaModoLocal, respuestaError, registrarActividad } from "@/lib/auth/servidor"
-import { puedeCon } from "@/lib/permisos"
+import { puedeCon, puedeVincularDesdePedido } from "@/lib/permisos"
 import { traerCliente } from "@/lib/zomatik/traer"
 import { olvidarClientes } from "@/lib/clientes-datos"
 
@@ -26,6 +26,9 @@ export async function POST(req: Request) {
     const codigo = Number(body?.codigo)
     const plantId = typeof body?.plantId === "string" && /^[0-9a-f-]{36}$/i.test(body.plantId) ? body.plantId : null
     const vincularA = typeof body?.vincularA === "string" && /^[0-9a-f-]{36}$/i.test(body.vincularA) ? body.vincularA : null
+    // «Sí, vincularlo» (30/11, Bautista): solo quien puede programar
+    if (vincularA && !puedeVincularDesdePedido(r.sesion.usuario))
+      return NextResponse.json({ error: "Vincular un cliente con Zomatik es de quien programa. Pedíselo a Programación." }, { status: 403 })
     const res = await traerCliente({ codigo, plantId, usuario: r.sesion.usuario.name, vincularA, crearNuevo: body?.crearNuevo === true })
     if (!res.ok) return NextResponse.json({ error: res.error, cliente: res.cliente, parecidos: res.parecidos }, { status: res.status })
     olvidarClientes()
