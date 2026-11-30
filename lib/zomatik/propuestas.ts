@@ -8,8 +8,8 @@
  * Fórmulas: el artículo que aparece en los remitos de los mismos días y clientes, con su %. Proyectos: la obra.
  * Los clientes genéricos de Zomatik (mostrador, consumidor final, varios) se marcan y no se proponen.
  */
-import { nombreNormalizado, soloDigitos, cuitValido } from "@/lib/zomatik/parseo"
-import { yaEstaEnRebucret, proponerFormulas } from "@/lib/zomatik/vinculos"
+import { nombreNormalizado, soloDigitos, cuitValido, parecidoNombres, tokensNombre } from "@/lib/zomatik/parseo"
+import { yaEstaEnRebucret, proponerFormulas, unicoQueContiene, zomatikActivo, compararCuit } from "@/lib/zomatik/vinculos"
 import {
   DESDE_CRUCE,
   agregarDia,
@@ -24,6 +24,7 @@ import {
   proponerClientesConCruce,
   proponerFormulasConCruce,
   proponerProyectosConCruce,
+  puntaje,
   puntajeFechas,
   sumarDias,
   textoEvidencia,
@@ -33,6 +34,8 @@ import {
   type Despacho,
   type DiasPlanta,
   type Evidencia,
+  type PropuestaC,
+  type ClienteZomatikC,
   type RemitoDia,
 } from "@/lib/zomatik/cruce"
 
@@ -120,6 +123,55 @@ function senales(ctx: ReturnType<typeof contexto>, d: DatosCruce): Ajuste {
 
 export type Candidato = { codigo: number; nombre: string; evidencia: string; confianza: Confianza }
 
+const PARECIDO_BUENO = 0.66
+const CONTENIDO = "todas las palabras del nombre están en el de Zomatik"
+
+/**
+ * Nombre contenido (caso «Juan Pereyra» ↔ «JUAN CRUZ PEREYRA ELCANO», 30/11/2026). Si un solo cliente ACTIVO de Zomatik
+ * tiene todas las palabras del nuestro (de 3 letras o más, al menos 2), es la propuesta principal, con confianza media
+ * como mínimo, por encima de un candidato de nombre poco parecido (por fechas o por una palabra suelta). Se respeta la
+ * propuesta que ya había si es por CUIT igual o con un nombre que se parece bien, y no se propone si los CUIT válidos
+ * son distintos. Si ese código ya es de OTRO cliente nuestro, no se esconde: va aparte (no entra en `propC`, no se
+ * confirma) con el aviso para unificar. Cambia `propC` en el lugar; devuelve los de "ya vinculado a otro".
+ */
+function nombreContenido(
+  d: DatosCruce,
+  ctx: ReturnType<typeof contexto>,
+  sinRevisar: DatosCruce["clientes"],
+  propC: Map<string, PropuestaC<ClienteZomatikC>>,
+  ajuste: Ajuste,
+): Map<string, { p: PropuestaC<ClienteZomatikC>; vinculado_a: { id: string; name: string } }> {
+  const zActivos = d.zcli.filter((z) => zomatikActivo(z) && !esGenerico(z.razon_social))
+  const duenoDe = new Map(d.clientes.filter((c) => c.zomatik_codigo != null).map((c) => [c.zomatik_codigo as number, c]))
+  const out = new Map<string, { p: PropuestaC<ClienteZomatikC>; vinculado_a: { id: string; name: string } }>()
+  for (const c of sinRevisar) {
+    const u = unicoQueContiene(c, zActivos)
+    if (!u) continue
+    const dueno = duenoDe.get(u.codigo)
+    if (dueno?.id === c.id || compararCuit(c.cuit, u.cuit) === "distinto") continue
+    const p = propC.get(c.id)
+    if (p && p.candidato.codigo !== u.codigo) {
+      const par = Math.max(parecidoNombres(c.name, p.candidato.razon_social), parecidoNombres(c.razon_social, p.candidato.razon_social))
+      if (par >= PARECIDO_BUENO || compararCuit(c.cuit, p.candidato.cuit) === "igual") continue
+    }
+    // Otro de los nuestros ya lo lleva propuesto (no baja): un código, un cliente nuestro
+    if (!dueno && [...propC].some(([id, q]) => id !== c.id && q.candidato.codigo === u.codigo && q.confianza !== "baja")) continue
+    if (p && p.candidato.codigo === u.codigo && p.confianza !== "baja") continue
+    const zu: ClienteZomatikC = { codigo: u.codigo, razon_social: u.razon_social, cuit: u.cuit, remitos_12m: remitos12(u) }
+    const e = cruzar(ctx.remPorCliente.get(nombreNormalizado(u.razon_social)) || vacio, ctx.porCliente.get(c.id) || vacio)
+    const tokens = tokensNombre(c.name).filter((t) => t.length > 2).length
+    const a = ajuste(c.id, zu, e, confianza(e, 1, tokens))
+    const evidencia = a.texto ? `${textoEvidencia(e)}; ${a.texto}` : textoEvidencia(e)
+    if (dueno) {
+      // La pantalla muestra «ya está vinculado a «X»: ¿son el mismo? Unificar» (lleva a Duplicados)
+      out.set(c.id, { p: { candidato: zu, confianza: "media", motivo: CONTENIDO, evidencia, puntaje: 0 }, vinculado_a: { id: dueno.id, name: dueno.name } })
+      continue
+    }
+    propC.set(c.id, { candidato: zu, confianza: a.confianza === "baja" ? "media" : a.confianza, motivo: CONTENIDO, evidencia, puntaje: puntaje(e, 1) })
+  }
+  return out
+}
+
 export function armarPropuestas(d: DatosCruce) {
   const ctx = contexto(d)
   const zValidos = d.zcli.filter((z) => !z.estado || /activ/i.test(z.estado))
@@ -132,6 +184,7 @@ export function armarPropuestas(d: DatosCruce) {
   // ── Clientes ──
   const sinRevisar = ctx.activos.filter((c) => !c.zomatik_vinculo)
   const propC = proponerClientesConCruce(sinRevisar, zLibres, ctx.porCliente, ctx.remPorCliente, ajuste)
+  const deOtro = nombreContenido(d, ctx, sinRevisar, propC, ajuste)
   const dup = duplicadosNuestros(d.clientes)
   const nDesp = new Map<string, number>()
   for (const x of d.despachos) if (x.client_id && x.fecha >= DESDE_CRUCE) nDesp.set(x.client_id, (nDesp.get(x.client_id) || 0) + 1)
@@ -155,7 +208,8 @@ export function armarPropuestas(d: DatosCruce) {
   }
   const filasC = ctx.activos.map((c) => {
     const z = c.zomatik_codigo != null ? ctx.zPorCod.get(c.zomatik_codigo) : null
-    const p = propC.get(c.id)
+    const otro = deOtro.get(c.id)
+    const p = otro?.p || propC.get(c.id)
     const pz = p ? ctx.zPorCod.get(p.candidato.codigo) : null
     return {
       id: c.id,
@@ -167,7 +221,7 @@ export function armarPropuestas(d: DatosCruce) {
       zomatik_codigo: c.zomatik_codigo ?? null,
       zomatik_nombre: z?.razon_social || null,
       duplicado: dup.get(c.id) || null,
-      propuesta: p ? { codigo: p.candidato.codigo, nombre: p.candidato.razon_social, cuit: pz?.cuit || null, confianza: p.confianza, motivo: p.motivo, evidencia: p.evidencia } : null,
+      propuesta: p ? { codigo: p.candidato.codigo, nombre: p.candidato.razon_social, cuit: pz?.cuit || null, confianza: p.confianza, motivo: p.motivo, evidencia: p.evidencia, ya_vinculado_a: otro?.vinculado_a || null } : null,
       candidatos: c.zomatik_vinculo ? [] : porFechas(c.id, p?.candidato.codigo ?? null),
     }
   })

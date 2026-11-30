@@ -36,6 +36,16 @@ export async function GET() {
     const gerenciales = new Set(((usuarios.data as { name: string; tipo: string | null }[] | null) || []).filter((x) => x.tipo === "gerencial").map((x) => normalizarNombre(x.name)))
     const porGerencial = (por: string | null | undefined) => !!por && gerenciales.has(normalizarNombre(por))
     const prop = armarPropuestas(datos)
+    // Nombre contenido en un cliente de Zomatik que ya es de otro nuestro (30/11/2026): el par va a Duplicados para "Unificar"
+    const yaPar = new Set(duplicados.map((p) => [p.a.id, p.b.id].sort().join("|")))
+    for (const c of prop.clientes) {
+      const otro = c.propuesta?.ya_vinculado_a
+      if (!otro || !porId.has(c.id) || !porId.has(otro.id)) continue
+      const k = [c.id, otro.id].sort().join("|")
+      if (yaPar.has(k)) continue
+      yaPar.add(k)
+      duplicados.push({ a: resumen(c.id), b: resumen(otro.id), motivos: [`todas las palabras de «${c.name.trim()}» están en «${c.propuesta!.nombre}» de Zomatik, que ya está vinculado a «${otro.name}»`] })
+    }
     const clientes = prop.clientes.map((c) => ({ ...c, por_gerencial: porGerencial(c.vinculado_por) }))
     const formulas = prop.formulas.map((f) => ({ ...f, por_gerencial: porGerencial(f.vinculado_por) }))
     const res = NextResponse.json({ ...prop, clientes, formulas, duplicados, leido: datos.leido })

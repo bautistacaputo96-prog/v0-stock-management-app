@@ -8,20 +8,35 @@
  *   - se compara contra todos, también los dados de baja: si el que coincide está de baja, se avisa
  *     "reactivalo" y no se crea ni se devuelve;
  *   - `clients.zomatik_codigo` es único en la base: dos "Traer" a la vez no pueden crear dos.
+ *   - (30/11/2026, caso «Juan Pereyra» ↔ «JUAN CRUZ PEREYRA ELCANO») si hay clientes nuestros activos, sin código y
+ *     parecidos (`parecidosEnRebucret`), NO se crea de una: se devuelven para preguntar «¿es el mismo?». Con
+ *     `vincularA` se le pone el código a ese cliente (misma vía que el cartel del pedido, `aplicarDesdePedido`, con su
+ *     actividad); con `crearNuevo` se crea igual (los controles de nombre igual y CUIT igual siguen).
  */
 import { sbServicio } from "@/lib/auth/servidor"
 import { obtenerSesion, fetchFichaCliente } from "@/lib/zomatik/cliente"
 import { parseFichaCliente, cuitValido, soloDigitos, condIvaDeZomatik, condPagoDeZomatik, remitoSugerido, nombreNormalizado } from "@/lib/zomatik/parseo"
-import { yaEstaEnRebucret } from "@/lib/zomatik/vinculos"
+import { parecidosEnRebucret, yaEstaEnRebucret, type ParecidoRebucret } from "@/lib/zomatik/vinculos"
+import { aplicarDesdePedido } from "@/lib/zomatik/vincular-servidor"
 
 const FICHA_VENCE_MS = 30 * 86400_000
 
 export type ResultadoTraer =
-  | { ok: true; cliente: { id: string; name: string }; yaEstaba: boolean; aviso?: string }
-  | { ok: false; status: number; error: string; cliente?: { id: string; name: string } }
+  | { ok: true; cliente: { id: string; name: string }; yaEstaba: boolean; aviso?: string; vinculado?: boolean }
+  | { ok: false; status: number; error: string; cliente?: { id: string; name: string }; parecidos?: ParecidoRebucret[] }
 
-export async function traerCliente(opts: { codigo: number; plantId?: string | null; usuario: string }): Promise<ResultadoTraer> {
-  const sb = sbServicio()
+const pregunta = (parecidos: ParecidoRebucret[]) => ({
+  ok: false as const,
+  status: 409,
+  error: parecidos.length === 1 ? `Ya tenés a «${parecidos[0].name}» en Rebucret: ¿es el mismo?` : `Ya tenés ${parecidos.length} parecidos en Rebucret: ¿es alguno de estos?`,
+  parecidos,
+})
+
+/** `sb` va como parámetro (patrón de vincular-servidor.ts) para poder probarlo con una base simulada. */
+export async function traerCliente(
+  opts: { codigo: number; plantId?: string | null; usuario: string; vincularA?: string | null; crearNuevo?: boolean },
+  sb: ReturnType<typeof sbServicio> = sbServicio(),
+): Promise<ResultadoTraer> {
   const { codigo } = opts
   if (!Number.isInteger(codigo) || codigo <= 0) return { ok: false, status: 400, error: "Código de Zomatik inválido" }
 
@@ -48,6 +63,21 @@ export async function traerCliente(opts: { codigo: number; plantId?: string | nu
   const { data: zc, error: eZ } = await sb.from("zomatik_clientes").select("*").eq("codigo", codigo).maybeSingle()
   if (eZ) throw eZ
   if (!zc) return { ok: false, status: 404, error: "Ese cliente no está en la copia de Zomatik. Probá de nuevo después de la próxima lectura." }
+
+  const zDatos = { codigo, razon_social: (zc as any).razon_social, cuit: (zc as any).cuit }
+  // "Sí, vincularlo": solo a uno de los parecidos (activo, sin código); la regla y la actividad, las del cartel del pedido
+  if (opts.vincularA) {
+    const c = parecidosEnRebucret(zDatos, lista, 50).find((p) => p.id === opts.vincularA)
+    if (!c) return { ok: false, status: 409, error: "Ese cliente ya no se puede vincular desde acá (ya tiene vínculo o no se parece). Avisale a un gerencial." }
+    const r = await aplicarDesdePedido({ tipo: "cliente", id: c.id, accion: "vincular", codigo }, { usuario: opts.usuario, desde: "Alta de cliente · Traer de Zomatik" }, sb)
+    if (!r.ok) return { ok: false, status: 409, error: r.error || "No se pudo vincular" }
+    return { ok: true, cliente: { id: c.id, name: porId.get(c.id)?.name || c.name }, yaEstaba: true, vinculado: true }
+  }
+  // Parecidos sin código: se pregunta antes de crear otro
+  if (!opts.crearNuevo) {
+    const parecidos = parecidosEnRebucret(zDatos, lista)
+    if (parecidos.length) return pregunta(parecidos)
+  }
 
   // Se compara contra TODOS los clientes, también los dados de baja (para no crear uno repetido)
   const igual = yaEstaEnRebucret({ codigo, razon_social: (zc as any).razon_social }, lista)
@@ -99,6 +129,9 @@ export async function traerCliente(opts: { codigo: number; plantId?: string | nu
   if (cuitOk) {
     const mismo = lista.find((c) => soloDigitos(c.cuit) === cuit)
     if (mismo && mismo.active === false) return deBaja(mismo)
+    // CUIT recién leído de la ficha, igual al de uno nuestro sin código: también se pregunta
+    if (mismo && !opts.crearNuevo && !mismo.unificado_en && mismo.zomatik_codigo == null)
+      return pregunta([{ id: mismo.id, name: String(mismo.name).trim(), cuit: mismo.cuit || null, motivo: "mismo CUIT" }])
     if (mismo)
       return {
         ok: false,
