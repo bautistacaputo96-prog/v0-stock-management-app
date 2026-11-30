@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { MSJ_TRAER, type ControlDespacho, type EstadoNp, type ModoNp, type MotivoTraer, type TipoNp } from "@/lib/zomatik/np"
 import type { EstadoCliente, EstadoFormula, HitArticuloVincular, HitClienteVincular } from "@/lib/zomatik/vincular-servidor"
+import type { NpPendienteZomatik } from "@/lib/zomatik/np-aviso-saldo"
 
 export type NpFila = {
   id: string; n: number; estado: EstadoNp; tipo: TipoNp; m3: number; numero: string | null; zomatik_codigo: number | null
@@ -68,6 +69,21 @@ export async function cargarNpSaldos(filtro: { clientId?: string; formulaId?: st
     return ((await json(r))?.nps as NpSaldo[]) || []
   } catch {
     return []
+  }
+}
+
+/**
+ * NP pendientes en Zomatik del cliente que todavía no están en el sistema (copia nocturna; sin artículo ni m³). Para el
+ * aviso "NP con saldo sin remitir" del pedido: si falla, null (el aviso no las muestra).
+ */
+export async function cargarNpPendientesZomatik(clientId: string): Promise<NpPendienteZomatik[] | null> {
+  try {
+    const r = await fetch(`/api/zomatik/np/pendientes?client_id=${encodeURIComponent(clientId)}`, { cache: "no-store" })
+    if (!r.ok) throw new Error(`Error ${r.status}`)
+    return ((await json(r))?.nps as NpPendienteZomatik[]) || []
+  } catch (e) {
+    console.error("[zomatik-np] NP pendientes del cliente", e)
+    return null
   }
 }
 
