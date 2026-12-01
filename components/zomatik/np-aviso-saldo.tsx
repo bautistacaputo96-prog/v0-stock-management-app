@@ -30,16 +30,16 @@ export function NpAvisoSaldo({ clientId, formulaId, plantId, saldos, deshabilita
   const [descartado, setDescartado] = useState(false)
   const [errores, setErrores] = useState<Record<string, string>>({})
 
-  // Sin fórmula: las del cliente (y planta) de cualquier artículo
+  // Las del cliente (y planta) de cualquier artículo: con fórmula, las de otro hormigón también se avisan
   useEffect(() => {
     setPropios(null)
-    if (formulaId || !clientId) return
+    if (!clientId) return
     let vivo = true
     cargarNpSaldos({ clientId, plantId: plantId || undefined }).then((x) => vivo && setPropios(x))
     return () => {
       vivo = false
     }
-  }, [clientId, formulaId, plantId])
+  }, [clientId, plantId])
 
   useEffect(() => {
     setZomatik(null)
@@ -58,8 +58,8 @@ export function NpAvisoSaldo({ clientId, formulaId, plantId, saldos, deshabilita
   }, [clientId, formulaId, plantId])
 
   const sistema = formulaId ? saldos : propios
-  if (descartado || sistema === null || zomatik === null) return null
-  const { lista, resto } = candidatosAvisoNp({ sistema, zomatik, formulaId: formulaId || null })
+  if (descartado || sistema === null || propios === null || zomatik === null) return null
+  const { lista, resto } = candidatosAvisoNp({ sistema, otras: propios, zomatik, formulaId: formulaId || null })
   if (!lista.length) return null
 
   async function usarZomatik(c: CandidatoAvisoNp) {
@@ -73,11 +73,12 @@ export function NpAvisoSaldo({ clientId, formulaId, plantId, saldos, deshabilita
       <p className="font-medium">Este cliente tiene NP con saldo sin remitir. ¿Usarla?</p>
       {lista.map((c) => {
         const ocupado = !!trayendo
+        const otroHormigon = c.mismoArticulo === false
         const sinFormula = c.origen === "zomatik" && !formulaId
         return (
           <div key={c.numero} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <span className="min-w-0 flex-1 tabular-nums">{textoCandidato(c)}</span>
-            <button
+            {!otroHormigon && <button
               type="button"
               disabled={deshabilitado || ocupado || sinFormula}
               title={sinFormula ? "Elegí la fórmula del pedido para usarla" : undefined}
@@ -85,7 +86,8 @@ export function NpAvisoSaldo({ clientId, formulaId, plantId, saldos, deshabilita
               onClick={() => (c.origen === "sistema" ? onUsarSistema(c) : usarZomatik(c))}
             >
               {trayendo === c.numero ? "Buscando en Zomatik…" : "Usar esta NP"}
-            </button>
+            </button>}
+            {otroHormigon && <span className="w-full text-amber-800">Es de otro hormigón: para usarla, cambiá la fórmula del pedido.</span>}
             {sinFormula && <span className="w-full text-amber-800">Elegí la fórmula del pedido para usarla.</span>}
             {errores[c.numero] && <span className="w-full text-red-700">{errores[c.numero]}</span>}
           </div>
