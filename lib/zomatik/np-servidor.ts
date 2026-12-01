@@ -23,6 +23,7 @@ import { autorizarNp, buscarNpEnZomatik, generarNp, totalesDeAjuste, vaciarNp, t
 import { SUCURSAL_REBUCRET, esFaltaDeVinculo, quedaTiempo, trabajoPendiente } from "@/lib/zomatik/np"
 import {
   MIN_REINTENTO, PASOS_GRABADA, VIGENTES, comprobanteDe, puedeEstarGrabada, comprobanteDeNumero, diaAR, esSerieRebucret, hoyAR, marcaNp, modoNp, numeroNormalizado,
+  cubiertoPor, despachadoLibre, despachadoPorUso, msjDiferida, necesitaAdicional, sinGrabarDe,
   pedidoConNp, planificarNp, controlDespacho, npConSaldo, saldoNp, esNpTraida, MSJ_TRAIDA_DEVOLVER, type EstadoNp, type FilaNp, type ModoNp, type PlantaNp, type SaldoNp, type TipoNp, type UsoPlan, type UsoSaldo,
 } from "@/lib/zomatik/np"
 import {
@@ -474,6 +475,8 @@ export type ResultadoSync =
       activo: true; fuera?: boolean; error?: string; creadas: number; usadas: number; desvinculadas: number; anuladas: number; avisos: string[]; nps: FilaNpDB[]
       /** Ediciones de la NP que se crearon o cambiaron (spec 2026-11-18) y la última: "NP: pasa a 9 m³". */
       editadas?: number; edicion?: { numero: string | null; m3: number } | null
+      /** m³ que faltan y cuya NP adicional sale sola si se despachan (spec 2026-11-30, 4). */
+      diferida?: number
     }
 
 type PedidoDB = {
@@ -764,6 +767,109 @@ export async function npsDePedidos(sb: SB, ids: string[]): Promise<FilaNpDB[]> {
   return (data as unknown as FilaNpDB[]) || []
 }
 
+/**
+ * ¿La NP es ajena para el pedido? No la generó él: con saldo de otro pedido o traída de Zomatik (spec 2026-11-30, 4.1).
+ * La adicional de un pedido que usa una de estas sale recién cuando lo despachado la supera.
+ */
+export const esNpAjena = (np: { scheduled_dispatch_id?: string | null }, pedidoId: string) => (np.scheduled_dispatch_id ?? null) !== pedidoId
+
+/** El usuario (app_users) que cargó el pedido, por su nombre: activo y uno solo; si no, null. */
+async function usuarioDe(sb: SB, nombre: string | null | undefined): Promise<string | null> {
+  const n = String(nombre ?? "").trim().toLowerCase()
+  if (!n) return null
+  const { data, error } = await sb.from("app_users").select("id, name").eq("active", true)
+  if (error) return null
+  const suyos = ((data as { id: string; name: string | null }[]) || []).filter((u) => String(u.name ?? "").trim().toLowerCase() === n)
+  return suyos.length === 1 ? suyos[0].id : null
+}
+
+/** ¿El ajuste al finalizar del pedido ya empezó? (una fila no anulada). Sin la migración del ajuste, no. */
+async function ajusteEmpezado(sb: SB, pedidoId: string): Promise<boolean> {
+  const leer = (conOrigen: boolean) => {
+    const q = sb.from("zomatik_np_ajustes").select(conOrigen ? "id, estado, origen" : "id, estado").eq("scheduled_dispatch_id", pedidoId).neq("estado", "anulado")
+    return conOrigen ? q.eq("origen", ORIGEN_FINALIZAR) : q
+  }
+  let { data, error } = await leer(true)
+  if (error && (error as { code?: string }).code === "42703") ({ data, error } = await leer(false))
+  if (error) {
+    if (/zomatik_np_ajustes|does not exist|schema cache/i.test(String((error as { message?: string }).message || ""))) return false
+    throw error
+  }
+  return ((data as unknown[] | null) || []).length > 0
+}
+
+/** Un despacho del pedido (para lo despachado y para saber si ya se remitió). */
+type DespachoPed = { id: string; quantity_m3: number | string | null; is_test_dispatch: boolean | null; created_at?: string | null; dispatch_date?: string | null }
+
+/** Los despachos del pedido que cuentan: los que no son de prueba, de todos los días (los mismos que mira el ajuste). */
+async function despachosDe(sb: SB, pedidoId: string): Promise<DespachoPed[]> {
+  const { data, error } = await sb.from("dispatches").select("id, quantity_m3, is_test_dispatch, created_at, dispatch_date").eq("scheduled_dispatch_id", pedidoId).limit(1000)
+  if (error) throw error
+  return ((data as DespachoPed[]) || []).filter((d) => !d.is_test_dispatch && Number(d.quantity_m3) > 0)
+}
+/**
+ * Lo despachado de un pedido para la NP adicional: la suma de sus despachos. NO `dispatched_m3` (puede quedar corrido): el
+ * ajuste y los remitos salen de los despachos, y tiene que ser el mismo número en los dos lados.
+ */
+const despachadoDe = (ds: DespachoPed[]) => r3m(ds.reduce((s, d) => s + Number(d.quantity_m3), 0))
+
+/** La ventana de los remitos automáticos (z1-servidor.ts): un despacho más viejo no lo remite el sistema. */
+export const DIAS_SIN_REMITIR = 7
+
+/** Los despachos del pedido que todavía no están en un remito del sistema, y si tiene alguno. */
+async function sinRemito(sb: SB, pedidoId: string): Promise<{ hay: boolean; faltan: DespachoPed[] }> {
+  const ds = await despachosDe(sb, pedidoId)
+  if (!ds.length) return { hay: false, faltan: [] }
+  const { data: ya, error } = await sb.from("zomatik_remito_despachos").select("dispatch_id").in("dispatch_id", ds.map((d) => d.id))
+  if (error && !/zomatik_remito_despachos|does not exist|schema cache/i.test(String((error as { message?: string }).message || ""))) throw error
+  const hechos = new Set(((ya as { dispatch_id: string }[] | null) || []).map((x) => x.dispatch_id))
+  return { hay: true, faltan: ds.filter((d) => !hechos.has(d.id)) }
+}
+
+/**
+ * ¿Es un pedido completo al que el sistema no le va a remitir NADA de lo que le falta? (remitido A MANO, o que hay que hacer
+ * a mano): la llave de remitir apagada, o todo lo que falta es de antes de prenderla o de hace más de 7 días. En un pedido
+ * así el sistema no crea, anula ni remite nada solo: podría repetir lo que alguien ya hizo en Zomatik. Con algo de estos
+ * días sin remitir (un pedido de varios días) sigue como siempre. Sin nada para remitir, no.
+ */
+export async function fueraDeVentana(sb: SB, ped: { id: string; plant_id: string; status: string }, faltan?: DespachoPed[]): Promise<boolean> {
+  if (ped.status !== "completed") return false
+  const pend = faltan ?? (await sinRemito(sb, ped.id)).faltan
+  if (!pend.length) return false
+  const { data: cfg, error } = await sb.from("zomatik_np_config").select("plant_id, remitir_activo, remitir_desde").eq("plant_id", ped.plant_id).maybeSingle()
+  if (error && (error as { code?: string }).code !== "42703") throw error // 42703: sin la migración del remito, se remite a mano
+  const c = cfg as { remitir_activo?: boolean | null; remitir_desde?: string | null } | null
+  if (c?.remitir_activo !== true) return true
+  const desde = Date.parse(`${hoyAR()}T03:00:00.000Z`) - (DIAS_SIN_REMITIR - 1) * 86_400_000
+  return pend.every((d) => (!!c.remitir_desde && Date.parse(String(d.created_at)) < Date.parse(c.remitir_desde)) || Date.parse(String(d.dispatch_date ?? d.created_at)) < desde)
+}
+
+/**
+ * ¿La NP adicional de este pedido ya no se toca? (spec 2026-11-30, 4.4 y 8): el ajuste al finalizar ya empezó (p. ej. un
+ * `adicional_a_mano` que está haciendo una persona), todos sus despachos (no de prueba) ya están en un remito, o es un
+ * pedido completo `fueraDeVentana`.
+ */
+export async function adicionalCerrada(sb: SB, ped: { id: string; plant_id: string; status: string }): Promise<boolean> {
+  if (await ajusteEmpezado(sb, ped.id)) return true
+  const { hay, faltan } = await sinRemito(sb, ped.id)
+  if (!hay) return false
+  return !faltan.length || (await fueraDeVentana(sb, ped, faltan))
+}
+
+/**
+ * ¿Es la NP adicional de un pedido COMPLETO que usa una NP ajena y que el sistema ya no toca? (`cerrada`: `fueraDeVentana` o
+ * `adicionalCerrada`). Los demás pedidos, como siempre.
+ */
+async function adicionalAMano(sb: SB, np: FilaNpDB, cerrada: (sb: SB, ped: { id: string; plant_id: string; status: string }) => Promise<boolean>): Promise<boolean> {
+  if (!np.es_adicional || !np.scheduled_dispatch_id) return false
+  const { data, error } = await sb.from("scheduled_dispatches").select("id, plant_id, status").eq("id", np.scheduled_dispatch_id).maybeSingle()
+  if (error) throw error
+  const ped = data as { id: string; plant_id: string; status: string } | null
+  if (ped?.status !== "completed") return false
+  const usadas = await npsPorId(sb, [...new Set((await usosDe(sb, "scheduled_dispatch_id", [ped.id])).filter((u) => u.activo).map((u) => u.np_id))])
+  return usadas.some((x) => esNpAjena(x, ped.id)) && (await cerrada(sb, ped))
+}
+
 async function npsPorId(sb: SB, ids: string[]): Promise<FilaNpDB[]> {
   if (!ids.length) return []
   const { data, error } = await sb.from("zomatik_np").select(COLUMNAS_NP).in("id", ids)
@@ -786,7 +892,8 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
   const plantas = await plantasNp(sb)
   const planta = plantas[ped.plant_id]
   if (!planta?.zomatik_np_activo) return { activo: false, motivo: "NP: se carga a mano en Zomatik" }
-  let usos = (await usosDe(sb, "scheduled_dispatch_id", [ped.id])).filter((u) => u.activo)
+  let todosUsos = await usosDe(sb, "scheduled_dispatch_id", [ped.id])
+  let usos = todosUsos.filter((u) => u.activo)
   // Autocorrección: un uso activo de una NP anulada (un paso cortado a la mitad, o de antes de este arreglo) se suelta
   // con lo que se remitió de verdad contra ella (sin número, 0), para que no se lleve lo despachado del pedido
   const colgadas = (await npsPorId(sb, [...new Set(usos.map((u) => u.np_id))])).filter((x) => x.estado === "anulada")
@@ -794,7 +901,10 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
     await desvincularDeAnulada(sb, x, usos.filter((u) => u.np_id === x.id), "NP anulada")
     await actividadNp(sb, { usuario, pedidoId: ped.id, plantId: ped.plant_id, referencia: `Pedido ${ped.id.slice(0, 8)}`, detalle: { "Qué pasó": `${x.numero || `La NP ${x.n}`} estaba anulada y el pedido la seguía usando: se soltó`, Marca: x.marca } })
   }
-  if (colgadas.length) usos = (await usosDe(sb, "scheduled_dispatch_id", [ped.id])).filter((u) => u.activo)
+  if (colgadas.length) {
+    todosUsos = await usosDe(sb, "scheduled_dispatch_id", [ped.id])
+    usos = todosUsos.filter((u) => u.activo)
+  }
   const propias = await npsDePedidos(sb, [ped.id])
   // Resguardo: una NP propia viva sin ningún uso (un alta a medias de antes) cuenta como usada por el pedido. Se le
   // repone el uso (con la NP bloqueada) en vez de generar una segunda NP.
@@ -842,12 +952,17 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
   // si ya tiene una edición abierta de este pedido
   const ctxEd = llaveEdicion(planta) ? await contextoEdicion(sb, npsUso.map((x) => x.id)) : { ajustes: null, activos: new Map<string, Set<string>>() }
   const conEdicion = ctxEd.ajustes !== null
+  // Un pedido completo con el ajuste ya empezado o con todo remitido no cambia más sus NP (spec 2026-11-30, 8)
+  const cerrada = ped.status === "completed" && npsUso.some((x) => esNpAjena(x, ped.id)) ? await adicionalCerrada(sb, ped) : false
+  // Lo despachado, solo si el pedido usa (o va a usar) una NP ajena: los mismos despachos que mira el ajuste
+  const miraAjena = !!saldoElegida || npsUso.some((x) => esNpAjena(x, ped.id))
+  const despachado = miraAjena ? despachadoLibre(despachadoDe(await despachosDe(sb, ped.id)), todosUsos) : 0
   const usoPlan: UsoPlan[] = usos
     .map((u) => ({ u, np: npsUso.find((x) => x.id === u.np_id) }))
     .filter((x) => !!x.np)
     .sort((a, b) => a.u.created_at.localeCompare(b.u.created_at))
     .map(({ u, np }) => {
-      const base = { uso_id: u.id, m3: Number(u.m3), np: np!, libre: Math.max(0, saldos.get(np!.id)?.libre ?? 0) }
+      const base = { uso_id: u.id, m3: Number(u.m3), np: np!, libre: Math.max(0, saldos.get(np!.id)?.libre ?? 0), ajena: !cerrada && esNpAjena(np!, ped.id) }
       if (!conEdicion) return base
       const ab = edicionAbierta(ctxEd.ajustes!, np!.id, ped.id)
       return {
@@ -863,6 +978,7 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
       np_tipo: el.tipo, proyecto_codigo: el.proyecto_codigo, proyecto_tope_m3: el.tope_m3,
       saldo_np: saldoElegida && "libre" in saldoElegida && el.np_id ? { id: el.np_id, libre: saldoElegida.libre } : null,
       mover_fecha: opciones.mover_fecha ?? null,
+      despachado,
     },
     usoPlan,
     propias.reduce((m, x) => Math.max(m, x.n || 0), 0),
@@ -933,25 +1049,58 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
       }
     }
   }
-  const crear = incompleto ? [] : [...plan.crear]
-  if (falta > 0.001) {
+  let crear = incompleto ? [] : [...plan.crear]
+  let diferida = incompleto ? 0 : plan.diferida
+  // Lo reservado de verdad (después de las reservas): para la carrera por el saldo y para saber si hay una NP ajena
+  const ahoraUsos = falta > 0.001 || crear.some((c) => c.es_adicional) ? (await usosDe(sb, "scheduled_dispatch_id", [ped.id])).filter((u) => u.activo && Number(u.m3) > 0.001) : []
+  const ahoraNps = await npsPorId(sb, [...new Set(ahoraUsos.map((u) => u.np_id))])
+  const reservas = ahoraUsos.map((u) => ({ m3: Number(u.m3), np: ahoraNps.find((x) => x.id === u.np_id)! })).filter((x) => !!x.np)
+  const hayAjena = reservas.some((x) => esNpAjena(x.np, ped.id))
+  if (falta > 0.001 && hayAjena) {
+    // Otro pedido tomó parte del saldo y algo quedó reservado: la misma regla, con lo reservado de verdad (spec 2026-11-30,
+    // 4.3). Si queda una NP sin grabar, la próxima pasada la rehace con los m³ que falten
+    const cubierto = cubiertoPor(reservas)
+    crear = crear.filter((c) => !(c.es_adicional && c.tipo === "nueva"))
+    plan.avisos = plan.avisos.filter((a) => a !== msjDiferida(plan.diferida, r3m(Number(ped.quantity_m3) - plan.diferida)))
+    diferida = 0
+    if (!sinGrabarDe(reservas).length) {
+      const necesita = necesitaAdicional({ status: ped.status, quantity_m3: Number(ped.quantity_m3), despachado, cubierto, ajena: true })
+      if (necesita > 0) {
+        const n = Math.max(0, ...crear.map((c) => c.n), ...propias.map((x) => x.n || 0))
+        crear.push({ n: n + 1, tipo: "nueva", m3: necesita, proyecto_codigo: null, es_adicional: true })
+        plan.avisos.push(`Otro pedido tomó parte del saldo en el mismo momento: ${necesita} m³ van en una NP nueva.`)
+      } else {
+        diferida = Math.max(0, r3m(Number(ped.quantity_m3) - cubierto - crear.reduce((s, c) => s + c.m3, 0)))
+        if (diferida > 0.001) plan.avisos.push(msjDiferida(diferida, cubierto))
+      }
+    }
+  } else if (falta > 0.001) {
+    // Nada reservado: una NP por todo (también lo que se había diferido), el pedido no puede quedar sin NP
+    if (diferida > 0) {
+      plan.avisos = plan.avisos.filter((a) => a !== msjDiferida(plan.diferida, r3m(Number(ped.quantity_m3) - plan.diferida)))
+      falta = r3m(falta + diferida)
+      diferida = 0
+    }
     const n = Math.max(0, ...crear.map((c) => c.n), ...propias.map((x) => x.n || 0))
     crear.push({ n: n + 1, tipo: "nueva", m3: Math.round(falta * 1000) / 1000, proyecto_codigo: null, es_adicional: true })
     plan.avisos.push(`Otro pedido tomó parte del saldo en el mismo momento: ${Math.round(falta * 1000) / 1000} m³ van en una NP nueva.`)
   }
   let creadas = 0
   for (const c of crear) {
+    // La adicional de un pedido con una NP ajena la puede disparar la pasada o un despachante: sale con el vendedor de
+    // quien programó el pedido (si se lo encuentra por su nombre)
+    const conAjena = c.es_adicional && hayAjena
     const fila = {
       scheduled_dispatch_id: ped.id, n: c.n, marca: marcaNp(ped.id, c.n), tipo: c.tipo, es_adicional: c.es_adicional, proyecto_codigo: c.proyecto_codigo,
       plant_id: ped.plant_id, client_id: ped.client_id, formula_id: ped.formula_id, fecha, m3: c.m3, estado: "pendiente", proximo_intento: ahora, created_by: usuario,
       // El vendedor de la NP: el de quien guarda el pedido ahora (sesión del servidor), no el que lo cargó primero
-      vendedor_usuario_id: opciones.usuarioId ?? null,
+      vendedor_usuario_id: (conAjena ? await usuarioDe(sb, ped.created_by) : null) ?? opciones.usuarioId ?? null,
     }
     // La NP y su uso juntos, en una sola transacción de la base (nunca una NP sin uso)
     const npId = await rpc(sb, "zomatik_np_crear_con_uso", { p: fila })
     if (!npId) continue // otro proceso la creó recién (marca o número repetidos)
     creadas++
-    await log({ "Qué pasó": c.es_adicional ? `NP adicional por ${c.m3} m³ (el pedido se agrandó)` : `NP ${c.tipo === "proyecto" ? `contra el proyecto ${c.proyecto_codigo}` : "nueva"} por ${c.m3} m³: pendiente de generar`, Marca: fila.marca }, "crear")
+    await log({ "Qué pasó": c.es_adicional ? `NP adicional por ${String(c.m3).replace(".", conAjena ? "," : ".")} m³ (${conAjena && c.tipo === "nueva" ? "lo despachado pasó la NP" : "el pedido se agrandó"})` : `NP ${c.tipo === "proyecto" ? `contra el proyecto ${c.proyecto_codigo}` : "nueva"} por ${c.m3} m³: pendiente de generar`, Marca: fila.marca }, "crear")
   }
   // Editar la NP en Zomatik en vez de una NP adicional o de dejar saldo (spec 2026-11-18): queda "pendiente" 2 min
   let editadas = 0
@@ -981,7 +1130,134 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
   await marcarPendientes(sb, [...new Set([...(await usosDe(sb, "scheduled_dispatch_id", [ped.id])).map((u) => u.np_id), ...propias.map((x) => x.id)])], ahora)
   usos = (await usosDe(sb, "scheduled_dispatch_id", [ped.id])).filter((u) => u.activo)
   const nps = await npsPorId(sb, usos.map((u) => u.np_id))
-  return { activo: true, creadas, usadas, desvinculadas: plan.desvincular.length, anuladas, avisos: [...plan.avisos, ...avisosPrecio], nps, editadas, edicion }
+  return { activo: true, creadas, usadas, desvinculadas: plan.desvincular.length, anuladas, avisos: [...plan.avisos, ...avisosPrecio], nps, editadas, edicion, diferida }
+}
+
+/** "Esperando la NP adicional (4 m³)." */
+export const msjEsperandoAdicional = (m3: number) => `Esperando la NP adicional (${String(r3m(m3)).replace(".", ",")} m³).`
+export const msjAdicionalNoSalio = (mensaje: string | null | undefined) => `La NP adicional no salió: ${String(mensaje || "hay que revisarla").trim().replace(/\.$/, "")}. Corregila y tocá «Generar NP ahora».`
+
+/**
+ * ¿Falta la NP de algo ya despachado? (`espera`, o null). `usos` = todos los del pedido con su NP; `despachado` = todo lo
+ * despachado del pedido. A un uso cuya NP no está "ok" le toca despacho, o lo despachado no entra en lo cubierto.
+ */
+export function esperaDeNp(p: { id: string; status: string; quantity_m3: number }, usos: UsoDB[], nps: FilaNpDB[], despachado: number, o: { mirarFalta: boolean }): string | null {
+  const reparto = despachadoPorUso(usos.map((u) => ({ id: u.id, m3: Number(u.m3), created_at: u.created_at, activo: u.activo, despachado_fijo: u.despachado_fijo })), despachado)
+  const activos = usos.filter((u) => u.activo).map((u) => ({ u, m3: Number(u.m3), np: nps.find((x) => x.id === u.np_id)! })).filter((x) => !!x.np)
+  for (const x of activos) {
+    if (x.np.estado === "ok" || !VIGENTES.includes(x.np.estado) || !((reparto.get(x.u.id) || 0) > TOL_AJUSTE)) continue
+    return x.np.estado === "error" || x.np.estado === "revisar" ? msjAdicionalNoSalio(x.np.mensaje) : msjEsperandoAdicional(x.m3)
+  }
+  if (!o.mirarFalta) return null
+  const falta = necesitaAdicional({ status: p.status, quantity_m3: Number(p.quantity_m3), despachado: despachadoLibre(despachado, usos), cubierto: cubiertoPor(activos), ajena: true })
+  // Lo que falta ya tiene su NP sin grabar (y todavía no le toca nada): no hace esperar
+  return falta > 0 && !sinGrabarDe(activos).length ? msjEsperandoAdicional(falta) : null
+}
+
+/**
+ * Antes de remitir (spec 2026-11-30, 4.4): si el pedido usa una NP ajena y lo despachado la pasó, la NP adicional tiene que
+ * existir. La crea (o anula la que ya no hace falta) con `sincronizarPedido`, solo en la base: nunca habla con Zomatik.
+ * `espera`: por qué todavía no se puede remitir todo (o null). No hace nada con la llave apagada, el pedido cancelado, sin
+ * NP ajena, con el ajuste al finalizar ya empezado o con todo remitido. Los errores de la base se tiran.
+ */
+export async function asegurarNpDespachada(pedidoId: string, usuario: string, sb: SB = sbServicio()): Promise<{ espera: string | null; completo?: boolean; sincronizo?: boolean }> {
+  const { data, error } = await sb.from("scheduled_dispatches").select(COLUMNAS_PEDIDO).eq("id", pedidoId).maybeSingle()
+  if (error) throw error
+  const ped = data as unknown as PedidoDB | null
+  if (!ped || ped.status === "cancelled") return { espera: null }
+  const completo = ped.status === "completed"
+  if (!(await plantasNp(sb))[ped.plant_id]?.zomatik_np_activo) return { espera: null, completo }
+  const leer = async () => {
+    const usos = await usosDe(sb, "scheduled_dispatch_id", [ped.id])
+    return { usos, nps: await npsPorId(sb, [...new Set(usos.map((u) => u.np_id))]) }
+  }
+  let { usos, nps } = await leer()
+  const conNp = () => usos.filter((u) => u.activo).map((u) => ({ m3: Number(u.m3), np: nps.find((x) => x.id === u.np_id)! })).filter((x) => !!x.np)
+  if (!conNp().some((x) => VIGENTES.includes(x.np.estado) && esNpAjena(x.np, ped.id))) return { espera: null, completo }
+  if (await adicionalCerrada(sb, ped)) return { espera: null, completo }
+  const despachado = despachadoDe(await despachosDe(sb, ped.id))
+  const necesita = necesitaAdicional({ status: ped.status, quantity_m3: Number(ped.quantity_m3), despachado: despachadoLibre(despachado, usos), cubierto: cubiertoPor(conNp()), ajena: true })
+  const sobra = !necesita && sinGrabarDe(conNp()).some((x) => x.np.es_adicional === true)
+  let sincronizo = false
+  if (necesita || sobra || conNp().some((x) => x.np.estado === "anulada")) {
+    await sincronizarPedido(ped.id, usuario, null, sb)
+    sincronizo = true
+    ;({ usos, nps } = await leer())
+  }
+  const espera = esperaDeNp(ped, usos, nps, despachado, { mirarFalta: true })
+  if (espera && completo) await anotarEspera(sb, ped, espera, usuario)
+  return { espera, completo, sincronizo }
+}
+
+/** `details.Control` de la Actividad: un pedido completo empezó a esperar su NP adicional / ya se le avisó a Bautista. */
+export const CONTROL_ESPERA_ADICIONAL = "adicional_espera"
+export const CONTROL_AVISO_ADICIONAL = "adicional_aviso"
+/** Con más de tantos días esperando, un mail (antes de que salga de los 7 días). Como mucho 5 pedidos por noche. */
+export const DIAS_AVISO_ADICIONAL = 2
+export const MAX_AVISO_ADICIONAL = 5
+/** Lo que tiene que quedar del request para mirar un pedido más o mandar el mail (Resend corta a los 8 s). */
+const MARGEN_AVISO_MS = 12_000
+
+/** Deja en Actividad, una sola vez por pedido, desde cuándo espera la adicional. Nunca corta. */
+async function anotarEspera(sb: SB, ped: PedidoDB, espera: string, usuario: string): Promise<void> {
+  try {
+    const { data, error } = await sb.from("activity_log").select("id, details").eq("entity", "zomatik_np").eq("entity_id", ped.id).eq("details->>Control", CONTROL_ESPERA_ADICIONAL).limit(1)
+    if (error) throw error
+    if (((data as unknown[]) || []).length) return
+    await actividadNp(sb, { usuario, pedidoId: ped.id, plantId: ped.plant_id, referencia: `Pedido ${ped.id.slice(0, 8)}`, detalle: { "Qué pasó": "El remito espera la NP adicional", Mensaje: espera, Control: CONTROL_ESPERA_ADICIONAL } })
+  } catch (e) {
+    console.error("[zomatik-np] espera de la adicional", ped.id, (e as Error)?.message)
+  }
+}
+
+/**
+ * Al final de la pasada de la noche: UN mail a Bautista con los pedidos completos que llevan más de 2 días esperando su NP
+ * adicional (hasta 5 por noche, una vez por pedido). Solo las esperas anotadas en Actividad (`anotarEspera`): nada de
+ * pedidos de antes. Solo lee y avisa: no crea, anula ni remite. Nunca tira y no arranca sin tiempo.
+ */
+export async function avisarAdicionalesQueEsperan(usuario: string, o: { inicio: number; sb?: SB; avisarError?: AvisarFn }): Promise<number> {
+  try {
+    const sb = o.sb ?? sbServicio()
+    const hayTiempo = () => quedaTiempo(o.inicio, Date.now(), 55_000, MARGEN_AVISO_MS)
+    if (!hayTiempo()) return 0
+    const dia = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString()
+    const marcas = async (control: string) => {
+      const { data, error } = await sb.from("activity_log").select("entity_id, created_at").eq("entity", "zomatik_np").eq("details->>Control", control).gte("created_at", dia(30)).order("created_at", { ascending: false }).limit(500)
+      if (error) throw error
+      return (data as { entity_id: string | null; created_at: string }[]) || []
+    }
+    const avisados = new Set((await marcas(CONTROL_AVISO_ADICIONAL)).map((x) => x.entity_id))
+    const limite = dia(DIAS_AVISO_ADICIONAL)
+    const ids = [...new Set((await marcas(CONTROL_ESPERA_ADICIONAL)).filter((x) => x.entity_id && x.created_at < limite && !avisados.has(x.entity_id)).map((x) => x.entity_id!))]
+    const siguen: { ped: PedidoDB; espera: string }[] = []
+    for (const id of ids) {
+      if (siguen.length >= MAX_AVISO_ADICIONAL || !hayTiempo()) break
+      const { data, error } = await sb.from("scheduled_dispatches").select(COLUMNAS_PEDIDO).eq("id", id).maybeSingle()
+      if (error) throw error
+      const ped = data as unknown as PedidoDB | null
+      // Ya resuelto, reabierto o fuera de los 7 días (ahí ya es a mano): nada
+      if (!ped || ped.status !== "completed" || (await adicionalCerrada(sb, ped))) continue
+      const usos = await usosDe(sb, "scheduled_dispatch_id", [ped.id])
+      const espera = esperaDeNp(ped, usos, await npsPorId(sb, [...new Set(usos.map((u) => u.np_id))]), despachadoDe(await despachosDe(sb, ped.id)), { mirarFalta: true })
+      if (espera) siguen.push({ ped, espera })
+    }
+    if (!siguen.length || !hayTiempo()) return 0
+    const r = await (o.avisarError ?? avisarErrorZomatik)(sb, siguen.length === 1 ? `El remito espera la NP adicional · Pedido ${siguen[0].ped.id.slice(0, 8)}` : `${siguen.length} pedidos esperan la NP adicional para remitir`, [
+      ...siguen.map((x) => `Pedido ${x.ped.id.slice(0, 8)} · ${x.ped.quantity_m3} m³: ${x.espera}`),
+      `Llevan más de ${DIAS_AVISO_ADICIONAL} días completos y sin remitir. En Programación, en el pedido: corregí lo que dice la NP y tocá «Generar NP ahora»; después salen la OF y el remito solos.`,
+      `A los ${DIAS_SIN_REMITIR} días del despacho el sistema ya no los remite: hay que hacer la NP adicional, la OF y el remito a mano en Zomatik.`,
+      "Este aviso llega una sola vez por pedido.",
+    ])
+    if (!r.enviado) {
+      console.error("[zomatik-np] aviso de la adicional:", r.motivo)
+      return 0
+    }
+    for (const x of siguen) await actividadNp(sb, { usuario, pedidoId: x.ped.id, plantId: x.ped.plant_id, referencia: `Pedido ${x.ped.id.slice(0, 8)}`, detalle: { "Qué pasó": "Aviso a Bautista: el remito espera la NP adicional", Mensaje: x.espera, Control: CONTROL_AVISO_ADICIONAL } })
+    return siguen.length
+  } catch (e) {
+    console.error("[zomatik-np] aviso de las adicionales", (e as Error)?.message)
+    return 0
+  }
 }
 
 /**
@@ -1540,6 +1816,11 @@ async function trabajarGenerar(sb: SB, np: FilaNpDB, ctx: Contexto, previo: { es
     if (await guardarSi(sb, np.id, G, { estado: "anulada", en_curso_desde: null, mensaje: "El pedido se canceló antes de generarla", proximo_intento: null }))
       await desvincularDeAnulada(sb, np, (await usosDe(sb, "np_id", [np.id])).filter((u) => u.activo), "NP anulada")
     return { estado: "anulada", mensaje: null }
+  }
+  // La adicional de un pedido completo que ya se remite a mano (fuera de los 7 días): no se genera (quedaría abierta)
+  if (status === "completed" && !buscarAntes && (await adicionalAMano(sb, np, fueraDeVentana))) {
+    await guardarSi(sb, np.id, G, { estado: "error", en_curso_desde: null, mensaje: MSJ_OTRA_A_MANO, proximo_intento: null })
+    return { estado: "error", mensaje: MSJ_OTRA_A_MANO }
   }
   const datos = await datosParaRobot(sb, np, planta, buscarAntes)
   if (!ctx.nav) ctx.nav = await ctx.abrir(llave)
@@ -2102,6 +2383,8 @@ export type EstadoPedidoNp = {
   nps: (FilaNpDB & { m3_uso: number; libre: number; traida: boolean; editable?: boolean; edicion?: EdicionNpEstado | null; fibra_kg?: number | null })[]
   /** El pedido está cancelado o completo: sus NP con saldo van a "NP con saldo". */
   cerrado: boolean
+  /** m³ que faltan y cuya NP adicional sale sola si se despachan (spec 2026-11-30, 4.7). 0 = nada. */
+  diferida_m3?: number
   excepcion: { autorizado_por: string; motivo_tipo: string; motivo: string | null } | null
   control: { bloquea: boolean; aviso: string | null }
   /** NP nueva o de un proyecto (null = todavía no se eligió). */
@@ -2121,7 +2404,7 @@ export async function estadoPedidos(ids: string[], sb: SB = sbServicio()): Promi
     return { porPedido: {}, plantas: resumen }
   }
   const [{ data: peds }, usos, { data: exc }, elecciones] = await Promise.all([
-    sb.from("scheduled_dispatches").select("id, plant_id, created_at, status").in("id", ids),
+    sb.from("scheduled_dispatches").select("id, plant_id, created_at, status, quantity_m3").in("id", ids),
     usosDe(sb, "scheduled_dispatch_id", ids),
     sb.from("zomatik_np_excepciones").select("scheduled_dispatch_id, autorizado_por, motivo_tipo, motivo").in("scheduled_dispatch_id", ids).eq("fecha", hoyAR()),
     eleccionesDe(sb, ids),
@@ -2151,7 +2434,7 @@ export async function estadoPedidos(ids: string[], sb: SB = sbServicio()): Promi
     return a ? { id: a.id, estado: a.estado, tipo: a.tipo, paso: a.paso, mensaje: a.mensaje, con_factura: a.con_factura, m3_np: num(a.m3_np), m3_objetivo: num(a.m3_objetivo), m3_uso_objetivo: num(a.m3_uso_objetivo) } : null
   }
   const porPedido: Record<string, EstadoPedidoNp> = {}
-  for (const p of (peds as { id: string; plant_id: string; created_at: string; status: string }[]) || []) {
+  for (const p of (peds as { id: string; plant_id: string; created_at: string; status: string; quantity_m3: number }[]) || []) {
     const planta = plantas[p.plant_id]
     const modo = modoDe(planta)
     const suyas = activos
@@ -2166,6 +2449,11 @@ export async function estadoPedidos(ids: string[], sb: SB = sbServicio()): Promi
       .filter(Boolean) as EstadoPedidoNp["nps"]
     const entra = pedidoConNp(planta, p.created_at) || suyas.length > 0
     const e = ((exc as { scheduled_dispatch_id: string; autorizado_por: string; motivo_tipo: string; motivo: string | null }[]) || []).find((x) => x.scheduled_dispatch_id === p.id) || null
+    // La adicional que todavía no salió: pedido activo con una NP ajena, y sin un cambio de la NP abierto
+    const cerrado = p.status === "cancelled" || p.status === "completed"
+    const editando = suyas.some((x) => x.edicion && EDICION_ABIERTA.includes(x.edicion.estado as never))
+    const sinCubrir = r3m(Number(p.quantity_m3) - suyas.reduce((s, x) => s + x.m3_uso, 0))
+    const diferida_m3 = !!planta?.zomatik_np_activo && !cerrado && !editando && suyas.some((x) => VIGENTES.includes(x.estado) && esNpAjena(x, p.id)) && sinCubrir > TOL_AJUSTE ? sinCubrir : 0
     porPedido[p.id] = {
       activo: !!planta?.zomatik_np_activo,
       editar: !!llaveEdicion(planta),
@@ -2173,7 +2461,8 @@ export async function estadoPedidos(ids: string[], sb: SB = sbServicio()): Promi
       modo,
       entra,
       nps: suyas,
-      cerrado: p.status === "cancelled" || p.status === "completed",
+      cerrado,
+      diferida_m3,
       excepcion: e ? { autorizado_por: e.autorizado_por, motivo_tipo: e.motivo_tipo, motivo: e.motivo } : null,
       control: controlDespacho({ modo, entra, nps: suyas.filter((x) => VIGENTES.includes(x.estado)), excepcion: !!e }),
       eleccion: elecciones[p.id] || null,
@@ -2182,22 +2471,31 @@ export async function estadoPedidos(ids: string[], sb: SB = sbServicio()): Promi
   return { porPedido, plantas: resumen }
 }
 
+/** "Ya la vacié: generar otra" sobre la adicional de un pedido completo que el sistema ya no toca. */
+export const MSJ_OTRA_A_MANO = "No se genera otra: el pedido está completo y lo que falta se remite a mano (pasaron 7 días o es de antes del remito automático). Hacé en Zomatik la NP, la OF y el remito que falten."
+export const MSJ_SIN_OTRA = "Se anuló y no se genera otra: el pedido está completo y ya se remitió o su ajuste ya empezó. Si falta una NP, hacela a mano en Zomatik."
+
 /** Revisión de un gerencial de una NP en "revisar": generar otra (la errónea ya se vació a mano) o dejar esta como buena. */
-export async function revisarNp(npId: string, decision: "otra" | "buena", usuario: string, sb: SB = sbServicio(), usuarioId: string | null = null): Promise<{ ok: boolean; error?: string }> {
+export async function revisarNp(npId: string, decision: "otra" | "buena", usuario: string, sb: SB = sbServicio(), usuarioId: string | null = null): Promise<{ ok: boolean; error?: string; mensaje?: string }> {
   const { data } = await sb.from("zomatik_np").select(COLUMNAS_NP).eq("id", npId).maybeSingle()
   const np = data as unknown as FilaNpDB | null
   if (!np) return { ok: false, error: "La NP no existe" }
   if (np.estado !== "revisar") return { ok: false, error: "La NP ya no está para revisar. Actualizá la pantalla." }
+  let sinOtra = false
   if (decision === "buena") {
     if (!np.numero || !np.zomatik_codigo || np.sucursal !== "18" || !esSerieRebucret(np.numero)) return { ok: false, error: "Esta NP no es de REBUCRET: no se puede dejar como buena." }
     if (!(await guardarSi(sb, np.id, "revisar", { estado: "ok", mensaje: `Revisada por ${usuario}`, ok_at: new Date().toISOString() }))) return { ok: false, error: "La NP cambió. Actualizá la pantalla." }
   } else {
-    if (!(await guardarSi(sb, np.id, "revisar", { estado: "anulada", mensaje: `${np.mensaje || ""} · Revisada por ${usuario}: se genera otra`.replace(/^ · /, "") }))) return { ok: false, error: "La NP cambió. Actualizá la pantalla." }
+    // La adicional de un pedido completo al que el sistema ya no le toca las NP: fuera de la ventana con algo sin remitir,
+    // error (hay que hacerla a mano); ya remitido o con el ajuste empezado, se anula y se dice que no se genera otra
+    if (await adicionalAMano(sb, np, fueraDeVentana)) return { ok: false, error: MSJ_OTRA_A_MANO }
+    sinOtra = await adicionalAMano(sb, np, adicionalCerrada)
+    if (!(await guardarSi(sb, np.id, "revisar", { estado: "anulada", mensaje: `${np.mensaje || ""} · Revisada por ${usuario}: ${sinOtra ? "no se genera otra" : "se genera otra"}`.replace(/^ · /, "") }))) return { ok: false, error: "La NP cambió. Actualizá la pantalla." }
     // Su uso queda siempre inactivo, con lo que se remitió de verdad contra ella (sin número, 0): no se lleva lo
     // despachado del pedido que va a ir en la NP nueva
-    await desvincularDeAnulada(sb, np, (await usosDe(sb, "np_id", [np.id])).filter((u) => u.activo), "NP anulada (revisada: se genera otra)")
-    if (np.scheduled_dispatch_id) await sincronizarPedido(np.scheduled_dispatch_id, usuario, null, sb, { usuarioId })
+    await desvincularDeAnulada(sb, np, (await usosDe(sb, "np_id", [np.id])).filter((u) => u.activo), sinOtra ? "NP anulada (revisada: no se genera otra)" : "NP anulada (revisada: se genera otra)")
+    if (!sinOtra && np.scheduled_dispatch_id) await sincronizarPedido(np.scheduled_dispatch_id, usuario, null, sb, { usuarioId })
   }
-  await actividadNp(sb, { usuario, pedidoId: np.scheduled_dispatch_id, plantId: np.plant_id, referencia: `Pedido ${(np.scheduled_dispatch_id || "").slice(0, 8)}`, detalle: { "Qué pasó": decision === "buena" ? `NP revisada: queda ${np.numero}` : "NP revisada: se genera otra", NP: np.numero, Antes: np.mensaje } })
-  return { ok: true }
+  await actividadNp(sb, { usuario, pedidoId: np.scheduled_dispatch_id, plantId: np.plant_id, referencia: `Pedido ${(np.scheduled_dispatch_id || "").slice(0, 8)}`, detalle: { "Qué pasó": decision === "buena" ? `NP revisada: queda ${np.numero}` : sinOtra ? "NP revisada: anulada, no se genera otra" : "NP revisada: se genera otra", NP: np.numero, Antes: np.mensaje } })
+  return sinOtra ? { ok: true, mensaje: MSJ_SIN_OTRA } : { ok: true }
 }

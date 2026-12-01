@@ -39,7 +39,7 @@ import {
   type DespachoZ1, type MaterialMp, type NpZ1, type RemitoNuestro,
 } from "@/lib/zomatik/z1"
 import type { NavegadorNp } from "@/lib/zomatik/np-robot"
-import { PASO_SIN_AUTORIZAR, avisarFibraNp, fibraDe, plantasNp, type PlantaNpDB } from "@/lib/zomatik/np-servidor"
+import { DIAS_SIN_REMITIR, PASO_SIN_AUTORIZAR, asegurarNpDespachada, avisarFibraNp, fibraDe, plantasNp, type PlantaNpDB } from "@/lib/zomatik/np-servidor"
 import { kgFibraDeMateriales } from "@/lib/fibra"
 import { MAX_ESPERA_AUTORIZAR, MSJ_NI_AUTORIZAR_NI_REMITO, msjNiAutorizarNiRemito } from "@/lib/zomatik/np"
 import { MSJ_YA_REAUTORIZADA, PASO_REAUTORIZAR_NP, msjReautorizarNp, sinPendientesDeNp } from "@/lib/zomatik/z1"
@@ -114,16 +114,14 @@ const inicioDia = (dia: string) => new Date(`${dia}T03:00:00.000Z`).toISOString(
 
 export type ResultadoPreparar = { activo: false; motivo: string } | { activo: true; creados: number; problemas: string[] }
 
-/** Cuántos días para atrás se miran los despachos sin remitir de un pedido. */
-const DIAS_SIN_REMITIR = 7
-
 /**
  * Los remitos de un pedido: TODOS sus despachos que todavía no están en un remito (desde que se prendió la llave y de
  * los últimos 7 días), agrupados por el DÍA REAL del despacho en Argentina (no el día programado: un pedido del 04/11
  * despachado el 03/11 se remite con fecha 03/11). Un remito por día y por NP, con la marca de ese día.
  * `diaPantalla`: el día que mostraba la pantalla; ya no filtra (solo para el mensaje).
+ * `o.espera`: falta la NP adicional de un pedido activo (`asegurarNpDespachada`): el despacho que no entra lo dice.
  */
-export async function prepararRemitos(pedidoId: string, diaPantalla: string | null, usuario: string, sb: SB = sbServicio()): Promise<ResultadoPreparar> {
+export async function prepararRemitos(pedidoId: string, diaPantalla: string | null, usuario: string, sb: SB = sbServicio(), o: { espera?: string | null } = {}): Promise<ResultadoPreparar> {
   void diaPantalla
   const { data: p } = await sb.from("scheduled_dispatches").select("id, plant_id, construction_site_id").eq("id", pedidoId).maybeSingle()
   if (!p) return { activo: false, motivo: "El pedido no existe" }
@@ -168,7 +166,8 @@ export async function prepararRemitos(pedidoId: string, diaPantalla: string | nu
   // Una edición de la NP abierta (spec 2026-11-18, 6.2): el despacho que no entra espera a que la NP crezca en Zomatik.
   // Con la llave de la edición apagada nadie la va a hacer: el texto de siempre
   const edicion = cfg!.editar_activo === true ? await edicionAbiertaDelPedido(sb, ped.id) : null
-  const conEdicion = (x: string) => (edicion ? x.replace(/supera lo que le queda a la NP: generá una NP adicional antes de remitir\.$/, `supera lo que le queda a la NP. ${msjEsperandoEdicion(edicion.m3_objetivo)}`) : x)
+  const porQue = edicion ? msjEsperandoEdicion(edicion.m3_objetivo) : o.espera || null
+  const conEdicion = (x: string) => (porQue ? x.replace(/supera lo que le queda a la NP: generá una NP adicional antes de remitir\.$/, () => `supera lo que le queda a la NP. ${porQue}`) : x)
   for (const dia of [...porDia.keys()].sort()) {
     const despachos = porDia.get(dia)!
     const plan = planificarRemitos(despachos, nps, yaRemitidos, remitidoPorNp)
@@ -1114,7 +1113,10 @@ export async function pasadaZ1(usuario: string, o: { dia?: string; sb?: SB; avis
   const pedidos = ids.length
   for (const id of ids) {
     try {
-      const r = await prepararRemitos(id, null, usuario, sb)
+      // La NP adicional de lo despachado (spec 2026-11-30, 4.5): un pedido completo no se remite a medias, la espera
+      const np = await asegurarNpDespachada(id, usuario, sb)
+      if (np.espera && np.completo) continue
+      const r = await prepararRemitos(id, null, usuario, sb, { espera: np.espera })
       if (r.activo) creados += r.creados
       // El ajuste de la NP de los pedidos completos (solo con su llave; si no aplica, no hace nada)
       if (r.activo && Object.values(cfg).some((c) => llaveAjuste(c))) await prepararAjustesSeguro(id, usuario, sb)

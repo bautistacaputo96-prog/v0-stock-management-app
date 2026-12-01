@@ -21,7 +21,7 @@
 import { useEffect, useRef, useState } from "react"
 import { cn } from "@/lib/utils"
 import { Input } from "@/components/ui/input"
-import { actualizarCopiaZomatik, cargarNpSaldos, leerPrecioNp, traerNpDeZomatik, type EleccionNp, type EstadoPedidoNp, type NpSaldo, type PlantaNpResumen, type PrecioNp } from "@/lib/zomatik/np-cliente"
+import { actualizarCopiaZomatik, cargarNpSaldos, leerPrecioNp, textoDiferida, traerNpDeZomatik, type EleccionNp, type EstadoPedidoNp, type NpSaldo, type PlantaNpResumen, type PrecioNp } from "@/lib/zomatik/np-cliente"
 import { NpChip } from "@/components/zomatik/np-chip"
 import { usePermisos } from "@/lib/current-user"
 import { puedeCon, puedeVincularDesdePedido } from "@/lib/permisos"
@@ -407,7 +407,12 @@ export function NpBloque({
               <span className="shrink-0 tabular-nums">{m3t(x.libre)} m³ libres</span>
             </button>
           ))}
-          {saldoElegido && m3 > saldoElegido.libre + 0.001 && <p className="text-xs">Toma {m3t(saldoElegido.libre)} m³ de esa NP y {m3t(m3 - saldoElegido.libre)} m³ van en una NP nueva.</p>}
+          {saldoElegido && m3 > saldoElegido.libre + 0.001 && (
+            <p className="text-xs">
+              Toma {m3t(saldoElegido.libre)} m³ de esa NP. Los {m3t(m3 - saldoElegido.libre)} m³ que faltan salen solos si se despachan.{" "}
+              <span className="cursor-help text-muted-foreground" title="Cuando lo despachado pasa la NP, el sistema genera una NP adicional por lo que falta.">(?)</span>
+            </p>
+          )}
         </div>
       )}
 
@@ -437,6 +442,7 @@ export function NpBloque({
           {errorPorVinculo && !avisoVinculo && botonVincular}
         </div>
       )}
+      {textoDiferida(estado) && <p className="text-xs text-muted-foreground">{textoDiferida(estado)}</p>}
       {pasaA && (
         <p className="flex flex-wrap items-center gap-1 text-xs">
           <span>Al guardar, la NP {pasaA.numero ? pasaA.numero.replace(/^(NP2?) 0001-0000/, "…") : ""} pasa a {m3t(pasaA.m3)} m³.</span>

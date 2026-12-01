@@ -8,7 +8,7 @@ import { NextResponse } from "next/server"
 import { respuestaError } from "@/lib/auth/servidor"
 import { esLlamadaDeCron } from "@/lib/cron"
 import { pasadaZ1, procesarZ1 } from "@/lib/zomatik/z1-servidor"
-import { controlarNpEliminadas } from "@/lib/zomatik/np-servidor"
+import { avisarAdicionalesQueEsperan, controlarNpEliminadas } from "@/lib/zomatik/np-servidor"
 
 export const dynamic = "force-dynamic"
 export const maxDuration = 60
@@ -26,7 +26,9 @@ export async function GET(req: Request) {
     } catch (e) {
       console.error("[zomatik-np] control de eliminadas", (e as Error)?.message)
     }
-    return NextResponse.json({ ok: true, pasada, proceso, npEliminadas })
+    // Al final y con el tiempo que quede: los pedidos que hace días esperan su NP adicional (solo avisa; nunca tira)
+    const adicionales = await avisarAdicionalesQueEsperan("sistema (pasada de remitos)", { inicio })
+    return NextResponse.json({ ok: true, pasada, proceso, npEliminadas, adicionales })
   } catch (e) {
     return respuestaError(e)
   }

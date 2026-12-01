@@ -6,6 +6,8 @@
  *        Al finalizar el pedido (o "Remitir en Zomatik"): arma los remitos del día con lo despachado (uno por NP) y el
  *        robot hace la OF y el remito después de responder. Con la llave de remitir apagada no hace nada.
  *        Con la llave del ajuste prendida y el pedido completo, además arma el ajuste de la NP (va antes de la OF).
+ *        Un pedido completo cuya NP adicional todavía no salió (spec 2026-11-30) devuelve `espera` y no arma nada: el
+ *        robot genera la NP después de responder y siguen la OF y el remito.
  *   POST /api/zomatik/remito {accion: "remitir_sin_ajustar", pedido_id, motivo, ajuste_id?, eliminada?, dejar_saldo?}
  *        Solo gerenciales: un ajuste trabado se resolvió a mano ("Remitir sin ajustar la NP", "Ya hice la devolución",
  *        "Ya hice la NP adicional", NP sin uso: "Ya la eliminé" / dejarla). Con `dejar_saldo` (solo una NP con factura que
@@ -18,8 +20,9 @@ import { esErrorDeConfiguracion, exigirSesion, respuestaError, respuestaModoLoca
 import { puedeCon, tipoDe } from "@/lib/permisos"
 import { hoyAR } from "@/lib/zomatik/np"
 import { avisarFallaInesperada, esDeZomatik } from "@/lib/zomatik/np-servidor"
-import { estadoRemitos, prepararRemitos, procesarZ1 } from "@/lib/zomatik/z1-servidor"
-import { estadoAjustes, prepararAjustesSeguro, remitirSinAjustar, remitirSinControl } from "@/lib/zomatik/ajuste-servidor"
+import { estadoRemitos, procesarZ1 } from "@/lib/zomatik/z1-servidor"
+import { prepararParaRemitir, procesarYSeguir } from "@/lib/zomatik/np-diferida-servidor"
+import { estadoAjustes, remitirSinAjustar, remitirSinControl } from "@/lib/zomatik/ajuste-servidor"
 
 export const dynamic = "force-dynamic"
 export const maxDuration = 60
@@ -98,15 +101,25 @@ export async function POST(req: Request) {
     if (body?.accion !== "remitir" || !pedidoId) return NextResponse.json({ error: "Faltan datos" }, { status: 400 })
     const fecha = typeof body?.fecha === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.fecha) ? body.fecha : hoyAR()
     boton = { pedidoId, fecha, usuario: u.name }
-    let prep
+    let listo
     try {
-      prep = await prepararRemitos(pedidoId, fecha, u.name)
+      listo = await prepararParaRemitir(pedidoId, fecha, u.name)
     } catch (e) {
       if (/zomatik_remito|remitir_activo|does not exist|schema cache/i.test(String((e as Error)?.message || ""))) return NextResponse.json({ activo: false, motivo: "OF y remito: se cargan a mano en Zomatik", sinMigracion: true })
       throw e
     }
-    // El ajuste de la NP (solo con su llave y el pedido completo; si falla o no aplica, el remito sale como hoy)
-    const ajuste = prep.activo ? await prepararAjustesSeguro(pedidoId, u.name) : null
+    const { prep, ajuste, espera } = listo
+    if (espera) {
+      after(async () => {
+        try {
+          const { pedidos } = await procesarYSeguir({ usuario: u.name, pedidoId, inicio })
+          if (!pedidos.includes(pedidoId)) await procesarZ1({ usuario: u.name, pedidoId, inicio })
+        } catch (e) {
+          await caidaDespues(e, { pedidoId, fecha, usuario: u.name })
+        }
+      })
+      return NextResponse.json({ ...prep, espera })
+    }
     if (prep.activo) after(() => procesarZ1({ usuario: u.name, pedidoId, inicio }).catch((e) => caidaDespues(e, { pedidoId, fecha, usuario: u.name })))
     return NextResponse.json(ajuste?.aplica ? { ...prep, ajuste: { pendientes: ajuste.pendientes } } : prep)
   } catch (e) {

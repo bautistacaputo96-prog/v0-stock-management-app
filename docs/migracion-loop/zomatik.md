@@ -2201,3 +2201,19 @@ factura + NP2 9002 de 4 creada al programar; se cerró en 38,5).
 - NP **traída** en 0 m³: `nada` (no es del sistema, queda con su saldo).
 - Los `devol_a_mano` que ya estaban: el diálogo suma «Dejar el saldo y remitir» (`dejar_saldo`), además de «Ya hice la
   devolución». Una NP sin uso nunca frena el remito de otra: el chip muestra el remito + "NP sin uso".
+
+**A. La adicional, recién cuando hace falta.** Si el pedido usa una NP **ajena** (con saldo de otro pedido o traída) y no le
+alcanza, lo que falta queda **diferido**: la NP adicional sale cuando lo despachado pasa lo cubierto (`necesitaAdicional`,
+np.ts), en la pasada de 10 min.
+- Pedido activo: una sola, por todo lo que falta. Completo: exacta, por lo despachado que no entra. Si los m³ del pedido
+  están cubiertos es tolerancia (la resuelve el ajuste). Sale con el vendedor de quien programó (`created_by`).
+- Como antes, en el momento: NP propia que crece, proyecto, pedido sin ninguna NP, y todo lo que va a una NP editable.
+- `asegurarNpDespachada` (antes de remitir, en la pasada de la noche y al armar el ajuste): un pedido completo que espera
+  su adicional no arma remitos ni ajustes ("Falta una NP adicional"); el gate del remito **espera**, nunca sale libre.
+  Cuando sale (la genera el robot o la deja buena un gerencial), `procesarYSeguir` (np-diferida-servidor.ts) arma lo que
+  esperaba. No hace nada si el ajuste al finalizar ya empezó o todo está remitido, también a mano (tampoco
+  `sincronizarPedido` en un pedido completo así). "Lo despachado" es la suma de los despachos, la misma del ajuste.
+- Un pedido completo que se remite a mano (llave de remitir apagada, o todo lo que falta es de antes de prenderla o de hace
+  más de 7 días) no se toca solo: ni se crea, ni se anula, ni se remite. Con más de 2 días esperando su adicional, un mail a Bautista (una
+  vez por pedido, hasta 5 por noche, solo esperas anotadas en Actividad: `adicional_espera`).
+- La pantalla: "Faltan 4 m³: salen solos si se despachan más de 46." (`diferida_m3`).

@@ -22,11 +22,11 @@ import { sbServicio } from "@/lib/auth/servidor"
 import { mensajeZomatik, navegadorAjuste } from "@/lib/zomatik/cliente"
 import {
   PASO_AUTORIZADA, PASO_SIN_AUTORIZAR, actividadNp, avisarAjusteNp, avisarCaidaFila, avisarErrorZomatik, avisarFallaAcceso, avisarPendienteLargo, avisarZomatikVolvio, esFallaDeAcceso, tipoDeFalla,
-  saldosDe, type AvisarFn,
+  adicionalCerrada, asegurarNpDespachada, esNpAjena, esperaDeNp, fueraDeVentana, saldosDe, type AvisarFn, type FilaNpDB, type UsoDB,
 } from "@/lib/zomatik/np-servidor"
 import { avisarFibraNp, fibraCambia, fibraParaAjuste, guardarFibraNp, type FibraAjuste } from "@/lib/zomatik/np-servidor"
 import { ajustarCantidadNp, totalesDeAjuste, type LlaveAjuste, type NavegadorNp } from "@/lib/zomatik/np-robot"
-import { comprobanteDeNumero, esNpTraida, hoyAR, quedaTiempo, trabajoPendiente, type UsoSaldo } from "@/lib/zomatik/np"
+import { VIGENTES, comprobanteDeNumero, esNpTraida, hoyAR, quedaTiempo, trabajoPendiente, type UsoSaldo } from "@/lib/zomatik/np"
 import { errorInterno } from "@/lib/zomatik/z1-robot"
 import {
   EDICION_ABIERTA, MSJ_AJUSTE_ESPERA_EDICION, MSJ_EDICION_LO_DEJA_EL_AJUSTE, MSJ_ESPERANDO_AJUSTE, MSJ_NP_NO_AJUSTADA, ORIGEN_FINALIZAR, ORIGEN_PEDIDO, PASOS_GRABAR_AJUSTE, MSJ_FACTURA_FIBRA, PASO_ADICIONAL_A_MANO, PASO_DEVOL_A_MANO, PASO_SALDO_CON_FACTURA, TOL_AJUSTE,
@@ -85,6 +85,7 @@ async function edicionesAbiertas(sb: SB, campo: "np_id" | "scheduled_dispatch_id
   return (data as unknown as AjusteDB[]) || []
 }
 
+const r3 = (n: number) => Math.round(Number(n) * 1000) / 1000
 const despuesDe = (min: number) => new Date(Date.now() + min * 60_000).toISOString()
 const refDe = (pedidoId: string | null | undefined) => `Pedido ${(pedidoId || "").slice(0, 8)}`
 /** ¿Falta la migración del ajuste? (entonces todo sigue como hoy) */
@@ -94,10 +95,11 @@ const faltaMigracionAjuste = (e: unknown) => /zomatik_np_ajustes|zomatik_ajuste_
 // El plan de un pedido (con los datos de la base, sin Zomatik)
 // ---------------------------------------------------------------------------
 
-type NpDB = { id: string; n: number; m3: number; estado: string; numero: string | null; zomatik_codigo: number | null; marca: string; plant_id: string | null; formula_id: string | null; saldo_decision?: string | null; saldo_decision_por?: string | null; client_id?: string | null }
+type NpDB = { id: string; n: number; m3: number; estado: string; numero: string | null; zomatik_codigo: number | null; marca: string; paso?: string | null; mensaje?: string | null; scheduled_dispatch_id?: string | null; plant_id: string | null; formula_id: string | null; saldo_decision?: string | null; saldo_decision_por?: string | null; client_id?: string | null }
 
+/** `espera`: no aplica TODAVÍA (falta la NP adicional de lo despachado, spec 2026-11-30, 4.5): el remito espera. */
 type PlanPedido =
-  | { aplica: false; motivo: string }
+  | { aplica: false; motivo: string; espera?: string }
   | { aplica: true; pedido: { id: string; plant_id: string; status: string }; planes: PlanAjuste[]; nps: Map<string, NpDB> }
 
 async function lista<T>(q: PromiseLike<{ data: unknown; error: unknown }>): Promise<T[]> {
@@ -111,9 +113,9 @@ async function lista<T>(q: PromiseLike<{ data: unknown; error: unknown }>): Prom
  * apagada, el pedido no está completo o no tiene ningún despacho creado después de prender la llave (`ajustar_desde`).
  */
 export async function planDelPedido(sb: SB, pedidoId: string, cfgs?: Record<string, ConfigZ1>): Promise<PlanPedido> {
-  const { data: p } = await sb.from("scheduled_dispatches").select("id, plant_id, status").eq("id", pedidoId).maybeSingle()
+  const { data: p } = await sb.from("scheduled_dispatches").select("id, plant_id, status, quantity_m3").eq("id", pedidoId).maybeSingle()
   if (!p) return { aplica: false, motivo: "El pedido no existe" }
-  const ped = p as { id: string; plant_id: string; status: string }
+  const ped = p as { id: string; plant_id: string; status: string; quantity_m3: number }
   const cfg = (cfgs ?? (await configZ1(sb)))[ped.plant_id]
   if (!llaveAjuste(cfg)) return { aplica: false, motivo: "El ajuste de la NP está apagado" }
   if (ped.status !== "completed") return { aplica: false, motivo: "El pedido no está completo" }
@@ -126,7 +128,7 @@ export async function planDelPedido(sb: SB, pedidoId: string, cfgs?: Record<stri
     sb.from("zomatik_np_uso").select("id, np_id, scheduled_dispatch_id, m3, activo, created_at, despachado_fijo").eq("scheduled_dispatch_id", ped.id),
   )
   const npIds = [...new Set(usosPed.map((u) => u.np_id))]
-  const nps = npIds.length ? await lista<NpDB>(sb.from("zomatik_np").select("id, n, m3, estado, numero, zomatik_codigo, marca, plant_id, formula_id, saldo_decision, saldo_decision_por").in("id", npIds)) : []
+  const nps = npIds.length ? await lista<NpDB>(sb.from("zomatik_np").select("id, n, m3, estado, paso, mensaje, numero, zomatik_codigo, marca, plant_id, formula_id, scheduled_dispatch_id, saldo_decision, saldo_decision_por").in("id", npIds)) : []
   // Lo que comprometen los otros pedidos de esas NP (la misma cuenta que el saldo)
   const deNps = npIds.length ? await lista<typeof usosPed[number]>(sb.from("zomatik_np_uso").select("id, np_id, scheduled_dispatch_id, m3, activo, created_at, despachado_fijo").in("np_id", npIds)) : []
   const otrosPed = [...new Set(deNps.map((u) => u.scheduled_dispatch_id).filter((x): x is string => !!x && x !== ped.id))]
@@ -145,6 +147,13 @@ export async function planDelPedido(sb: SB, pedidoId: string, cfgs?: Record<stri
   for (const r of remitos) if (r.np_id) remitidoPorNp[r.np_id] = (remitidoPorNp[r.np_id] || 0) + Number(r.m3)
   const enRemito = new Set((await lista<{ dispatch_id: string }>(sb.from("zomatik_remito_despachos").select("dispatch_id").in("dispatch_id", despachos.map((d) => d.id)))).map((x) => x.dispatch_id))
   const sinRemitir = despachos.filter((d) => !enRemito.has(d.id)).reduce((s, d) => s + Number(d.quantity_m3), 0)
+  // El pedido usa una NP ajena y lo despachado la pasó: hasta que esté la NP adicional no hay plan (el remito espera). Un
+  // pedido fuera de la ventana no espera nada: sigue como siempre (lo resuelve una persona)
+  const enUso = new Set(usosPed.filter((u) => u.activo).map((u) => u.np_id))
+  if (nps.some((x) => enUso.has(x.id) && VIGENTES.includes(x.estado as never) && esNpAjena(x, ped.id)) && !(await fueraDeVentana(sb, ped))) {
+    const espera = esperaDeNp(ped, usosPed as UsoDB[], nps as unknown as FilaNpDB[], r3(despachos.reduce((s, d) => s + Number(d.quantity_m3), 0)), { mirarFalta: !(await adicionalCerrada(sb, ped)) })
+    if (espera) return { aplica: false, motivo: espera, espera }
+  }
   const planes = planificarAjuste({
     pedidoId: ped.id, status: ped.status,
     despachos: despachos.map((d) => ({ id: d.id, m3: Number(d.quantity_m3), created_at: d.created_at })),
@@ -177,7 +186,7 @@ async function avisarTrabado(sb: SB, avisar: AvisarFn, a: { marca: string; sched
 // Preparar los ajustes de un pedido
 // ---------------------------------------------------------------------------
 
-export type ResultadoAjustes = { aplica: false; motivo: string } | { aplica: true; creados: number; pendientes: number; ajustes: { np_id: string; estado: string; mensaje: string | null }[] }
+export type ResultadoAjustes = { aplica: false; motivo: string; espera?: string } | { aplica: true; creados: number; pendientes: number; ajustes: { np_id: string; estado: string; mensaje: string | null }[] }
 
 /**
  * Un ajuste por NP del pedido (idempotente: una fila por pedido y NP, marca única). Lo llaman "Finalizar" / "Remitir en
@@ -185,22 +194,28 @@ export type ResultadoAjustes = { aplica: false; motivo: string } | { aplica: tru
  * pedido se había reabierto) vuelve a armarse. Los que ya existen no se tocan (el robot recalcula antes de grabar).
  */
 export async function prepararAjustes(pedidoId: string, usuario: string, sb: SB = sbServicio(), o: { cfg?: Record<string, ConfigZ1>; avisar?: AvisarFn } = {}): Promise<ResultadoAjustes> {
-  const p = await planDelPedido(sb, pedidoId, o.cfg)
+  let p = await planDelPedido(sb, pedidoId, o.cfg)
+  if (!p.aplica && !p.espera) return p
+  // Primero, que exista la NP adicional de lo despachado (spec 2026-11-30, 4.5): sin ella no se arma ningún ajuste
+  const seg = await asegurarNpDespachada(pedidoId, usuario, sb)
+  if (seg.espera) return { aplica: false, motivo: seg.espera, espera: seg.espera }
+  if (seg.sincronizo || !p.aplica) p = await planDelPedido(sb, pedidoId, o.cfg)
   if (!p.aplica) return p
+  const plan = p
   const avisar = o.avisar ?? avisarErrorZomatik
   // Las ediciones de la NP de este pedido que todavía no tocaron Zomatik se anulan: el ajuste ya cubre lo que faltaba
   // (6.1). Las fijas (en curso, cortadas o para revisar) siguen: el ajuste las espera
-  for (const e of await edicionesAbiertas(sb, "scheduled_dispatch_id", p.pedido.id)) {
+  for (const e of await edicionesAbiertas(sb, "scheduled_dispatch_id", plan.pedido.id)) {
     if (e.estado !== "pendiente" || edicionFija(e)) continue
     const { data: an, error: ea } = await sb.from("zomatik_np_ajustes").update({ estado: "anulado", mensaje: MSJ_EDICION_LO_DEJA_EL_AJUSTE, proximo_intento: null, updated_at: new Date().toISOString() } as never).eq("id", e.id).eq("estado", "pendiente").select("id")
     if (ea) throw ea
-    if (((an as unknown[]) || []).length) await actividadNp(sb, { usuario, pedidoId: p.pedido.id, plantId: p.pedido.plant_id, referencia: refDe(p.pedido.id), detalle: { "Qué pasó": "Cambio de la NP anulado", Mensaje: MSJ_EDICION_LO_DEJA_EL_AJUSTE, Marca: e.marca } })
+    if (((an as unknown[]) || []).length) await actividadNp(sb, { usuario, pedidoId: plan.pedido.id, plantId: plan.pedido.plant_id, referencia: refDe(plan.pedido.id), detalle: { "Qué pasó": "Cambio de la NP anulado", Mensaje: MSJ_EDICION_LO_DEJA_EL_AJUSTE, Marca: e.marca } })
   }
-  const ya = await ajustesFinalizar(sb, (q) => q.eq("scheduled_dispatch_id", p.pedido.id))
+  const ya = await ajustesFinalizar(sb, (q) => q.eq("scheduled_dispatch_id", plan.pedido.id))
   let creados = 0
   const ahora = new Date().toISOString()
-  for (const pl of p.planes) {
-    const np = p.nps.get(pl.np_id)!
+  for (const pl of plan.planes) {
+    const np = plan.nps.get(pl.np_id)!
     const existe = ya.find((x) => x.np_id === pl.np_id)
     if (existe && existe.estado !== "anulado") continue
     const fila = {
@@ -212,16 +227,16 @@ export async function prepararAjustes(pedidoId: string, usuario: string, sb: SB 
       if (error) throw error
       if (!((data as unknown[]) || []).length) continue
     } else {
-      const { error } = await sb.from("zomatik_np_ajustes").insert({ ...fila, np_id: pl.np_id, scheduled_dispatch_id: p.pedido.id, plant_id: p.pedido.plant_id, marca: marcaAjuste(p.pedido.id, np), created_by: usuario } as never)
+      const { error } = await sb.from("zomatik_np_ajustes").insert({ ...fila, np_id: pl.np_id, scheduled_dispatch_id: plan.pedido.id, plant_id: plan.pedido.plant_id, marca: marcaAjuste(plan.pedido.id, np), created_by: usuario } as never)
       if (error && (error as { code?: string }).code === "23505") continue // otro proceso lo armó recién
       if (error) throw error
     }
     creados++
     const que = pl.estado === "nada" ? `Ajuste de la NP: nada que cambiar (${np.numero} ${m3Texto(pl.m3_np)} m³)` : pl.estado === "pendiente" ? `Ajuste de la NP pendiente: ${textoAjuste(pl)}` : "Ajuste de la NP para revisar"
-    await actividadNp(sb, { usuario, action: "crear", pedidoId: p.pedido.id, plantId: p.pedido.plant_id, referencia: refDe(p.pedido.id), detalle: { "Qué pasó": que, ...(pl.mensaje ? { Mensaje: pl.mensaje } : {}), NP: np.numero, Marca: marcaAjuste(p.pedido.id, np) } })
-    if (pl.estado === "revisar") await avisarTrabado(sb, avisar, { marca: marcaAjuste(p.pedido.id, np), scheduled_dispatch_id: p.pedido.id, paso: pl.paso }, np.numero, "revisar", pl.mensaje)
+    await actividadNp(sb, { usuario, action: "crear", pedidoId: plan.pedido.id, plantId: plan.pedido.plant_id, referencia: refDe(plan.pedido.id), detalle: { "Qué pasó": que, ...(pl.mensaje ? { Mensaje: pl.mensaje } : {}), NP: np.numero, Marca: marcaAjuste(plan.pedido.id, np) } })
+    if (pl.estado === "revisar") await avisarTrabado(sb, avisar, { marca: marcaAjuste(plan.pedido.id, np), scheduled_dispatch_id: plan.pedido.id, paso: pl.paso }, np.numero, "revisar", pl.mensaje)
   }
-  const ahoraHay = await ajustesFinalizar(sb, (q) => q.eq("scheduled_dispatch_id", p.pedido.id))
+  const ahoraHay = await ajustesFinalizar(sb, (q) => q.eq("scheduled_dispatch_id", plan.pedido.id))
   return {
     aplica: true, creados,
     pendientes: ahoraHay.filter((x) => x.estado === "pendiente" || x.estado === "generando").length,
@@ -278,7 +293,8 @@ async function gate(sb: SB, r: { id: string; np_id: string; scheduled_dispatch_i
   if (!a || a.estado === "anulado") {
     // Se cortó entre armar el remito y armar el ajuste (o el pedido se había reabierto)
     const p = await prepararAjustes(r.scheduled_dispatch_id, o.usuario, sb, { cfg: o.cfg, avisar: o.avisar })
-    if (!p.aplica) return libre
+    // Falta la NP adicional de lo despachado: el remito espera (nunca sale sin el control)
+    if (!p.aplica) return p.espera ? { espera: true, mensaje: p.espera } : libre
     a = await ajusteDe(sb, r.scheduled_dispatch_id, r.np_id)
   }
   if (!a || a.estado === "anulado") return { espera: true, mensaje: MSJ_ESPERANDO_AJUSTE }
@@ -336,8 +352,6 @@ async function guardarSi(sb: SB, id: string, cambios: Record<string, unknown>): 
   if (error) throw error
   return ((data as unknown[]) || []).length > 0
 }
-
-const r3 = (n: number) => Math.round(Number(n) * 1000) / 1000
 
 /**
  * La NP con factura quedó con saldo (spec 2026-11-30, 6.1): si de verdad le queda libre y ningún pedido activo la usa,
@@ -525,6 +539,12 @@ export async function trabajarAjustes(sb: SB, ajustes: AjusteDB[], o: { usuario:
       if (!cortado) {
         // El plan de ahora (un despacho pudo cambiar desde que se armó): solo si todavía no hubo un Grabar
         const p = await planDelPedido(sb, a.scheduled_dispatch_id || "", o.cfg)
+        if (!p.aplica && p.espera) {
+          // Esperar la NP adicional no es un intento: se devuelve el que sumó "tomar"
+          await guardarSi(sb, a.id, { estado: "pendiente", en_curso_desde: null, mensaje: p.espera, proximo_intento: despuesDe(10), intentos: Number(a.intentos || 0) })
+          hecho("pendiente", p.espera)
+          continue
+        }
         const pl = p.aplica ? p.planes.find((x) => x.np_id === a.np_id) : null
         if (!pl) {
           await trabar("revisar", p.aplica ? "El pedido ya no usa esta NP: revisala." : `No se puede ajustar: ${p.motivo}.`)

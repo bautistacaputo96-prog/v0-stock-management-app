@@ -27,6 +27,8 @@ export async function remitirPedido(pedidoId: string, fecha: string): Promise<{ 
     const j = await r.json().catch(() => ({}))
     if (!r.ok) return { titulo: "No se pudo remitir en Zomatik", texto: j?.error || `Error ${r.status}`, mal: true }
     if (j?.activo === false) return null
+    // Pedido completo que pasó su NP con saldo: la adicional sale ahora y después siguen solos (spec 2026-11-30, 4.5)
+    if (j?.espera) return { titulo: "Falta una NP adicional", texto: `${j.espera} Después salen la OF y el remito solos.` }
     // Con el ajuste de la NP en camino, el despacho que no entraba (exceso) entra después de agrandarla
     if (j?.ajuste?.pendientes) {
       const otros = (j?.problemas || []).filter((p: string) => !/supera lo que le queda/i.test(p))

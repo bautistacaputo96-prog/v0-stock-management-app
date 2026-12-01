@@ -926,6 +926,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
           const editada = !!(rnp.editadas && rnp.edicion)
           if (editada) toast({ title: `NP: pasa a ${String(rnp.edicion!.m3).replace(".", ",")} m³`, description: "En unos minutos queda en Zomatik." })
           if (rnp.creadas) toast({ title: "Generando la NP en Zomatik…", description: "En unos segundos aparece el número en el pedido." })
+          else if (!editada && rnp.diferida) toast({ title: "El pedido usa la NP elegida", description: `Faltan ${String(Math.round(rnp.diferida * 1000) / 1000).replace(".", ",")} m³: salen solos si hacen falta.` })
           else if (!editada && rnp.usadas) toast({ title: "El pedido usa la NP elegida", description: "No se generó otra NP." })
           else if (!editada && rnp.avisos?.length) toast({ title: "NP", description: rnp.avisos.join(" ") })
         }

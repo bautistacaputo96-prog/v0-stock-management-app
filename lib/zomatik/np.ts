@@ -839,6 +839,8 @@ export type PedidoNp = {
   saldo_np?: { id: string; libre: number } | null
   /** Cambió la fecha del pedido: true = mover la NP a la nueva fecha; false = dejarla (queda con saldo); null = no se preguntó. */
   mover_fecha?: boolean | null
+  /** Lo despachado del pedido que tiene que salir de sus usos activos (`despachadoLibre`). Sin el dato, 0. */
+  despachado?: number | null
 }
 
 export type FilaNp = {
@@ -849,6 +851,7 @@ export type FilaNp = {
   paso?: string | null
   tipo: TipoNp
   m3: number
+  es_adicional?: boolean | null
   numero?: string | null
   proyecto_codigo?: number | null
   formula_id?: string | null
@@ -866,8 +869,9 @@ export type EdicionPlan = { id: string; estado: string; m3_uso_objetivo: number 
 /**
  * Un uso activo del pedido, con su NP y lo libre de la NP (ya descontado lo que reserva este uso). `editable`: la NP se
  * puede editar en Zomatik cuando el pedido cambia (lo decide el servidor con `npEditable`, ajuste.ts); sin el dato, no.
+ * `ajena`: la NP no la generó este pedido (con saldo de otro o traída; spec 2026-11-30, 4.1); sin el dato, no.
  */
-export type UsoPlan = { uso_id: string; m3: number; np: FilaNp; libre: number; editable?: boolean; edicion?: EdicionPlan | null }
+export type UsoPlan = { uso_id: string; m3: number; np: FilaNp; libre: number; editable?: boolean; edicion?: EdicionPlan | null; ajena?: boolean }
 
 export type NuevaNp = { n: number; tipo: TipoNp; m3: number; proyecto_codigo: number | null; es_adicional: boolean }
 
@@ -897,10 +901,48 @@ export type PlanNp = {
    * pedido en esa NP. La NP y la reserva cambian juntas en la base cuando Zomatik lo confirma.
    */
   editar: { uso_id: string; np_id: string; m3_uso: number }[]
+  /** m³ que faltan y cuya NP adicional sale sola si lo despachado pasa lo cubierto (spec 2026-11-30, 4). 0 = nada. */
+  diferida: number
   avisos: string[]
 }
 
-export const planVacio = (): PlanNp => ({ crear: [], usar: [], ajustar: [], desvincular: [], mover_fecha: [], anular: [], revisar: [], editar: [], avisos: [] })
+export const planVacio = (): PlanNp => ({ crear: [], usar: [], ajustar: [], desvincular: [], mover_fecha: [], anular: [], revisar: [], editar: [], diferida: 0, avisos: [] })
+
+// ── La NP adicional, recién cuando hace falta (docs/specs/2026-11-30-np-sin-abiertas.md, 4) ──
+
+/** Lo despachado del pedido que no salió de un uso desvinculado (su foto): lo que tienen que cubrir los usos activos. */
+export function despachadoLibre(dispatched: number | null | undefined, usos: { activo: boolean; despachado_fijo?: number | null }[]): number {
+  return Math.max(0, r3((Number(dispatched) || 0) - usos.filter((u) => !u.activo).reduce((s, u) => s + (Number(u.despachado_fijo) || 0), 0)))
+}
+
+/**
+ * Los m³ de la NP adicional que hay que crear AHORA (0 = nada) en un pedido que usa una NP ajena: recién cuando lo
+ * despachado pasa lo cubierto. Pedido activo: todo lo que falta (una sola adicional para el resto del día). Completo: lo
+ * despachado que no entra, exacto. Si los m³ del pedido están cubiertos es tolerancia: la resuelve el ajuste al finalizar.
+ */
+export function necesitaAdicional(o: { status: string; quantity_m3: number; despachado: number; cubierto: number; ajena: boolean }): number {
+  if (!o.ajena || o.status === "cancelled") return 0
+  const cubierto = Number(o.cubierto) || 0
+  const despachado = Number(o.despachado) || 0
+  if (!(despachado > cubierto + TOL) || !(Number(o.quantity_m3) > cubierto + TOL)) return 0
+  return r3((o.status === "completed" ? despachado : Number(o.quantity_m3)) - cubierto)
+}
+
+/** "Faltan 4 m³: la NP adicional sale sola si se despachan más de 46 m³." */
+export const msjDiferida = (falta: number, cubierto: number) => `Faltan ${String(r3(falta)).replace(".", ",")} m³: la NP adicional sale sola si se despachan más de ${String(r3(cubierto)).replace(".", ",")} m³.`
+
+/** Lo que reservan los usos de NP vigentes que ya están (o pudieron quedar) en Zomatik. */
+export const cubiertoPor = (usos: { m3: number; np: FilaNp }[]) => r3(usos.filter((u) => VIGENTES.includes(u.np.estado) && !sinGrabarSeguro(u.np)).reduce((s, u) => s + (Number(u.m3) || 0), 0))
+/** Las NP vigentes que todavía no llegaron a Zomatik (seguro). */
+export const sinGrabarDe = <T extends { np: FilaNp }>(usos: T[]) => usos.filter((u) => VIGENTES.includes(u.np.estado) && sinGrabarSeguro(u.np))
+
+/** ¿La única NP sin grabar es justo la adicional que hace falta (NP nueva, esos m³ y los datos del pedido)? Se deja. */
+function esLaAdicional(pendientes: UsoPlan[], m3: number, p: PedidoNp): boolean {
+  if (pendientes.length !== 1) return false
+  const v = pendientes[0].np
+  return v.tipo === "nueva" && Math.abs(Number(pendientes[0].m3) - m3) <= TOL && (v.formula_id ?? p.formula_id) === p.formula_id && (v.plant_id ?? p.plant_id) === p.plant_id &&
+    (v.client_id ?? p.client_id) === p.client_id && (v.fecha ?? p.fecha) === p.fecha
+}
 
 /** "La NP se está actualizando: el cambio a 10 m³ va después." (hay una edición de la NP en curso que no se toca). */
 export const msjEdicionDespues = (m3: number) => `La NP se está actualizando: el cambio a ${String(r3(m3)).replace(".", ",")} m³ va después.`
@@ -928,7 +970,9 @@ const nombreNp = (x: FilaNp) => x.numero || `La NP ${x.n}`
  *   - lo que todavía no llegó a Zomatik se rehace con los datos de ahora.
  *   - se agrandó: primero crece lo que reserva de sus NP (hasta su saldo), después la NP con saldo elegida, y por el
  *     resto, NP adicional (20.1.5). Se achicó: reserva menos; lo que sobra queda de saldo (al finalizar, devolución).
- *   - completo: nada (el remito, el cierre y la devolución son Z1).
+ *   - completo: nada (el remito, el cierre y la devolución son Z1), salvo con una NP ajena (abajo).
+ *   - con una NP ajena (con saldo de otro pedido o traída, spec 2026-11-30, 4): lo que falta y va en una NP nueva se
+ *     DIFIERE hasta que lo despachado pasa lo cubierto (`necesitaAdicional`). No si la última NP es editable (se edita).
  */
 export function planificarNp(p: PedidoNp, usos: UsoPlan[], nMax = 0): PlanNp {
   const plan = planVacio()
@@ -944,7 +988,19 @@ export function planificarNp(p: PedidoNp, usos: UsoPlan[], nMax = 0): PlanNp {
     }
     return plan
   }
-  if (p.status === "completed") return plan
+  if (p.status === "completed") {
+    // Sin NP ajena, nada. Con una, solo la adicional por lo despachado que no entra: no se desvincula, mueve, ajusta, usa
+    // ni edita nada. Una NP de proyecto sin grabar: como siempre (no se toca)
+    const pendientes = sinGrabarDe(vivos)
+    if (!vivos.some((u) => u.ajena === true && !pendientes.includes(u)) || pendientes.some((u) => u.np.tipo !== "nueva")) return plan
+    const necesita = necesitaAdicional({ status: p.status, quantity_m3: Number(p.quantity_m3), despachado: Number(p.despachado) || 0, cubierto: cubiertoPor(vivos), ajena: true })
+    if (!necesita) plan.anular.push(...pendientes.filter((u) => u.np.es_adicional === true).map((u) => u.np.id))
+    else if (!esLaAdicional(pendientes, necesita, p)) {
+      plan.anular.push(...pendientes.map((u) => u.np.id))
+      plan.crear.push({ n: ++n, tipo: "nueva", m3: necesita, proyecto_codigo: null, es_adicional: true })
+    }
+    return plan
+  }
 
   const usaSaldo = p.np_tipo === "saldo"
   const tipo: TipoNp = p.np_tipo === "proyecto" && p.proyecto_codigo ? "proyecto" : "nueva"
@@ -983,7 +1039,17 @@ export function planificarNp(p: PedidoNp, usos: UsoPlan[], nMax = 0): PlanNp {
 
   // 2. Lo que todavía no llegó a Zomatik: se deja si es justo lo que hace falta; si no, se rehace
   const cubierto = r3(quedan.reduce((s, u) => s + Number(u.m3 || 0), 0))
-  if (pendientes.length) {
+  const despachado = Number(p.despachado) || 0
+  const ultimaEditable = [...quedan].reverse().find((u) => u.editable === true)
+  /** Lo que queda sin grabar es justo la adicional que hace falta: no se anula ni se crea otra. */
+  let dejarAdicional = false
+  if (pendientes.length && quedan.some((u) => u.ajena === true) && !ultimaEditable && tipo === "nueva") {
+    // Con una NP ajena (spec 2026-11-30, 4.2): lo cubierto es lo que va a quedar después de tomar lo libre de sus NP
+    const libres = quedan.reduce((s, u) => s + Math.max(0, Number(u.libre) || 0), 0)
+    const necesita = necesitaAdicional({ status: p.status, quantity_m3: m3, despachado, cubierto: Math.min(Math.max(m3, cubierto), r3(cubierto + libres)), ajena: true })
+    dejarAdicional = necesita > 0 && esLaAdicional(pendientes, necesita, p)
+    if (!dejarAdicional) plan.anular.push(...pendientes.map((u) => u.np.id))
+  } else if (pendientes.length) {
     const falta = r3(m3 - cubierto)
     const quiere = falta > TOL && !usaSaldo ? repartir(falta, tipo, proyecto, tope, 0) : []
     const igual =
@@ -1037,9 +1103,15 @@ export function planificarNp(p: PedidoNp, usos: UsoPlan[], nMax = 0): PlanNp {
     if (falta > TOL) {
       const contraProyecto = quedan.filter((u) => u.np.tipo === "proyecto").reduce((s, u) => s + Number(u.m3 || 0), 0)
       const adicional = quedan.length > 0 || plan.usar.length > 0
-      const ultimaEditable = [...quedan].reverse().find((u) => u.editable === true)
+      const ajena = quedan.some((u) => u.ajena === true) || plan.usar.length > 0
+      const reservado = r3(m3 - falta)
       for (const q of repartir(falta, tipo, proyecto, tope, contraProyecto)) {
-        if (q.tipo === "nueva" && ultimaEditable) editar(ultimaEditable, r3((reserva.get(ultimaEditable.uso_id) || 0) + q.m3))
+        // Con una NP ajena, la adicional sale recién cuando lo despachado pasa lo cubierto (spec 2026-11-30, 4.1)
+        if (q.tipo === "nueva" && ajena && !ultimaEditable && !necesitaAdicional({ status: p.status, quantity_m3: m3, despachado, cubierto: reservado, ajena })) {
+          plan.diferida = r3(plan.diferida + q.m3)
+          plan.avisos.push(msjDiferida(q.m3, reservado))
+        } else if (q.tipo === "nueva" && dejarAdicional) continue
+        else if (q.tipo === "nueva" && ultimaEditable) editar(ultimaEditable, r3((reserva.get(ultimaEditable.uso_id) || 0) + q.m3))
         else plan.crear.push({ n: ++n, ...q, es_adicional: adicional })
       }
     }

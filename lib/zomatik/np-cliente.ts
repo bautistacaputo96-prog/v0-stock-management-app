@@ -36,6 +36,8 @@ export type EstadoPedidoNp = {
   fibra?: boolean
   /** Pedido cancelado o completo: sus NP con saldo quedan pendientes en Programación. */
   cerrado: boolean
+  /** m³ que faltan y cuya NP adicional sale sola si se despachan (spec 2026-11-30). 0 = nada. */
+  diferida_m3?: number
   excepcion: { autorizado_por: string; motivo_tipo: string; motivo: string | null } | null
   control: ControlDespacho
   /** NP nueva o de un proyecto, guardada en el servidor (null = todavía no se eligió). */
@@ -133,7 +135,7 @@ export async function traerNpDeZomatik(o: { numero: string; plantId: string; cli
  * `precio`: el precio por m³ de la NP (null = el de la lista); `undefined` = no se toca (no va en el pedido). `remito`:
  * el R/X con que la línea del precio calculó la lista (el servidor usa el mismo).
  */
-export async function avisarNp(pedidoId: string, eleccion?: EleccionNp | null, moverFecha?: boolean | null, precio?: number | null, remito?: string | null): Promise<{ activo?: boolean; creadas?: number; usadas?: number; avisos?: string[]; error?: string; editadas?: number; edicion?: { numero: string | null; m3: number } | null }> {
+export async function avisarNp(pedidoId: string, eleccion?: EleccionNp | null, moverFecha?: boolean | null, precio?: number | null, remito?: string | null): Promise<{ activo?: boolean; creadas?: number; usadas?: number; avisos?: string[]; error?: string; editadas?: number; edicion?: { numero: string | null; m3: number } | null; diferida?: number }> {
   try {
     const r = await fetch("/api/zomatik/np", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accion: "sincronizar", pedido_id: pedidoId, eleccion: eleccion || undefined, mover_fecha: moverFecha ?? undefined, ...(precio !== undefined ? { precio_m3: precio, remito: remito || undefined } : {}) }) })
     const j = await json(r)
@@ -294,9 +296,10 @@ export function edicionesTrabadas(e: EstadoPedidoNp | undefined | null): { np: N
 /** ¿El pedido tiene un cambio de la NP esperando al robot (pendiente o en error)? "Generar NP ahora" lo hace ya. */
 export const tieneEdicionPorHacer = (e: EstadoPedidoNp | undefined | null) => e?.editar !== false && (e?.nps || []).some((x) => x.edicion && ["pendiente", "error"].includes(x.edicion.estado))
 
+/** Un gerencial resolvió una NP "revisar". null = listo; si no, el error o lo que hay que saber (p. ej. no se genera otra). */
 export async function revisarNp(npId: string, decision: "otra" | "buena"): Promise<string | null> {
   const r = await fetch("/api/zomatik/np", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accion: "revisada", np_id: npId, decision }) })
-  if (r.ok) return null
+  if (r.ok) return (await json(r))?.mensaje || null
   return (await json(r))?.error || `Error ${r.status}`
 }
 
@@ -376,6 +379,14 @@ export function usePasadaNp(activa: boolean, alTerminar?: () => void) {
   }, [activa, alTerminar])
 }
 
+/** "Faltan 4 m³: salen solos si se despachan más de 46." (la NP adicional sale cuando hace falta) o null. */
+export function textoDiferida(e: EstadoPedidoNp | undefined | null): string | null {
+  const falta = Number(e?.diferida_m3 || 0)
+  if (!(falta > 0.001)) return null
+  const t = (n: number) => String(Math.round(n * 1000) / 1000).replace(".", ",")
+  return `Faltan ${t(falta)} m³: salen solos si se despachan más de ${t((e?.nps || []).reduce((s, x) => s + Number(x.m3_uso || 0), 0))}.`
+}
+
 /** Texto corto y color de la NP de un pedido para las tarjetas. null = no mostrar nada (llave apagada). */
 export function chipNp(e: EstadoPedidoNp | undefined | null): { texto: string; clase: "ok" | "mal" | "aviso" | "gris"; titulo: string } | null {
   if (!e || !e.activo) return null
@@ -403,7 +414,8 @@ export function chipNp(e: EstadoPedidoNp | undefined | null): { texto: string; c
       ? ` · Zomatik no dejó cambiarla: va una NP adicional por ${m3c(Math.max(0, Number(ed.m3_objetivo) - Number(ed.m3_np)))} m³`
       : " · Tiene factura: se ajusta al terminar"
   }
-  const titulo = vivas.map((x) => `${x.numero || `NP ${x.n}`} · ${x.m3} m³${x.tipo === "proyecto" ? " · proyecto" : ""}${x.estado !== "ok" ? ` · ${x.mensaje || x.estado}` : ""}${notaEdicion(x)}`).join("\n")
+  const faltan = textoDiferida(e)
+  const titulo = vivas.map((x) => `${x.numero || `NP ${x.n}`} · ${x.m3} m³${x.tipo === "proyecto" ? " · proyecto" : ""}${x.estado !== "ok" ? ` · ${x.mensaje || x.estado}` : ""}${notaEdicion(x)}`).join("\n") + (faltan ? `\n${faltan}` : "")
   // Cambio de la NP por un cambio del pedido (spec 2026-11-18, 7.3). Con la llave de la edición apagada, uno pendiente o
   // en curso no lo termina nadie: es "revisar cambio", y no tapa "NP sin autorizar"
   const sinLlave = e.editar === false

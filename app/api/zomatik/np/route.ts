@@ -23,6 +23,8 @@ import { puedeCon, puedeVincularDesdePedido, tipoDe } from "@/lib/permisos"
 import { precioDelCuerpo } from "@/lib/zomatik/np"
 import { avisarFallaInesperada, esDeZomatik, decidirSaldo, estadoPedidos, faltaMigracion, procesarNp, revisarNp, sincronizarPedido, type Eleccion } from "@/lib/zomatik/np-servidor"
 import { procesarEdiciones, resolverEdicion } from "@/lib/zomatik/edicion-servidor"
+import { continuarRemitos, procesarYSeguir } from "@/lib/zomatik/np-diferida-servidor"
+import { procesarZ1 } from "@/lib/zomatik/z1-servidor"
 
 export const dynamic = "force-dynamic"
 export const maxDuration = 60
@@ -100,8 +102,9 @@ export async function POST(req: Request) {
       if (!id || !decision) return NextResponse.json({ error: "Faltan datos" }, { status: 400 })
       const out = await revisarNp(id, decision, u.name, undefined, u.id)
       if (!out.ok) return NextResponse.json({ error: out.error }, { status: 409 })
-      after(() => procesarNp({ usuario: u.name, inicio }).catch((e) => console.error("[zomatik-np] procesar", e?.message)))
-      return NextResponse.json({ ok: true })
+      // Si quedó buena la adicional que esperaba un pedido completo (o el robot la genera ahora), salen sus remitos
+      after(() => procesarYSeguir({ usuario: u.name, inicio, ademas: decision === "buena" ? [id] : [] }).catch((e) => console.error("[zomatik-np] procesar", e?.message)))
+      return NextResponse.json(out)
     }
 
     if (accion === "saldo") {
@@ -117,7 +120,7 @@ export async function POST(req: Request) {
       }
       const out = await decidirSaldo(id, decision, u.name, undefined, motivo || null)
       if (!out.ok) return NextResponse.json({ error: out.error }, { status: 409 })
-      if (decision === "devolver") after(() => procesarNp({ usuario: u.name, inicio }).catch((e) => console.error("[zomatik-np] procesar", e?.message)))
+      if (decision === "devolver") after(() => procesarYSeguir({ usuario: u.name, inicio }).catch((e) => console.error("[zomatik-np] procesar", e?.message)))
       return NextResponse.json(out)
     }
 
@@ -133,7 +136,7 @@ export async function POST(req: Request) {
       if (!out.ok) return NextResponse.json({ error: out.error }, { status: 409 })
       if (decision === "reintentar") after(() => procesarEdiciones({ usuario: u.name, pedidoId: pid, manual: true, inicio }).catch((e) => console.error("[zomatik-edicion] procesar", e?.message)))
       // "Dejar": si el pedido necesita más, la NP adicional sale ahora
-      else after(() => procesarNp({ usuario: u.name, pedidoId: pid, inicio }).catch((e) => console.error("[zomatik-np] procesar", e?.message)))
+      else after(() => procesarYSeguir({ usuario: u.name, pedidoId: pid, inicio }).catch((e) => console.error("[zomatik-np] procesar", e?.message)))
       return NextResponse.json({ ok: true })
     }
 
@@ -174,10 +177,12 @@ export async function POST(req: Request) {
       } catch (err) {
         console.error("[zomatik-edicion] generar", pedidoId, (err as Error)?.message)
       }
+      // La NP adicional que esperaba un pedido completo (spec 2026-11-30, 4.5): salen sus remitos
+      if ((await continuarRemitos(proc.hechas, u.name)).length) after(() => procesarZ1({ usuario: u.name, pedidoId, inicio }).catch((err) => console.error("[zomatik-z1] procesar", err?.message)))
       return NextResponse.json({ ...sync, proceso: proc, ediciones })
     }
     // Primero se responde (la base ya quedó sincronizada); el robot trabaja después, dentro del tiempo que queda
-    if (sync.creadas) after(() => procesarNp({ usuario: u.name, pedidoId, inicio }).catch((err) => caidaDespues(err, { pedidoId, usuario: u.name })))
+    if (sync.creadas) after(() => procesarYSeguir({ usuario: u.name, pedidoId, inicio }).catch((err) => caidaDespues(err, { pedidoId, usuario: u.name })))
     return NextResponse.json(sync)
   } catch (e) {
     if (boton && !esErrorDeConfiguracion(e)) return fallaInesperada(e, boton)

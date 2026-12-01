@@ -19,6 +19,7 @@ import { faltaMigracion, pasadaNp, procesarNp } from "@/lib/zomatik/np-servidor"
 import { hoyAR } from "@/lib/zomatik/np"
 import { controlarCambiosZ1, prepararOfSueltas, procesarZ1 } from "@/lib/zomatik/z1-servidor"
 import { procesarEdiciones } from "@/lib/zomatik/edicion-servidor"
+import { continuarRemitos } from "@/lib/zomatik/np-diferida-servidor"
 import { ultimosDias } from "@/lib/zomatik/z1"
 
 export const dynamic = "force-dynamic"
@@ -39,6 +40,8 @@ async function correr(usuario: string, frenar: boolean, inicio: number) {
     // Primero la base (como mucho 20 s); el robot, con lo que quede (no arranca una NP con menos de 30 s)
     const pasada = await pasadaNp(usuario, { inicio, hastaMs: 20_000 })
     const proceso = await procesarNp({ usuario, inicio })
+    // La NP adicional que esperaba un pedido completo (spec 2026-11-30, 4.5): se arman sus remitos. Nunca tira
+    await continuarRemitos(proceso.hechas, usuario)
     // Editar la NP cuando el pedido cambió de m³: después de generar las NP (más urgente: el modo duro frena el despacho
     // sin NP) y antes de Z1. Con su llave apagada (o sin su migración) no hace nada; un error acá no cambia la pasada.
     let ediciones: unknown = null
