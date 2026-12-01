@@ -51,9 +51,10 @@ import { CancelarDialog, FinalizarDialog } from "./finalizar-dialog"
 import { HumedadAcopio } from "./humedad-acopio"
 import { usarArrastre } from "./usar-arrastre"
 import type { CamionT, DespachoT, PedidoT, Planta, TipoResuelto, ViajeT } from "./tipos"
-import { avisarNp, estadoNpDePedido, useNp, type NpFila } from "@/lib/zomatik/np-cliente"
+import { avisarNp, eliminarNpSinUso, estadoNpDePedido, useNp, type NpFila } from "@/lib/zomatik/np-cliente"
 import { ETIQUETA_RESOLVER, remitirPedido, resolverAMano, useRemitos, type Resolver } from "@/lib/zomatik/z1-cliente"
 import { m3Texto, textoFinalizar } from "@/lib/zomatik/ajuste"
+import { linkNp } from "@/lib/zomatik/web"
 import { NpCancelarPregunta, npDespuesDeCancelar, npsEnZomatik, type DecisionNpCancelar } from "@/components/zomatik/np-cancelar"
 
 const MIN = 60_000
@@ -104,6 +105,12 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
   const [sinAjustar, setSinAjustar] = useState<{ pedido: PedidoT; x: Resolver } | null>(null)
   const [motivoSinAjustar, setMotivoSinAjustar] = useState("")
   const [enviandoSinAjustar, setEnviandoSinAjustar] = useState(false)
+  // «Eliminar en Zomatik» de una NP sin uso: el mismo diálogo pide el número, espera al robot y muestra el resultado
+  const [eliminarNp, setEliminarNp] = useState<{ tipeado: string; resultado: { ok: boolean; texto: string } | null } | null>(null)
+  const [eliminandoNp, setEliminandoNp] = useState(false)
+  useEffect(() => {
+    if (!sinAjustar) setEliminarNp(null)
+  }, [sinAjustar])
 
   // Pantalla
   const [selViaje, setSelViaje] = useState<string | null>(null)
@@ -596,6 +603,18 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
       remitos.recargarEn()
     }
   }
+  /** El número tipeado son los últimos 4 dígitos del de la NP sin uso. */
+  const numeroEliminarOk = !!sinAjustar?.x.numero && !!eliminarNp && /^\d{4}$/.test(eliminarNp.tipeado.trim()) && sinAjustar.x.numero.endsWith(eliminarNp.tipeado.trim())
+  async function hacerEliminarNp() {
+    const x = sinAjustar?.x
+    if (!x?.npId || !x.ajusteId || !x.numero || !numeroEliminarOk || eliminandoNp) return
+    setEliminandoNp(true)
+    const resultado = await eliminarNpSinUso({ npId: x.npId, ajusteId: x.ajusteId, motivo: motivoSinAjustar.trim(), numero: x.numero })
+    setEliminandoNp(false)
+    setEliminarNp((e) => ({ tipeado: e?.tipeado || "", resultado }))
+    remitos.recargar()
+    np.recargarEn()
+  }
   /** Qué le pasa a la NP al finalizar (solo con la llave del ajuste prendida en la planta). */
   function textoAjusteFinalizar(p: PedidoT | null): string | null {
     if (!p || !remitos.ajusteActivo[p.plant_id || planta]) return null
@@ -869,12 +888,13 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
       <FinalizarDialog pedido={finalizar} onClose={() => setFinalizar(null)} onConfirmar={hacerFinalizar} ajuste={textoAjusteFinalizar(finalizar)} />
 
       {/* Ajuste de la NP trabado: se arregló a mano en Zomatik (gerenciales) */}
-      <Dialog open={!!sinAjustar} onOpenChange={(v) => !v && !enviandoSinAjustar && setSinAjustar(null)}>
+      <Dialog open={!!sinAjustar} onOpenChange={(v) => !v && !enviandoSinAjustar && !eliminandoNp && setSinAjustar(null)}>
         <DialogContent className="sm:max-w-sm">
           <DialogHeader>
             <DialogTitle>{sinAjustar ? ETIQUETA_RESOLVER[sinAjustar.x.clase] : ""}</DialogTitle>
             <DialogDescription>
-              {sinAjustar?.x.clase === "devolucion" ? `La NP tiene factura y sobran ${m3Texto(sinAjustar.x.sobra)} m³. ¿Los dejás para otro pedido o ya hiciste la devolución?`
+              {eliminarNp ? `Se elimina la ${sinAjustar?.x.numero || "NP"} en Zomatik. No se puede deshacer.`
+                : sinAjustar?.x.clase === "devolucion" ? `La NP tiene factura y sobran ${m3Texto(sinAjustar.x.sobra)} m³. ¿Los dejás para otro pedido o ya hiciste la devolución?`
                 : sinAjustar?.x.clase === "adicional" ? "¿Ya hiciste la NP adicional en Zomatik?"
                 : sinAjustar?.x.clase === "sin_uso" ? `${sinAjustar.x.numero || "La NP"} no se usó. ¿La eliminaste en Zomatik o queda pendiente?`
                 : sinAjustar?.x.clase === "control" ? "El remito sale sin controlar el pendiente de la NP. ¿Ya la revisaste en Zomatik?"
@@ -882,11 +902,30 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
             </DialogDescription>
           </DialogHeader>
           {sinAjustar && <div className="text-sm text-muted-foreground">{sinAjustar.pedido.clients?.name} · {sinAjustar.pedido.construction_sites?.name}{sinAjustar.x.numero ? ` · ${sinAjustar.x.numero}` : ""}</div>}
-          <CampoMotivo value={motivoSinAjustar} onChange={setMotivoSinAjustar} id="motivo-sin-ajustar" ejemplo={sinAjustar?.x.clase === "devolucion" ? "Ej: queda para otro pedido, o DP2 0001-00000012 por 20 m³" : sinAjustar?.x.clase === "adicional" ? "Ej: NP2 0001-00002101 por 0,4 m³" : sinAjustar?.x.clase === "sin_uso" ? "Ej: la eliminé, no la iban a usar" : "Ej: la bajé a 40 m³ a mano"} />
-          <DialogFooter className="gap-2">
-            <Button className="h-11" variant="outline" onClick={() => setSinAjustar(null)} disabled={enviandoSinAjustar}>Cancelar</Button>
-            {sinAjustar?.x.clase === "sin_uso"
+          {eliminarNp && sinAjustar && (
+            <div className="space-y-2 text-sm">
+              {!eliminarNp.resultado && (
+                <label className="flex items-center gap-2">
+                  Escribí el número: {sinAjustar.x.numero?.slice(-4)}
+                  <Input className="w-28" inputMode="numeric" maxLength={4} autoFocus disabled={eliminandoNp} value={eliminarNp.tipeado} onChange={(e) => setEliminarNp({ tipeado: e.target.value, resultado: null })} />
+                </label>
+              )}
+              {eliminandoNp && <p className="text-muted-foreground">Eliminando… no cierres</p>}
+              {eliminarNp.resultado && <p className={eliminarNp.resultado.ok ? "text-emerald-700" : "text-red-700"}>{eliminarNp.resultado.texto}</p>}
+              {(() => {
+                const link = linkNp(np.porPedido[sinAjustar.pedido.id]?.nps.find((x) => x.id === sinAjustar.x.npId)?.zomatik_codigo)
+                return link ? <a className="underline" href={link} target="_blank" rel="noreferrer">Ver en Zomatik</a> : null
+              })()}
+            </div>
+          )}
+          {!eliminarNp && <CampoMotivo value={motivoSinAjustar} onChange={setMotivoSinAjustar} id="motivo-sin-ajustar" ejemplo={sinAjustar?.x.clase === "devolucion" ? "Ej: queda para otro pedido, o DP2 0001-00000012 por 20 m³" : sinAjustar?.x.clase === "adicional" ? "Ej: NP2 0001-00002101 por 0,4 m³" : sinAjustar?.x.clase === "sin_uso" ? "Ej: la eliminé, no la iban a usar" : "Ej: la bajé a 40 m³ a mano"} />}
+          <DialogFooter className="flex-wrap gap-2">
+            <Button className="h-11" variant="outline" onClick={() => setSinAjustar(null)} disabled={enviandoSinAjustar || eliminandoNp}>{eliminarNp?.resultado ? "Cerrar" : "Cancelar"}</Button>
+            {eliminarNp
+              ? !eliminarNp.resultado && <Button className="h-11" variant="destructive" onClick={hacerEliminarNp} disabled={eliminandoNp || !numeroEliminarOk}>Sí, eliminar</Button>
+              : sinAjustar?.x.clase === "sin_uso"
               ? <>
+                {esGerencial && sinAjustar.x.npId && sinAjustar.x.numero && <Button className="h-11" variant="destructive" onClick={() => setEliminarNp({ tipeado: "", resultado: null })} disabled={enviandoSinAjustar || !motivoValido(motivoSinAjustar)}>Eliminar en Zomatik</Button>}
                 <Button className="h-11" variant="outline" onClick={() => hacerSinAjustar(false)} disabled={enviandoSinAjustar || !motivoValido(motivoSinAjustar)}>Dejarla pendiente</Button>
                 <Button className="h-11" onClick={() => hacerSinAjustar(true)} disabled={enviandoSinAjustar || !motivoValido(motivoSinAjustar)}>Ya la eliminé</Button>
               </>

@@ -23,13 +23,15 @@ import {
   esSerieRebucret, faltanCampos, fparamDe, listaActiva, listasDeListado, multipartLatin1, numeroCompleto, numeroNormalizado,
   numeroZomatik, hayPaginado, paginasDeListado, camposSueltosDetalle, esDetalle, esRenglonDe, recorte, totalDetalle, pedidosDeListado, queryLatin1, renglonesDetalle, respuestaInvalida, tieneMarca, cantidadTexto,
   autorizacionEnListado, tieneFormAutorizar, bloqueNp, noPasaValidar, comprobanteDeNumero, MSJ_SIN_CLIENTE, MSJ_SIN_ARTICULO, type CampoForm, type FilaPedido, type Renglon,
+  borrarEnListado, encodeLatin1, opcionSeleccionada,
   conCosto, precioValido, MSJ_PRECIO_DISTINTO, MSJ_PRECIO_SIN_CONTROL, esLaNpTraida, textoOpcionElegida, tieneMarcaDelSistema, type NpLeidaTraer,
 } from "@/lib/zomatik/np"
 import { MSJ_NI_AUTORIZAR_NI_REMITO, diaSiguiente, msjSinPrecio } from "@/lib/zomatik/np"
 import { msjFibraFueraDeTope, msjFibraSinArticulo, msjProyectoPocaFibra, msjProyectoSinFibra, msjSinPrecioFibra, subtotalRenglones } from "@/lib/zomatik/np"
 import { FIBRA_MAX_KG_M3, fibraValida, kgDeFibra } from "@/lib/fibra"
 import { RUTA_AUTORIZAR_NP } from "@/lib/zomatik/web"
-import { MSJ_FACTURA_NO_SE_SABE, TOL_AJUSTE, comprobantesDeNp, facturaDeNp, m3Texto, msjFacturaContradice, msjNpCambio, msjZomatikNoDejo, rechazoPorFactura, totalProporcional, type Comprobantes } from "@/lib/zomatik/ajuste"
+import { esItemDe, formularioRemito, itemsRemito } from "@/lib/zomatik/z1"
+import { MSJ_FACTURA_NO_SE_SABE, TOL_AJUSTE, comprobantesDeNp, facturaDeNp, tieneBotonGrabar, m3Texto, msjFacturaContradice, msjNpCambio, msjZomatikNoDejo, rechazoPorFactura, totalProporcional, type Comprobantes } from "@/lib/zomatik/ajuste"
 
 // ---------------------------------------------------------------------------
 // Tipos
@@ -41,12 +43,19 @@ export type LlaveNp = { readonly activo: true; readonly plantId: string }
 /** Solo la arma ajuste-servidor.ts después de leer `zomatik_np_config.ajustar_activo = true` (y la NP y la de remitir). */
 export type LlaveAjuste = { readonly ajustar: true; readonly plantId: string }
 
+/**
+ * Para eliminar UNA NP sin uso (spec 2026-11-30, 5.5). Solo la arma `llaveEliminar` (eliminar-servidor.ts): modo "llave" con
+ * la llave de la planta prendida; modo "manual", lo pidió un gerencial para esa NP.
+ */
+export type LlaveEliminar = { readonly eliminar: true; readonly plantId: string; readonly npCodigo: number; readonly modo: "llave" | "manual" }
+
 export type RespuestaNav = { status: number; location: string | null; html: string }
 
 export type NavegadorNp = {
   /** `ofARemitir` (solo el navegador de Z1): la OF que ESTA llamada puede remitir (remitir_ordenfabricacion.php?codigo=N).
-   *  `ofMp` (solo el navegador de Z1): la OF cuya pantalla "Composicion" (materia prima) puede abrir o mandar ESTA llamada. */
-  get(ruta: string, opciones?: { ofARemitir?: number | null; ofMp?: number | null }): Promise<RespuestaNav>
+   *  `ofMp` (solo el navegador de Z1): la OF cuya pantalla "Composicion" (materia prima) puede abrir o mandar ESTA llamada.
+   *  `borrarNp` (solo el navegador de eliminar): ESTA llamada es el GET que elimina la NP (una sola vez por navegador). */
+  get(ruta: string, opciones?: { ofARemitir?: number | null; ofMp?: number | null; borrarNp?: boolean }): Promise<RespuestaNav>
   post(ruta: string, cuerpo: Uint8Array, contentType: string, opciones?: { ofMp?: number | null }): Promise<RespuestaNav>
   /** Cambia la sucursal de la sesión. false si la sesión ya no sirve. */
   sucursal(id: string): Promise<boolean>
@@ -1241,5 +1250,147 @@ export async function leerNpParaTraer(nav: NavegadorNp, d: { codigo: number; num
     },
     renglones: det.renglones.map((r) => ({ codigoArticulo: r.codigoArticulo, nombreArticulo: r.nombreArticulo, cantidad: numeroZomatik(r.cantidad) })),
     comprobantes: comprobantes ? { remitos: comprobantes.remitos.map((x) => ({ numero: x.numero })), facturas: comprobantes.facturas.map((x) => ({ numero: x.numero })) } : null,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Eliminar la NP del sistema que quedó sin uso (docs/specs/2026-11-30-np-sin-abiertas.md, 5.2 y 5.3)
+// ---------------------------------------------------------------------------
+
+export type DatosEliminarNp = {
+  codigo: number
+  /** Con el comprobante: "NP2 0001-00009002" */
+  numero: string
+  comprobante: "15" | "16"
+  marca: string
+  clienteCodigo: number
+  articulo: { codigo: number | null; nombre: string }
+  m3: number
+  /** Solo si la NP lleva fibra (`zomatik_np.fibra_kg` > 0) */
+  fibra: { codigo: number; nombre: string; kg: number } | null
+  deposito: number | null
+  /** Lo que va como descripción del borrado (`motivoEliminar`, eliminar.ts) */
+  motivo: string
+}
+
+export type LecturaEliminar = { estado: "cumple" } | { estado: "no_cumple" | "ilegible"; motivo: string }
+
+/**
+ * Lee en Zomatik TODO lo que se tiene que cumplir para eliminar la NP (5.2), sin mandar nada: la fila del listado (PEN,
+ * autorizada, con su ícono de borrar), la NP abierta (marca, número, cliente, activa), el detalle (los renglones justos y
+ * editable), sin remitos ni facturas, y todo pendiente en "Continuar" del remito. Lo que no coincide: "no_cumple". Lo que no
+ * se entiende o no se pudo leer (red, otra sucursal, paginado): "ilegible". Nunca tira.
+ */
+export async function leerParaEliminar(nav: NavegadorNp, d: DatosEliminarNp, o: { azar?: () => number; latir?: () => Promise<void> } = {}): Promise<LecturaEliminar> {
+  const azar = o.azar || (() => Math.floor(Math.random() * 345343))
+  const no = (motivo: string): LecturaEliminar => ({ estado: "no_cumple", motivo })
+  const nose = (motivo: string): LecturaEliminar => ({ estado: "ilegible", motivo })
+  const igual = (a: number | null, b: number) => a !== null && Math.abs(a - b) <= TOL_AJUSTE
+  try {
+    const n = numeroNormalizado(d.numero)
+    if (!Number.isInteger(d.codigo) || d.codigo <= 0 || !n || !(d.m3 > 0) || !(d.clienteCodigo > 0)) return no("faltan datos de la NP")
+    // 1. La fila del listado
+    await o.latir?.()
+    await aRebucret(nav)
+    const l = await listado(nav, { bus_numero: n }, SUCURSAL_REBUCRET, true)
+    if (l.sucursalPagina !== SUCURSAL_REBUCRET) return nose("el listado de pedidos vino de otra sucursal")
+    if ((l.paginas ?? 1) > 1 || l.paginado) return nose("el listado de pedidos tiene más de una página")
+    if (l.filas.some((f) => numeroNormalizado(f.numero) !== n)) return nose("la búsqueda por el número trajo otras NP")
+    const filas = l.filas.filter((f) => comprobanteDeNumero(f.numero) === d.comprobante)
+    if (filas.length !== 1) return no(filas.length ? "hay más de una NP con ese número" : "no aparece en el listado de pedidos")
+    if (filas[0].codigo !== d.codigo) return no("el número es de otra NP")
+    if (filas[0].estado !== "PEN") return no(`el listado la muestra ${filas[0].estado || "sin estado"}`)
+    const aut = autorizacionEnListado(l.html, d.codigo)
+    if (!aut || aut.porAutorizar || aut.otroAutorizar || aut.roja || !aut.conRemito) return no("no está autorizada")
+    const borra = borrarEnListado(l.html, d.codigo)
+    if (!borra || numeroNormalizado(borra) !== n || (comprobanteDeNumero(borra) ?? d.comprobante) !== d.comprobante) return no("el ícono de borrar no es el de esta NP")
+    // 2. La NP abierta
+    await o.latir?.()
+    const a = await abrir(nav, d.codigo)
+    if (!a.form) return nose("no se pudo abrir la NP")
+    const c = a.form.campos
+    if (String(c.pedidos || "") !== String(d.codigo) || (a.form.action || "").toLowerCase() !== `grabar_pedidos.php?codigo=${d.codigo}`) return no("la página abierta no es de esta NP")
+    if (numeroNormalizado(c.numero) !== n || String(c.comprobante || "").trim() !== d.comprobante) return no("la NP abierta tiene otro número")
+    if (!tieneMarca(c.observaciones, d.marca)) return no("no tiene la marca del sistema")
+    if (String(c.idcliente || "").trim() !== String(d.clienteCodigo)) return no("es de otro cliente")
+    if (opcionSeleccionada(a.html, "estado") !== "1") return no("no está activa")
+    // 3. El detalle, como lo carga la página
+    await o.latir?.()
+    const proyecto = Number(c.proyecto || 0) || null
+    if (proyecto) return no("es de un proyecto")
+    const det = await manage(nav, c, [["fcliente", c.idcliente || "0"], ["facopio", c.acopio ?? ""], ["forigen", c.origen || "1"], ["flista", c.idlista || "0"]], null, azar)
+    if (!esDetalle(det.html)) return nose("no se pudo leer el detalle")
+    if (!tieneBotonGrabar(det.html)) return no("no se puede editar (¿tiene factura?)")
+    const quiere = [{ art: d.articulo, cant: d.m3 }, ...(d.fibra && d.fibra.kg > 0 ? [{ art: { codigo: d.fibra.codigo, nombre: d.fibra.nombre }, cant: d.fibra.kg }] : [])]
+    if (det.renglones.length !== quiere.length) return no(`tiene ${det.renglones.length} renglones`)
+    for (const q of quiere) {
+      const mios = det.renglones.filter((r) => esRenglonDe(r, q.art))
+      if (mios.length !== 1) return no(`no tiene ${q.art.nombre || "el artículo"} una sola vez`)
+      if (!igual(numeroZomatik(mios[0].cantidad), q.cant)) return no("la cantidad cambió en Zomatik")
+    }
+    // 4. Sin remitos ni facturas
+    await o.latir?.()
+    const comp = await comprobantesNp(nav, d.codigo, azar)
+    if (!comp) return nose("no se pudieron leer sus comprobantes")
+    if (comp.remitos.length) return no(`tiene el remito ${comp.remitos[0].numero}`)
+    if (comp.facturas.length) return no(`tiene la factura ${comp.facturas[0].numero}`)
+    // 5. Todo pendiente: lo que traería el remito (solo lectura)
+    await o.latir?.()
+    const alta = await nav.get(`modificar_remitos.php?pedido=${d.codigo}`)
+    const f = alta.status === 200 ? formularioRemito(alta.html) : null
+    if (!f) return nose("no se pudieron leer los pendientes")
+    if (String(f.campos.idcliente || "") !== String(d.clienteCodigo)) return no("el remito trae otro cliente")
+    if (!d.deposito) return no("la planta no tiene depósito de Zomatik")
+    const q = queryLatin1([
+      ["remitos", "0"], ["fcliente", f.campos.idcliente], ["fobra", f.campos.idobra || "0"], ["fcomprobante", d.comprobante === "16" ? "19" : "7"], ["fstdeposito", String(d.deposito)],
+      ["fdeposito", String(d.deposito)], ["fpedido", String(d.codigo)], ["rnd", String(azar())],
+    ])
+    const man = await nav.get(`manage_remitos.php?${q}`)
+    const items = man.status === 200 ? itemsRemito(man.html) : null
+    if (!items || !items.length) return nose("no vinieron los pendientes")
+    if (items.some((x) => x.pedido !== d.codigo)) return no("los pendientes traen otra NP")
+    if (items.length !== quiere.length) return no("los pendientes no son los renglones de la NP")
+    for (const x of quiere) {
+      const mios = items.filter((it) => esItemDe(it, x.art))
+      if (mios.length !== 1) return no("los pendientes no son los renglones de la NP")
+      if (!igual(mios[0].pendiente, x.cant)) return no("no está todo pendiente")
+    }
+    return { estado: "cumple" }
+  } catch (e) {
+    return nose(mensajeDe(e))
+  }
+}
+
+/**
+ * El GET que elimina la NP en Zomatik: UNA llamada y nada más. No decide nada con la respuesta (se confirma con
+ * `verificarEliminada`) y no se reintenta nunca. Si la red falla, tira: quien llama NO la vuelve a mandar.
+ */
+export async function mandarEliminar(nav: NavegadorNp, d: { codigo: number; motivo: string }): Promise<{ alerta: string | null; recorte: string }> {
+  const r = await nav.get(`borrar_pedidos.php?codigo=${d.codigo}&descripcion=${encodeLatin1(d.motivo)}`, { borrarNp: true })
+  return { alerta: alertasDe(r.html).join(" · ") || null, recorte: respuestaGrabar(r) }
+}
+
+export type VerificacionEliminada = { estado: "eliminada" | "sigue" | "dudosa"; motivo: string }
+
+/**
+ * ¿La NP se eliminó? (solo lectura). Eliminada: no está en el listado Y al abrirla no figura activa (sin opción elegida,
+ * "0", o no abre el formulario con HTTP 200). Sigue: está en el listado y abre activa, con la marca y el número. Cualquier
+ * otra combinación, o si algo no se pudo leer: dudosa. Nunca tira.
+ */
+export async function verificarEliminada(nav: NavegadorNp, d: { codigo: number; numero: string; marca: string }, o: { latir?: () => Promise<void> } = {}): Promise<VerificacionEliminada> {
+  const dudosa = (motivo: string): VerificacionEliminada => ({ estado: "dudosa", motivo })
+  try {
+    const l = (await buscarNpEnZomatik(nav, [{ id: "np", numero: d.numero, codigo: d.codigo }], { latir: o.latir })).get("np")
+    if (!l || l.estado === "ilegible") return dudosa(l ? l.motivo : "no se pudo leer el listado")
+    await o.latir?.()
+    const r = await nav.get(`modificar_pedidos.php?codigo=${d.codigo}`)
+    if (r.status !== 200) return dudosa(`al abrirla, Zomatik respondió HTTP ${r.status}`)
+    const form = camposFormulario(r.html, /frm_pedido|grabar_pedidos/i)
+    const estado = form ? opcionSeleccionada(r.html, "estado") : null
+    if (l.estado === "no_esta") return estado === "1" ? dudosa("no está en el listado pero abre activa") : { estado: "eliminada", motivo: "no está en el listado ni abre activa" }
+    if (form && estado === "1" && tieneMarca(form.campos.observaciones, d.marca) && numeroNormalizado(form.campos.numero) === numeroNormalizado(d.numero)) return { estado: "sigue", motivo: "sigue en el listado y abre activa" }
+    return dudosa("está en el listado pero no abre como estaba")
+  } catch (e) {
+    return dudosa(mensajeDe(e))
   }
 }

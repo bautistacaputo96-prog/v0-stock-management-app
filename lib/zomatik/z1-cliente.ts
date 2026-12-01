@@ -44,7 +44,7 @@ export async function remitirPedido(pedidoId: string, fecha: string): Promise<{ 
 }
 
 /** Qué puede resolver un gerencial a mano: un ajuste trabado (según su caso) o un remito frenado por el control. */
-export type Resolver = { clase: "devolucion" | "adicional" | "sin_uso" | "trabado" | "control"; ajusteId?: string; remitoId?: string; numero: string | null; /** NP con factura: los m³ que sobran */ sobra?: number | null }
+export type Resolver = { clase: "devolucion" | "adicional" | "sin_uso" | "trabado" | "control"; ajusteId?: string; npId?: string; remitoId?: string; numero: string | null; /** NP con factura: los m³ que sobran */ sobra?: number | null }
 export const ETIQUETA_RESOLVER: Record<Resolver["clase"], string> = {
   devolucion: "NP con factura: dejar el saldo / ya devolví",
   adicional: "Ya hice la NP adicional",
@@ -55,16 +55,17 @@ export const ETIQUETA_RESOLVER: Record<Resolver["clase"], string> = {
 
 /**
  * Lo que un gerencial puede resolver del pedido. Mientras un ajuste esté pendiente o generando, nada de ajustes (lo
- * está trabajando el robot); sí un remito frenado por "La NP no quedó ajustada" (no toca los ajustes).
+ * está trabajando el robot) salvo una NP sin uso; sí un remito frenado por "La NP no quedó ajustada" (no toca los ajustes).
  */
 export function paraResolver(as: AjusteEstado[] | undefined, rs?: RemitoEstado[] | undefined): Resolver[] {
   const out: Resolver[] = []
   const trabajando = (as || []).some((a) => a.estado === "pendiente" || a.estado === "generando")
-  if (!trabajando)
-    for (const a of (as || []).filter((x) => (x.estado === "revisar" || x.estado === "error") && x.id)) {
-      const clase = a.paso === PASO_DEVOL_A_MANO ? "devolucion" : a.paso === PASO_ADICIONAL_A_MANO ? "adicional" : esSinUso(a.paso) ? "sin_uso" : "trabado"
-      out.push({ clase, ajusteId: a.id, numero: a.numero, ...(clase === "devolucion" ? { sobra: sobraDe(a) } : {}) })
-    }
+  for (const a of (as || []).filter((x) => (x.estado === "revisar" || x.estado === "error") && x.id)) {
+    // La NP sin uso no tiene que ver con el ajuste que se está trabajando (spec 2026-11-30, 5.9)
+    if (trabajando && !esSinUso(a.paso)) continue
+    const clase = a.paso === PASO_DEVOL_A_MANO ? "devolucion" : a.paso === PASO_ADICIONAL_A_MANO ? "adicional" : esSinUso(a.paso) ? "sin_uso" : "trabado"
+    out.push({ clase, ajusteId: a.id, numero: a.numero, ...(clase === "sin_uso" && a.np_id ? { npId: a.np_id } : {}), ...(clase === "devolucion" ? { sobra: sobraDe(a) } : {}) })
+  }
   for (const r of (rs || []).filter((x) => x.estado === "revisar" && x.id && String(x.mensaje || "").startsWith(MSJ_NP_NO_AJUSTADA))) out.push({ clase: "control", remitoId: r.id, numero: null })
   return out
 }

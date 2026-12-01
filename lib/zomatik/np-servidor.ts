@@ -32,6 +32,8 @@ import {
 } from "@/lib/zomatik/ajuste"
 import { MSJ_PRECIO_BLOQUEADO, precioBloqueado, precioValido, textoPrecio } from "@/lib/zomatik/np"
 import { MAX_ESPERA_AUTORIZAR, MSJ_NI_AUTORIZAR_NI_REMITO, intentosAutorizar, msjNiAutorizarNiRemito } from "@/lib/zomatik/np"
+import { MSJ_ELIMINANDO_ESPERA, PASO_ELIMINAR_DUDOSA, PASO_ELIMINAR_ENVIADO, PASO_VACIAR_DIRECTO } from "@/lib/zomatik/eliminar"
+import { eliminarNp, llaveEliminar, type DependenciasEliminar } from "@/lib/zomatik/eliminar-servidor"
 import { puedeVerPrecioNp, type UsuarioPermisos } from "@/lib/permisos"
 import { congelarPrecio, faltaMigracionPrecio, filaPrecio, guardarPrecio, guardarPrecioProyecto, limpiarPrecioOtraFormula, nombreLista, precioDeNp, preciosFibra } from "@/lib/zomatik/precio-servidor"
 import { kgDeFibra, kgFibraDeMateriales, objetivoFibra, textoKg } from "@/lib/fibra"
@@ -405,7 +407,7 @@ async function rpc(sb: SB, nombre: string, args: Record<string, unknown>): Promi
   return data
 }
 
-async function usosDe(sb: SB, campo: "np_id" | "scheduled_dispatch_id", ids: string[]): Promise<UsoDB[]> {
+export async function usosDe(sb: SB, campo: "np_id" | "scheduled_dispatch_id", ids: string[]): Promise<UsoDB[]> {
   if (!ids.length) return []
   const { data, error } = await sb.from("zomatik_np_uso").select(COLUMNAS_USO).in(campo, ids)
   if (error) throw error
@@ -439,7 +441,7 @@ async function remitidoContra(sb: SB, npId: string, pedidoId: string | null): Pr
  *   - con número: lo remitido por el sistema contra esa NP en ese pedido (`remitidoContra`), no el reparto.
  * Un update directo por uso, solo si sigue activo (sin migración).
  */
-async function desvincularDeAnulada(sb: SB, np: { id: string; numero: string | null | undefined }, usos: { id: string; scheduled_dispatch_id: string | null }[], motivo: string): Promise<void> {
+export async function desvincularDeAnulada(sb: SB, np: { id: string; numero: string | null | undefined }, usos: { id: string; scheduled_dispatch_id: string | null }[], motivo: string): Promise<void> {
   for (const u of usos) {
     const fijo = np.numero ? await remitidoContra(sb, np.id, u.scheduled_dispatch_id) : 0
     const { error } = await sb.from("zomatik_np_uso").update({ activo: false, despachado_fijo: fijo, motivo, updated_at: new Date().toISOString() } as never).eq("id", u.id).eq("np_id", np.id).eq("activo", true)
@@ -1480,9 +1482,13 @@ export type Dependencias = {
   autorizar?: typeof autorizarNp
   /** Aviso a Bautista cuando una NP queda en "error" (sin esto, `avisarErrorZomatik`) */
   avisarError?: (sb: SB, titulo: string, lineas: string[]) => Promise<{ enviado: boolean; motivo?: string }>
+  /** Eliminar la NP de un pedido cancelado en vez de vaciarla (sin esto, lo de producción). Solo con su llave. */
+  eliminar?: DependenciasEliminar
 }
 
 type Contexto = {
+  /** Cuándo empezó el request (el tiempo de la función). */
+  inicio: number
   plantas: Record<string, PlantaNpDB>
   nav: NavegadorNp | null
   usuario: string
@@ -1889,7 +1895,7 @@ async function trabajarGenerar(sb: SB, np: FilaNpDB, ctx: Contexto, previo: { es
   return { estado: guardo ? r.estado : "cambió", mensaje: r.mensaje, numero: r.numero }
 }
 
-async function trabajarVaciar(sb: SB, np: FilaNpDB, ctx: Contexto) {
+async function trabajarVaciar(sb: SB, np: FilaNpDB, ctx: Contexto, pasoAnterior: string | null) {
   const V: EstadoNp = "vaciando"
   const planta = ctx.plantas[np.plant_id || ""]
   const llave = llaveDe(planta)
@@ -1915,6 +1921,19 @@ async function trabajarVaciar(sb: SB, np: FilaNpDB, ctx: Contexto) {
       await actividadNp(sb, { usuario: ctx.usuario, pedidoId: np.scheduled_dispatch_id, plantId: np.plant_id, referencia: ref, detalle: { "Qué pasó": "Devolver el saldo: la NP tiene remitos, falta la DEVOL a mano", NP: np.numero } })
     }
     return { estado: "ok", mensaje: msg }
+  }
+  // Con la llave de eliminar prendida (spec 2026-11-30, 5.8), mejor eliminarla: vaciada queda en $0 y abierta. Si no se
+  // mandó nada, sigue el vaciado de siempre; si se mandó, NUNCA se vacía. Un vaciado cortado al grabar sigue vaciando
+  if (!["grabar", "verificar", PASO_VACIAR_DIRECTO].includes(pasoAnterior || "") && (await llaveEliminar(sb, np, "llave"))) {
+    const e = await eliminarNp(sb, np.id, { desde: "vaciando", modo: "llave", auto: false, usuario: ctx.usuario, inicio: ctx.inicio, renovar: ctx.renovar, dep: ctx.dep.eliminar })
+    if (e.mandado) return { estado: e.estado, mensaje: e.mensaje }
+    if (e.estado === "cambio") return { estado: "cambió", mensaje: e.mensaje }
+    // Lo que se leyó se llevó tiempo: el vaciado no arranca si no le alcanza (la próxima pasada, sin volver a probar esto)
+    if (!quedaTiempo(ctx.inicio, Date.now())) {
+      const mensaje = "No alcanzó el tiempo para vaciarla: se reintenta."
+      const guardo = await guardarSi(sb, np.id, V, { estado: "vaciar", paso: PASO_VACIAR_DIRECTO, en_curso_desde: null, mensaje, proximo_intento: new Date().toISOString() })
+      return { estado: guardo ? "vaciar" : "cambió", mensaje }
+    }
   }
   if (!ctx.nav) ctx.nav = await ctx.abrir(llave)
   const r = await vaciarNp(ctx.nav, { codigo: np.zomatik_codigo, numero: np.numero, marca: np.marca }, {
@@ -1969,7 +1988,7 @@ export async function procesarNp(o: { usuario: string; pedidoId?: string | null;
   if (turno !== true) return { ocupado: true, hechas: [], quedan: 0 }
   let ultimaRenovacion = Date.now()
   const ctx: Contexto = {
-    plantas, nav: null, usuario: o.usuario, dep, paso: null,
+    inicio: o.inicio, plantas, nav: null, usuario: o.usuario, dep, paso: null,
     abrir: async (llave) => {
       const nav = await dep.navegador(llave)
       await avisarZomatikVolvio(sb, avisarError)
@@ -2008,7 +2027,7 @@ export async function procesarNp(o: { usuario: string; pedidoId?: string | null;
         continue
       }
       try {
-        const r = vaciando ? await trabajarVaciar(sb, np, ctx) : await trabajarGenerar(sb, np, ctx, { estado: t.estado_anterior, paso: t.paso_anterior })
+        const r = vaciando ? await trabajarVaciar(sb, np, ctx, t.paso_anterior) : await trabajarGenerar(sb, np, ctx, { estado: t.estado_anterior, paso: t.paso_anterior })
         hechas.push({ id: np.id, ...r })
       } catch (e) {
         if (e instanceof NpCambio) {
@@ -2481,10 +2500,12 @@ export async function revisarNp(npId: string, decision: "otra" | "buena", usuari
   const np = data as unknown as FilaNpDB | null
   if (!np) return { ok: false, error: "La NP no existe" }
   if (np.estado !== "revisar") return { ok: false, error: "La NP ya no está para revisar. Actualizá la pantalla." }
+  // Se mandó a eliminar y falta confirmar (spec 2026-11-30, 5.7): no se toca hasta que el robot la lea
+  if (np.paso === PASO_ELIMINAR_ENVIADO) return { ok: false, error: MSJ_ELIMINANDO_ESPERA }
   let sinOtra = false
   if (decision === "buena") {
     if (!np.numero || !np.zomatik_codigo || np.sucursal !== "18" || !esSerieRebucret(np.numero)) return { ok: false, error: "Esta NP no es de REBUCRET: no se puede dejar como buena." }
-    if (!(await guardarSi(sb, np.id, "revisar", { estado: "ok", mensaje: `Revisada por ${usuario}`, ok_at: new Date().toISOString() }))) return { ok: false, error: "La NP cambió. Actualizá la pantalla." }
+    if (!(await guardarSi(sb, np.id, "revisar", { estado: "ok", mensaje: `Revisada por ${usuario}`, ok_at: new Date().toISOString(), ...(np.paso === PASO_ELIMINAR_DUDOSA ? { saldo_decision: null, paso: PASO_SIN_AUTORIZAR } : {}) }))) return { ok: false, error: "La NP cambió. Actualizá la pantalla." }
   } else {
     // La adicional de un pedido completo al que el sistema ya no le toca las NP: fuera de la ventana con algo sin remitir,
     // error (hay que hacerla a mano); ya remitido o con el ajuste empezado, se anula y se dice que no se genera otra

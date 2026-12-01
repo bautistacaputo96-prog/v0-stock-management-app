@@ -8,11 +8,12 @@ import { Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { linkNp } from "@/lib/zomatik/web"
+import { PASO_ELIMINAR_ENVIADO } from "@/lib/zomatik/eliminar"
 import { revisarNp } from "@/lib/zomatik/np-cliente"
 import { NpVendedores } from "@/components/zomatik/np-vendedores"
 
 type Planta = { id: string; name: string; activo: boolean; desde: string | null; deposito: number | null; modo: "apagado" | "aviso" | "duro"; aviso_hasta: string | null }
-type Np = { id: string; scheduled_dispatch_id: string | null; n: number; estado: string; numero: string | null; zomatik_codigo: number | null; mensaje: string | null; m3: number; fecha: string; sucursal: string | null; updated_at: string }
+type Np = { id: string; scheduled_dispatch_id: string | null; n: number; estado: string; numero: string | null; zomatik_codigo: number | null; mensaje: string | null; paso?: string | null; m3: number; fecha: string; sucursal: string | null; updated_at: string }
 
 const fecha = (s: string | null) => (s ? new Date(`${s.slice(0, 10)}T12:00:00Z`).toLocaleDateString("es-AR", { day: "2-digit", month: "2-digit" }) : "")
 
@@ -104,11 +105,11 @@ export function NpLlave() {
             <div className="font-semibold">Para mirar</div>
             {bandeja.map((n) => (
               <div key={n.id} className="flex flex-wrap items-center gap-2 border-t pt-1">
-                <span className={cn("rounded px-1", n.estado === "revisar" ? "bg-amber-50 text-amber-800" : "bg-red-50 text-red-700")}>{n.estado === "revisar" ? "Revisar" : n.estado === "vaciar" ? "Falta vaciar" : "Error"}</span>
+                <span className={cn("rounded px-1", n.estado === "revisar" ? "bg-amber-50 text-amber-800" : "bg-red-50 text-red-700")}>{n.paso === PASO_ELIMINAR_ENVIADO ? "Eliminando" : n.estado === "revisar" ? "Revisar" : n.estado === "vaciar" ? "Falta vaciar" : "Error"}</span>
                 <span className="tabular-nums">{n.numero || `NP ${n.n}`} · {n.m3} m³ · {fecha(n.fecha)}</span>
                 <span className="min-w-0 flex-1 text-muted-foreground">{n.mensaje}</span>
                 {linkNp(n.zomatik_codigo) && <a className="underline" href={linkNp(n.zomatik_codigo)!} target="_blank" rel="noreferrer">Ver en Zomatik</a>}
-                {n.estado === "revisar" && (
+                {n.estado === "revisar" && n.paso !== PASO_ELIMINAR_ENVIADO && (
                   <>
                     <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={!!trabajando} onClick={() => revisar(n, "otra")} title="La NP equivocada ya se vació a mano: el sistema genera otra">Ya la vacié: generar otra</Button>
                     {n.sucursal === "18" && <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={!!trabajando} onClick={() => revisar(n, "buena")}>Está bien así</Button>}

@@ -37,8 +37,10 @@ export const MSJ_ESPERANDO_AJUSTE = "Esperando el ajuste de la NP"
 export const PASO_DEVOL_A_MANO = "devol_a_mano"
 export const PASO_ADICIONAL_A_MANO = "adicional_a_mano"
 export const PASO_NP_SIN_USO = "np_sin_uso"
+/** La NP sin uso que el robot no pudo eliminar (o no correspondía): la decide una persona, la pasada no vuelve a probar. */
+export const PASO_NP_SIN_USO_FALLO = "np_sin_uso_fallo"
 /** ¿El ajuste es de una NP que quedó sin uso (0 m³)? La decide una persona y nunca frena el remito de otra NP. */
-export const esSinUso = (paso: string | null | undefined) => paso === PASO_NP_SIN_USO
+export const esSinUso = (paso: string | null | undefined) => paso === PASO_NP_SIN_USO || paso === PASO_NP_SIN_USO_FALLO
 /**
  * La NP tiene factura y se despachó de menos (spec 2026-11-30, 6): el ajuste queda en "nada", la NP no se toca y lo que
  * sobra queda de saldo. La OF y el remito salen igual, con el control del pendiente de siempre.

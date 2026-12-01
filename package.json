@@ -23,6 +23,7 @@
     "test:fibra-aviso": "node --experimental-strip-types --no-warnings --import ./lib/__tests__/alias.mjs --test lib/__tests__/fibra-aviso.test.mjs",
     "test:zomatik-z1": "node --experimental-strip-types --no-warnings --import ./lib/__tests__/alias.mjs --test lib/__tests__/zomatik-z1.test.mjs",
     "test:zomatik-ajuste": "node --experimental-strip-types --no-warnings --import ./lib/__tests__/alias.mjs --test lib/__tests__/zomatik-ajuste.test.mjs",
+    "test:zomatik-eliminar": "node --experimental-strip-types --no-warnings --import ./lib/__tests__/alias.mjs --test lib/__tests__/zomatik-eliminar.test.mjs",
     "test:zomatik-edicion": "node --experimental-strip-types --no-warnings --import ./lib/__tests__/alias.mjs --test lib/__tests__/zomatik-edicion.test.mjs",
     "test:programacion": "node --experimental-strip-types --no-warnings --import ./lib/__tests__/alias.mjs --test lib/__tests__/programacion-pedidos.test.mjs",
     "test:calidad": "TZ=UTC node --experimental-strip-types --no-warnings --import ./lib/__tests__/alias.mjs --test lib/__tests__/calidad.test.mjs && TZ=America/Argentina/Buenos_Aires node --experimental-strip-types --no-warnings --import ./lib/__tests__/alias.mjs --test lib/__tests__/calidad.test.mjs",

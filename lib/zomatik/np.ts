@@ -667,6 +667,32 @@ export function autorizacionEnListado(html: string, codigo: number): { porAutori
   return null
 }
 
+/**
+ * El ícono de borrar de una NP en el listado: `BorrarConPregunta('borrar_pedidos.php?codigo=N','NP2 0001-00009002')` (la
+ * forma REAL, vista en el listado de remitos internos). Devuelve el número que dice SOLO si en la fila de esa NP hay un
+ * único BorrarConPregunta, con ese código y un número de NP; cualquier otra cosa, null (spec 2026-11-30, 5.2).
+ */
+export function borrarEnListado(html: string, codigo: number): string | null {
+  for (const tr of filasInternas(html)) {
+    if (!new RegExp(`modificar_pedidos\\.php\\?codigo=${codigo}(?!\\d)`, "i").test(tr)) continue
+    const todos = tr.match(/BorrarConPregunta\s*\(/g) || []
+    const m = tr.match(/BorrarConPregunta\(\s*'borrar_pedidos\.php\?codigo=(\d+)'\s*,\s*'((?:NP2? )?\d{4}-\d{8})'\s*\)/)
+    return todos.length === 1 && m && m[1] === String(codigo) ? m[2] : null
+  }
+  return null
+}
+
+/**
+ * El value de la opción que el SELECT trae ELEGIDA (`selected`; si son varias, la última, como el navegador). null si
+ * ninguna la trae o no está el SELECT (ojo: `camposFormulario` toma la primera).
+ */
+export function opcionSeleccionada(html: string, nombre: string): string | null {
+  const sel = [...sinComentarios(html).matchAll(/(<select\b[^>]*>)([\s\S]*?)<\/select>/gi)].find((m) => atributo(m[1], "name") === nombre)
+  if (!sel) return null
+  const elegida = [...sel[2].matchAll(/<option\b([^>]*)>/gi)].filter((o) => /\bselected\b/i.test(o[1])).pop()
+  return elegida ? decodificar(atributo(`<option ${elegida[1]}>`, "value") ?? "") : null
+}
+
 /** El form de autorizar del listado (`frm_autorizar`, action _autorizarpedido.php?orden=…&torden=), como se leyó el 03/11. */
 export function tieneFormAutorizar(html: string): boolean {
   return /<form\b[^>]*name\s*=\s*["']?frm_autorizar["'\s>][^>]*>/i.test(html) && /action\s*=\s*["']_autorizarpedido\.php\?orden=fechaord desc, codigo desc&torden=\s*["']/i.test(html) && /name\s*=\s*["']?autorizar["'\s>]/i.test(html)

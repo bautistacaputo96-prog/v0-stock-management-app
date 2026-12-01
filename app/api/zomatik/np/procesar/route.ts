@@ -4,6 +4,8 @@
  * ediciones de la NP por un cambio del pedido (docs/specs/2026-11-18-editar-np-al-cambiar-pedido.md). Después, Z1: la OF
  * de los despachos sin pedido (últimos 3 días), el aviso de despachos anulados o editados después de la OF y los
  * reintentos de OF + remito (spec 26).
+ * Al final, la NP sin uso que se puede eliminar (docs/specs/2026-11-30-np-sin-abiertas.md, 5): una por pasada y solo con la
+ * llave de la planta. Al principio, la confirmación de las que se mandaron a eliminar y se cortaron (solo lectura).
  *
  *   GET  /api/zomatik/np/procesar   cron: solo con `Authorization: Bearer <CRON_SECRET>` (lib/cron.ts). Cada 10 min
  *                                   desde un programador externo o pg_cron (pregunta 24.8.3); Vercel Hobby solo deja
@@ -19,6 +21,7 @@ import { faltaMigracion, pasadaNp, procesarNp } from "@/lib/zomatik/np-servidor"
 import { hoyAR } from "@/lib/zomatik/np"
 import { controlarCambiosZ1, prepararOfSueltas, procesarZ1 } from "@/lib/zomatik/z1-servidor"
 import { procesarEdiciones } from "@/lib/zomatik/edicion-servidor"
+import { eliminarSinUso, recuperarEliminaciones } from "@/lib/zomatik/eliminar-servidor"
 import { continuarRemitos } from "@/lib/zomatik/np-diferida-servidor"
 import { ultimosDias } from "@/lib/zomatik/z1"
 
@@ -39,6 +42,13 @@ async function correr(usuario: string, frenar: boolean, inicio: number) {
   try {
     // Primero la base (como mucho 20 s); el robot, con lo que quede (no arranca una NP con menos de 30 s)
     const pasada = await pasadaNp(usuario, { inicio, hastaMs: 20_000 })
+    // Lo que se mandó a eliminar y no se pudo confirmar: solo se lee. Un error acá no cambia la pasada
+    let eliminaciones: unknown = null
+    try {
+      eliminaciones = await recuperarEliminaciones({ usuario, inicio })
+    } catch (e) {
+      console.error("[zomatik-eliminar] recuperar", (e as Error)?.message)
+    }
     const proceso = await procesarNp({ usuario, inicio })
     // La NP adicional que esperaba un pedido completo (spec 2026-11-30, 4.5): se arman sus remitos. Nunca tira
     await continuarRemitos(proceso.hechas, usuario)
@@ -61,7 +71,14 @@ async function correr(usuario: string, frenar: boolean, inicio: number) {
     } catch (e) {
       console.error("[zomatik-z1] pasada", (e as Error)?.message)
     }
-    return NextResponse.json({ ok: true, pasada, proceso, ediciones, z1 })
+    // Una NP sin uso, con el tiempo que quede. Con la llave apagada (como nace) no hace nada ni abre Zomatik
+    let eliminada: unknown = null
+    try {
+      eliminada = await eliminarSinUso({ usuario, inicio })
+    } catch (e) {
+      console.error("[zomatik-eliminar] pasada", (e as Error)?.message)
+    }
+    return NextResponse.json({ ok: true, pasada, proceso, ediciones, z1, eliminaciones, eliminada })
   } catch (e) {
     if (faltaMigracion(e)) return NextResponse.json({ ok: false, sinMigracion: true })
     throw e

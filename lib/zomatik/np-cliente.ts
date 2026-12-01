@@ -303,6 +303,21 @@ export async function revisarNp(npId: string, decision: "otra" | "buena"): Promi
   return (await json(r))?.error || `Error ${r.status}`
 }
 
+/** Un gerencial elimina en Zomatik UNA NP sin uso (spec 2026-11-30, 5.9). `numero`, el completo. Espera al robot (60 s). */
+export async function eliminarNpSinUso(o: { npId: string; ajusteId: string; motivo: string; numero: string }): Promise<{ ok: boolean; texto: string }> {
+  const ctrl = new AbortController()
+  const corte = setTimeout(() => ctrl.abort(), 60_000)
+  try {
+    const r = await fetch("/api/zomatik/np", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accion: "eliminar", np_id: o.npId, ajuste_id: o.ajusteId, motivo: o.motivo, numero: o.numero }), signal: ctrl.signal })
+    const j = await json(r)
+    return { ok: r.ok && j?.ok === true, texto: j?.mensaje || j?.error || `Error ${r.status}` }
+  } catch {
+    return { ok: false, texto: "Sin respuesta: mirá el pedido en unos minutos, no lo repitas." }
+  } finally {
+    clearTimeout(corte)
+  }
+}
+
 /** Estado de la NP de los pedidos visibles (y las plantas). `ids` vacío: solo las plantas. */
 export function useNp(ids: string[]) {
   const [porPedido, setPorPedido] = useState<Record<string, EstadoPedidoNp>>({})

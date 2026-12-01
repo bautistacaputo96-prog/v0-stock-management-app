@@ -2,7 +2,7 @@
 /**
  * Al cancelar un pedido con NP en Zomatik (pedido de Bautista del 28/10): "¿Cancelar también la NP en Zomatik?".
  *   - No, dejala pendiente: queda en "NP con saldo" para reprogramar (por ejemplo, por lluvia).
- *   - Sí, cancelarla: la vacía en el momento, como "Devolver el saldo".
+ *   - Sí, cancelarla: en el momento, como "Devolver el saldo" (la vacía o, con la llave de eliminar, la elimina).
  * Sin elegir no se cancela el pedido. Si el pedido ya tuvo despachos (remitos), solo la primera, con el aviso de DEVOL.
  * Si alguna NP es traída de Zomatik (la cargaron a mano), solo la primera: el sistema no la vacía.
  */
@@ -33,7 +33,7 @@ export function NpCancelarPregunta({ nps, despachado, valor, onCambio }: { nps: 
       ) : (
         <button type="button" onClick={() => onCambio("cancelar")} className={cn("block w-full rounded-md border-2 bg-white px-2 py-1.5 text-left", valor === "cancelar" ? "border-primary" : "border-border")}>
           <span className="font-medium">Sí, cancelarla</span>
-          <span className="block text-xs text-muted-foreground">Se vacía en Zomatik ahora, como «Devolver el saldo».</span>
+          <span className="block text-xs text-muted-foreground">Se cancela en Zomatik ahora.</span>
         </button>
       )}
     </div>

@@ -2217,3 +2217,19 @@ np.ts), en la pasada de 10 min.
   más de 7 días) no se toca solo: ni se crea, ni se anula, ni se remite. Con más de 2 días esperando su adicional, un mail a Bautista (una
   vez por pedido, hasta 5 por noche, solo esperas anotadas en Actividad: `adicional_espera`).
 - La pantalla: "Faltan 4 m³: salen solos si se despachan más de 46." (`diferida_m3`).
+
+**B. El robot elimina la NP suya que quedó sin uso** (irreversible; apagado). Código: `eliminar.ts` (condiciones),
+`eliminar-servidor.ts`, y en np-robot.ts `leerParaEliminar` / `mandarEliminar` / `verificarEliminada`.
+- **Solo** una NP nueva con la marca del sistema (ni traída, ni a mano, ni de proyecto), en 0, sin remitos (tampoco
+  anulados), sin factura y con su pedido completo o cancelado. En Zomatik, releído en la misma ejecución: PEN, autorizada,
+  marca, número, cliente, cantidades, editable, sin comprobantes y todo pendiente. Lo que no coincide o no se lee: no se manda.
+- **Un GET y nunca más:** bloqueo y paso guardado (`revisar` + `eliminar_enviado` + `devolver`) en un update con CAS → relee la
+  base (también que la fila «sin uso» siga en revisar) → Actividad → `borrar_pedidos.php` una vez → confirma con un navegador de solo lectura. Un corte, un timeout o una
+  lectura que no se entiende: la pasada (`recuperarEliminaciones`) solo LEE; a las 6, `eliminar_dudosa` y un mail.
+- **Lista cerrada, grupo 6** (`rutaEliminarNp`): atado a la NP; el GET de borrar, con su forma exacta, solo en la llamada que lo
+  pide y una vez por navegador. Los demás grupos siguen rechazando `borrar_`.
+- **Llave** por planta: fila `np_eliminar_sin_uso:<plant_id>` = `si` en `integraciones` (sin fila, apagada; el SQL, en la
+  sección 8 de la spec). Prendida: una NP por pasada, al final, con todo remitido; y al cancelar un pedido («Sí, cancelarla»)
+  se elimina en vez de vaciarse. Lo que Zomatik dice que no queda en `np_sin_uso_fallo` (no vuelve a probar sola).
+- **Botón** «Eliminar en Zomatik» (gerencial, motivo y el número repetido): para esa NP, con la llave apagada también.
+- **Antes de volver atrás el código:** que no haya NP con `paso` `eliminar_enviado` ni `eliminar_dudosa`.

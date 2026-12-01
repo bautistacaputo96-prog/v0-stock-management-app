@@ -20,9 +20,9 @@
 import * as XLSX from "xlsx"
 import { sbAdmin } from "@/lib/wialon"
 import { parseHtmlTable, matrizDeTablaHtml, type Fila } from "@/lib/zomatik/parseo"
-import type { LlaveAjuste, LlaveNp, NavegadorNp, RespuestaNav } from "@/lib/zomatik/np-robot"
+import type { LlaveAjuste, LlaveEliminar, LlaveNp, NavegadorNp, RespuestaNav } from "@/lib/zomatik/np-robot"
 import type { LlaveZ1 } from "@/lib/zomatik/z1-robot"
-import { ZOMATIK_WEB, LISTADOS, REPORTE_PRODUCCION, RUTA_AUTORIZAR_NP, RUTA_GRABAR_MP, cuerpoAutorizarValido, cuerpoMpValido, cuerpoReporteProduccionValido, rutaPermitida, rutaDeLocation, rutaEscrituraAjuste, rutaEscrituraNp, rutaEscrituraZ1, rutaLecturaNp } from "@/lib/zomatik/web"
+import { ZOMATIK_WEB, LISTADOS, REPORTE_PRODUCCION, RUTA_AUTORIZAR_NP, RUTA_GRABAR_MP, cuerpoAutorizarValido, cuerpoMpValido, cuerpoReporteProduccionValido, rutaPermitida, rutaDeLocation, rutaEliminarNp, rutaEscrituraAjuste, rutaEscrituraNp, rutaEscrituraZ1, rutaLecturaNp } from "@/lib/zomatik/web"
 import { camposFormulario } from "@/lib/zomatik/np"
 
 export const ZOMATIK_BASE = ZOMATIK_WEB
@@ -94,6 +94,10 @@ type InitPedido = RequestInit & {
   escrituraAjuste?: number
   /** Traer una NP de Zomatik: habilita su grupo de SOLO LECTURA, ATADO a esta NP (web.ts, `rutaLecturaNp`). */
   lecturaNp?: number
+  /** Eliminar una NP sin uso: habilita su grupo, ATADO a esta NP (web.ts, `rutaEliminarNp`; ver eliminar-servidor.ts). */
+  eliminarNp?: number
+  /** Eliminar una NP: ESTA llamada es el GET que la elimina (con esto, el grupo no acepta ninguna otra ruta). */
+  borrarNp?: boolean
   /** Tiempo máximo de ESTE request (por defecto 25 s). Traer NP usa menos, para no pasar el minuto de Vercel. */
   timeoutMs?: number
 }
@@ -104,7 +108,7 @@ async function pedir(cookie: string | null, path: string, init: InitPedido = {})
   let cuerpo = init.body
   const seguir = init.redirect !== "manual" // el login lee la cookie de la respuesta, sin seguir
   for (let salto = 0; ; salto++) {
-    if (!rutaPermitida(ruta, metodo) && !(init.escrituraNp === true && rutaEscrituraNp(ruta, metodo)) && !(init.escrituraZ1 === true && rutaEscrituraZ1(ruta, metodo, init.ofARemitir ?? null, init.ofMp ?? null)) && !(typeof init.escrituraAjuste === "number" && rutaEscrituraAjuste(ruta, metodo, init.escrituraAjuste)) && !(typeof init.lecturaNp === "number" && rutaLecturaNp(ruta, metodo, init.lecturaNp)))
+    if (!rutaPermitida(ruta, metodo) && !(init.escrituraNp === true && rutaEscrituraNp(ruta, metodo)) && !(init.escrituraZ1 === true && rutaEscrituraZ1(ruta, metodo, init.ofARemitir ?? null, init.ofMp ?? null)) && !(typeof init.escrituraAjuste === "number" && rutaEscrituraAjuste(ruta, metodo, init.escrituraAjuste)) && !(typeof init.lecturaNp === "number" && rutaLecturaNp(ruta, metodo, init.lecturaNp)) && !(typeof init.eliminarNp === "number" && rutaEliminarNp(ruta, metodo, init.eliminarNp, init.borrarNp === true)))
       throw new ZomatikError("ruta_no_permitida", `Ruta de Zomatik no permitida: ${metodo} ${ruta.split("?")[0]}`)
     // Autorizar una NP: en el cuerpo solo "autorizar=<entero>" (nada más se puede mandar a esa ruta)
     if (ruta === RUTA_AUTORIZAR_NP) {
@@ -126,7 +130,7 @@ async function pedir(cookie: string | null, path: string, init: InitPedido = {})
     const corte = setTimeout(() => ctrl.abort(), init.timeoutMs && init.timeoutMs > 0 ? Math.min(init.timeoutMs, TIMEOUT_MS) : TIMEOUT_MS)
     let r: Response
     try {
-      const { escrituraNp: _e, escrituraZ1: _z, escrituraAjuste: _a, ofARemitir: _o, ofMp: _m, lecturaNp: _l, timeoutMs: _t, ...resto } = init
+      const { escrituraNp: _e, escrituraZ1: _z, escrituraAjuste: _a, ofARemitir: _o, ofMp: _m, lecturaNp: _l, eliminarNp: _n, borrarNp: _b, timeoutMs: _t, ...resto } = init
       r = await fetch(`${ZOMATIK_BASE}/${ruta}`, {
         ...resto,
         method: metodo,
@@ -655,6 +659,41 @@ export async function navegadorLecturaNp(codigoNp: number, o: { timeoutMs?: numb
     },
     async sucursal(id) {
       return elegirSucursal(s.cookie, id, o.timeoutMs)
+    },
+  }
+}
+
+/**
+ * Navegador para ELIMINAR una NP sin uso (docs/specs/2026-11-30-np-sin-abiertas.md, 5.5), atado a la NP de la llave. Lee lo
+ * que hace falta antes (`rutaEliminarNp`) y el GET que elimina sale solo con `get(ruta, { borrarNp: true })`, en esa
+ * llamada, UNA sola vez por navegador: la segunda se rechaza sin salir. No sigue redirecciones y por POST solo busca en el
+ * listado. La llave la arma solo `llaveEliminar` (eliminar-servidor.ts).
+ */
+export async function navegadorEliminarNp(llave: LlaveEliminar, codigoNp: number): Promise<NavegadorNp> {
+  if (!llave || llave.eliminar !== true) throw new ZomatikError("ruta_no_permitida", "Eliminar la NP está apagado para esta planta")
+  if (!Number.isInteger(codigoNp) || codigoNp <= 0 || llave.npCodigo !== codigoNp) throw new ZomatikError("ruta_no_permitida", "Eliminar la NP: la llave es de otra NP")
+  const s = await obtenerSesion()
+  const leer = async (r: Response, ruta: string): Promise<RespuestaNav> => {
+    const html = Buffer.from(await r.arrayBuffer()).toString("latin1")
+    const loc = r.status >= 300 && r.status < 400 ? rutaDeLocation(r.headers.get("location") || "", ruta) : null
+    if (loc && /^index\.php/i.test(loc)) throw new ZomatikError("sesion_caida", "La sesión de Zomatik se cerró")
+    if (sesionCaida(html)) throw new ZomatikError("sesion_caida", "La sesión de Zomatik se cerró")
+    return { status: r.status, location: loc, html }
+  }
+  let borrado = false
+  return {
+    async get(ruta, opciones) {
+      if (opciones?.borrarNp !== true) return leer(await pedir(s.cookie, ruta, { redirect: "manual", eliminarNp: codigoNp }), ruta)
+      if (borrado) throw new ZomatikError("ruta_no_permitida", "Eliminar la NP: ya se mandó una vez")
+      if (!rutaEliminarNp(ruta, "GET", codigoNp, true)) throw new ZomatikError("ruta_no_permitida", "Eliminar la NP: la ruta no es la de esta NP")
+      borrado = true
+      return leer(await pedir(s.cookie, ruta, { redirect: "manual", eliminarNp: codigoNp, borrarNp: true }), ruta)
+    },
+    async post(ruta, cuerpo, contentType) {
+      return leer(await pedir(s.cookie, ruta, { method: "POST", headers: { "Content-Type": contentType }, body: cuerpo as any, redirect: "manual" }), ruta)
+    },
+    async sucursal(id) {
+      return elegirSucursal(s.cookie, id)
     },
   }
 }

@@ -595,3 +595,44 @@ en los archivos tocados; build con `--webpack`. Un test que necesite otro cambio
    llave y después de probar la 9002. Las "pendientes por lluvia" no se tocan.
 3. **NP propia que crece en Hudson** (sin `editar_activo`): hoy saca la adicional en el momento y se mantiene.
    **Recomendación:** dejarlo y prender `editar_activo` en Hudson, que lo resuelve mejor.
+
+## 13. Desvíos de la implementación (mandan sobre lo de arriba)
+
+Del obrero:
+1. **`sincronizarPedido` también respeta «ajuste empezado» o «todo remitido»** en un pedido completo (4.4 lo pedía solo en
+   `asegurarNpDespachada`): si no, «Generar NP ahora» en un pedido viejo con `adicional_a_mano` crearía otra NP.
+2. **Cierre de la eliminada:** usos → ajuste → NP (5.7 decía usos → NP → ajuste): un corte en el medio lo termina la
+   recuperación.
+3. **Chip «NP sin uso»:** si el remito está en error sigue rojo (no baja a «aviso»).
+4. **`manage_remitos.php` en el grupo de eliminar:** solo los 8 parámetros conocidos, cada uno una vez.
+5. **Lógica de las rutas en funciones probables:** `prepararParaRemitir`, `procesarYSeguir` y `pedirEliminar`.
+6. **«Zomatik no la eliminó»:** mail también cuando no hay ajuste (pedido cancelado); al texto de Zomatik se le sacan los montos.
+7. **Pedido completo con la llave de remitir apagada:** no dice `espera` ni crea la adicional (se remite a mano, ver 14).
+8. **Pedido completo con una NP de proyecto sin grabar:** no se toca, como antes.
+9. **Números completos** en los mensajes (la spec los abrevia con «…»).
+10. **NP traída en 0 m³:** tampoco se abre en Zomatik si solo cambia la fibra.
+
+Los datos del caso son inventados. La NP sin uso es la 9002 en la spec y en las pruebas de A y C; en las de B es la 5902,
+porque el robot solo toca números de la serie de REBUCRET (1000 a 5999).
+
+Del revisor:
+11. **La fila «sin uso» tiene que seguir en revisar** (`ajusteId`, también en la relectura con la NP bloqueada): si un
+    gerencial la resuelve mientras se lee Zomatik, no se manda nada. Con la NP en `eliminar_enviado`, «Dejarla pendiente» y
+    «Ya la eliminé» contestan «Se está eliminando…».
+12. **Lo despachado** para la adicional es la suma de los despachos (no de prueba), no `dispatched_m3`.
+13. **La adicional que sale por «revisada» o «sincronizar»** también sigue con los remitos (`procesarYSeguir`).
+14. **Fuera de la ventana, nada solo** (`fueraDeVentana`): un pedido completo al que le falta remitir algo y NADA de eso lo va
+    a remitir el sistema (llave apagada, o todo de antes de prenderla o de hace más de 7 días) se remite a mano. Ahí no se
+    crea, anula, genera ni remite nada, tampoco al quedar buena su adicional. Con algo de estos días sin remitir (varios
+    días) sigue: sale lo de estos días y lo viejo no. Quedan los 3 días de la noche y los 7 de `prepararRemitos` de siempre.
+    «Generar NP ahora» y «Ya la vacié: generar otra» contestan qué hacer a mano (`MSJ_OTRA_A_MANO`), salvo una NP cortada en
+    Grabar, que se busca por la marca. «Ya la vacié» de un pedido ya remitido o con el ajuste empezado la anula y contesta
+    que no se genera otra (`MSJ_SIN_OTRA`).
+15. **`eliminarSinUso`** mira primero las que hace más que no mira (`updated_at`): 20 que nunca pasan no tapan a las demás. Se
+    marca al mirarla, antes de nada (también con el robot ocupado, sin tiempo, si cambió o si falla).
+16. **Pedido cancelado:** si leer para eliminar se llevó el tiempo, el vaciado no arranca (`paso vaciar_directo`): lo hace la
+    próxima pasada sin volver a probar. (5.8 decía que con `sin_tiempo` seguía.)
+17. **`resuelto_por` y `resuelto_motivo`** en la recuperación: los de quien la mandó a eliminar.
+18. **Aviso de la espera** (`avisarAdicionalesQueEsperan`, al final de la pasada de la noche): un solo mail a Bautista con hasta
+    5 pedidos completos que llevan más de 2 días esperando su adicional, una vez por pedido. Solo esperas anotadas en
+    Actividad con este código (`adicional_espera`): nada de pedidos de antes. Solo lee y avisa; nunca hace fallar la pasada.

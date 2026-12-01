@@ -12,6 +12,7 @@
  *   2. Nota de pedido (Z2, aparte): lo justo para generar y vaciar una NP como en la prueba del 22/10 (spec 23).
  *      Solo se habilita con la llave de la planta prendida (`zomatik_np_config.activo`): el cliente lo pide con
  *      `{ escrituraNp: true }`, que solo arma `lib/zomatik/np-servidor.ts` después de leer la llave en la base.
+ *   3 a 6. OF + remito, ajuste de la NP, traer una NP (lectura) y eliminar una NP sin uso: cada uno con su llave.
  */
 
 /** Dirección de Zomatik para los links "Ver en Zomatik" (se abren con la sesión de cada uno en su navegador). */
@@ -307,6 +308,36 @@ export function rutaLecturaNp(path: string, metodo: "GET" | "POST", codigoNp: nu
     if (LECTURA_NP_MANAGE_PROHIBIDO.test(p)) return false
     const q = new URLSearchParams(p.slice(p.indexOf("?") + 1))
     return q.getAll("pedidos").length === 1 && q.get("pedidos") === String(codigoNp) && /^\d+$/.test(q.get("pedidos_unico") || "") && !q.has("codigo")
+  }
+  return false
+}
+
+// ---------------------------------------------------------------------------
+// 6. Eliminar la NP sin uso (docs/specs/2026-11-30-np-sin-abiertas.md, 5.5): otro grupo aparte, ATADO A UNA NP (codigoNp).
+//    La lectura que hace falta antes y, SOLO en la llamada que lo pide (`borrar`), el GET que la elimina.
+// ---------------------------------------------------------------------------
+
+/** Los únicos parámetros de `manage_remitos.php` ("Continuar" del remito, GET de lectura), cada uno una sola vez. */
+const ELIMINAR_MANAGE_REMITOS = ["remitos", "fcliente", "fobra", "fcomprobante", "fstdeposito", "fdeposito", "fpedido", "rnd"]
+
+/**
+ * Rutas para eliminar la NP `codigoNp`, solo GET:
+ *   `borrar` false  la lectura de `rutaLecturaNp` (abrir la NP, su detalle y sus comprobantes) y los pendientes del remito:
+ *                   modificar_remitos.php?pedido=N (solo abrir) y manage_remitos.php?remitos=0&…&fpedido=N ("Continuar").
+ *   `borrar` true   ÚNICAMENTE borrar_pedidos.php?codigo=N&descripcion=Sistema%20Rebucret%20-%20… con esa forma exacta
+ *                   (sensible a mayúsculas; ningún otro parámetro, orden ni encoding). Nada más.
+ */
+export function rutaEliminarNp(path: string, metodo: "GET" | "POST", codigoNp: number, borrar = false): boolean {
+  if (!Number.isInteger(codigoNp) || codigoNp <= 0 || metodo !== "GET") return false
+  const p = path.replace(/^\/+/, "")
+  if (borrar) return new RegExp(`^borrar_pedidos\\.php\\?codigo=${codigoNp}&descripcion=Sistema%20Rebucret%20-%20(?:%20|[A-Za-z0-9.\\-]){1,120}$`).test(p)
+  if (rutaLecturaNp(p, metodo, codigoNp)) return true
+  if (p === `modificar_remitos.php?pedido=${codigoNp}`) return true
+  if (/^manage_remitos\.php\?/.test(p)) {
+    if (/[?&](fborrar|faccion|fitems|fautorizar|farticulo|borrar)=/i.test(p)) return false
+    const q = new URLSearchParams(p.slice(p.indexOf("?") + 1))
+    const claves = [...q.keys()]
+    return new Set(claves).size === claves.length && claves.every((k) => ELIMINAR_MANAGE_REMITOS.includes(k)) && q.get("fpedido") === String(codigoNp) && q.get("remitos") === "0"
   }
   return false
 }

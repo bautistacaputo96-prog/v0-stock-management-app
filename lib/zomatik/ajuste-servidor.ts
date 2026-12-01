@@ -34,6 +34,7 @@ import {
   type EstadoAjuste, type PlanAjuste,
 } from "@/lib/zomatik/ajuste"
 import { configZ1, prepararRemitos, type ConfigZ1 } from "@/lib/zomatik/z1-servidor"
+import { MSJ_ELIMINANDO_ESPERA, PASO_ELIMINAR_ENVIADO } from "@/lib/zomatik/eliminar"
 import { linkNp } from "@/lib/zomatik/web"
 
 type SB = ReturnType<typeof sbServicio>
@@ -722,8 +723,10 @@ export async function remitirSinAjustar(pedidoId: string, usuario: string, r: Re
   const a = r.ajusteId ? trabados.find((x) => x.id === r.ajusteId) : trabados.length === 1 ? trabados[0] : null
   if (!a) return { ok: false, error: r.ajusteId ? "Ese ajuste ya no está trabado. Actualizá la pantalla." : "Hay más de un ajuste trabado: elegí cuál." }
   const ahora = new Date().toISOString()
-  const { data: np } = await sb.from("zomatik_np").select("id, numero, m3").eq("id", a.np_id).maybeSingle()
+  const { data: np } = await sb.from("zomatik_np").select("id, numero, m3, paso").eq("id", a.np_id).maybeSingle()
   const numero = (np as { numero?: string | null } | null)?.numero ?? null
+  // La NP sin uso se está eliminando en Zomatik (ya bloqueada): no se decide hasta que se confirme (spec 2026-11-30, 5)
+  if (esSinUso(a.paso) && (np as { paso?: string | null } | null)?.paso === PASO_ELIMINAR_ENVIADO) return { ok: false, error: MSJ_ELIMINANDO_ESPERA }
   let que: string
   if (r.dejarSaldo && a.paso !== PASO_DEVOL_A_MANO) return { ok: false, error: "El ajuste no está esperando la devolución. Actualizá la pantalla." }
   if (r.dejarSaldo) {

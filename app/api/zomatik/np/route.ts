@@ -16,6 +16,8 @@
  *   "sincronizar" acepta `precio_m3` (número o null = el de la lista; ausente = no se toca): solo con precios_np.editar y
  *   pudiendo ajustar el pedido (si no, se ignora). 0, negativo o no numérico: 400. El GET nunca trae precios (ver
  *   /api/zomatik/np/precio).
+ *   POST /api/zomatik/np {accion: "eliminar", np_id, ajuste_id, motivo, numero}  un gerencial elimina en Zomatik UNA NP sin
+ *        uso (spec 2026-11-30, 5.7). Espera al robot; no se reintenta nada después de responder.
  */
 import { NextResponse, after } from "next/server"
 import { esErrorDeConfiguracion, exigirSesion, respuestaError, respuestaModoLocal } from "@/lib/auth/servidor"
@@ -23,6 +25,7 @@ import { puedeCon, puedeVincularDesdePedido, tipoDe } from "@/lib/permisos"
 import { precioDelCuerpo } from "@/lib/zomatik/np"
 import { avisarFallaInesperada, esDeZomatik, decidirSaldo, estadoPedidos, faltaMigracion, procesarNp, revisarNp, sincronizarPedido, type Eleccion } from "@/lib/zomatik/np-servidor"
 import { procesarEdiciones, resolverEdicion } from "@/lib/zomatik/edicion-servidor"
+import { pedirEliminar } from "@/lib/zomatik/eliminar-servidor"
 import { continuarRemitos, procesarYSeguir } from "@/lib/zomatik/np-diferida-servidor"
 import { procesarZ1 } from "@/lib/zomatik/z1-servidor"
 
@@ -138,6 +141,11 @@ export async function POST(req: Request) {
       // "Dejar": si el pedido necesita más, la NP adicional sale ahora
       else after(() => procesarYSeguir({ usuario: u.name, pedidoId: pid, inicio }).catch((e) => console.error("[zomatik-np] procesar", e?.message)))
       return NextResponse.json({ ok: true })
+    }
+
+    if (accion === "eliminar") {
+      const out = await pedirEliminar(u, body, { inicio })
+      return NextResponse.json(out.json, { status: out.status })
     }
 
     const pedidoId = uuid(body?.pedido_id)
