@@ -27,8 +27,8 @@ import {
   pedidoConNp, planificarNp, saldoProyectoEnUso, controlDespacho, npConSaldo, saldoNp, esNpTraida, esNpSinProgramar, msjTraidaDevolver, MSJ_TRAER, msjHaySaldo, type EstadoNp, type FilaNp, type ModoNp, type PlantaNp, type SaldoNp, type TipoNp, type UsoPlan, type UsoSaldo,
 } from "@/lib/zomatik/np"
 import {
-  AJUSTE_EN_CURSO, EDICION_ABIERTA, MIN_JUNTAR_EDICION, MSJ_EDICION_CANCELADO, MSJ_EDICION_YA_NO_HACE_FALTA, MSJ_NP_AJUSTANDOSE, ORIGEN_FINALIZAR, ORIGEN_PEDIDO, PASO_NP_SIN_USO, TOL_AJUSTE,
-  edicionFija, marcaEdicion, msjEdicionPendiente, npEditable, objetivoEdicion, type EntradaEdicion, type UsoAjuste,
+  AJUSTE_EN_CURSO, EDICION_ABIERTA, MIN_JUNTAR_EDICION, MSJ_EDICION_CANCELADO, MSJ_EDICION_YA_NO_HACE_FALTA, MSJ_NP_AJUSTANDOSE, ORIGEN_FINALIZAR, ORIGEN_PEDIDO, TOL_AJUSTE,
+  edicionFija, esSinUso, marcaEdicion, msjEdicionPendiente, npEditable, objetivoEdicion, type EntradaEdicion, type UsoAjuste,
 } from "@/lib/zomatik/ajuste"
 import { MSJ_PRECIO_BLOQUEADO, MSJ_SIN_MIGRACION_ITEMS_PEDIDO, itemsBloqueados, msjPreciosItemsNoGuardados, precioBloqueado, precioValido, textoPrecio } from "@/lib/zomatik/np"
 import { MAX_ESPERA_AUTORIZAR, MSJ_NI_AUTORIZAR_NI_REMITO, intentosAutorizar, msjNiAutorizarNiRemito } from "@/lib/zomatik/np"
@@ -576,7 +576,7 @@ export async function npsAjustandose(sb: SB, ids: string[], o: { soloEnMarcha?: 
   // es lo que no se despachó y se puede usar. Al reintentarlo, el plan se arma de nuevo con lo que comprometen los otros
   // pedidos. Cualquier otro "revisar" (devol_a_mano, adicional_a_mano, un Grabar cortado…) sigue bloqueando: su objetivo ya
   // está decidido y se aplicaría encima de una reserva nueva
-  const filas = ((data as { np_id: string; estado: string; paso: string | null; mensaje?: string | null }[]) || []).filter((x) => x.paso !== PASO_NP_SIN_USO)
+  const filas = ((data as { np_id: string; estado: string; paso: string | null; mensaje?: string | null }[]) || []).filter((x) => !esSinUso(x.paso))
   return new Set(filas.filter((x) => !o.soloEnMarcha || !esRevisarVariosRenglones(x)).map((x) => x.np_id))
 }
 
