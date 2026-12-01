@@ -26,8 +26,8 @@ import {
   pedidoConNp, planificarNp, controlDespacho, npConSaldo, saldoNp, esNpTraida, MSJ_TRAIDA_DEVOLVER, type EstadoNp, type FilaNp, type ModoNp, type PlantaNp, type SaldoNp, type TipoNp, type UsoPlan, type UsoSaldo,
 } from "@/lib/zomatik/np"
 import {
-  AJUSTE_EN_CURSO, EDICION_ABIERTA, MIN_JUNTAR_EDICION, MSJ_EDICION_CANCELADO, MSJ_EDICION_YA_NO_HACE_FALTA, MSJ_NP_AJUSTANDOSE, ORIGEN_FINALIZAR, ORIGEN_PEDIDO, PASO_NP_SIN_USO, TOL_AJUSTE,
-  edicionFija, marcaEdicion, msjEdicionPendiente, npEditable, objetivoEdicion, type EntradaEdicion, type UsoAjuste,
+  AJUSTE_EN_CURSO, EDICION_ABIERTA, MIN_JUNTAR_EDICION, MSJ_EDICION_CANCELADO, MSJ_EDICION_YA_NO_HACE_FALTA, MSJ_NP_AJUSTANDOSE, ORIGEN_FINALIZAR, ORIGEN_PEDIDO, TOL_AJUSTE,
+  edicionFija, esSinUso, marcaEdicion, msjEdicionPendiente, npEditable, objetivoEdicion, type EntradaEdicion, type UsoAjuste,
 } from "@/lib/zomatik/ajuste"
 import { MSJ_PRECIO_BLOQUEADO, precioBloqueado, precioValido, textoPrecio } from "@/lib/zomatik/np"
 import { MAX_ESPERA_AUTORIZAR, MSJ_NI_AUTORIZAR_NI_REMITO, intentosAutorizar, msjNiAutorizarNiRemito } from "@/lib/zomatik/np"
@@ -529,7 +529,7 @@ export async function npsAjustandose(sb: SB, ids: string[]): Promise<Set<string>
     if (/zomatik_np_ajustes|does not exist|schema cache/i.test(String((error as { message?: string }).message || ""))) return new Set()
     throw error
   }
-  return new Set(((data as { np_id: string; paso: string | null }[]) || []).filter((x) => x.paso !== PASO_NP_SIN_USO).map((x) => x.np_id))
+  return new Set(((data as { np_id: string; paso: string | null }[]) || []).filter((x) => !esSinUso(x.paso)).map((x) => x.np_id))
 }
 
 // ---------------------------------------------------------------------------

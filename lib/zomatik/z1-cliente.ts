@@ -4,7 +4,7 @@
  * estado de los remitos. Nunca habla con Zomatik: todo pasa por /api/zomatik/remito (servidor, con la llave de remitir).
  */
 import { useCallback, useEffect, useRef, useState } from "react"
-import { MSJ_NP_NO_AJUSTADA, PASO_ADICIONAL_A_MANO, PASO_DEVOL_A_MANO, PASO_NP_SIN_USO } from "@/lib/zomatik/ajuste"
+import { MSJ_NP_NO_AJUSTADA, PASO_ADICIONAL_A_MANO, PASO_DEVOL_A_MANO, PASO_SALDO_CON_FACTURA, esSinUso } from "@/lib/zomatik/ajuste"
 
 export type RemitoEstado = {
   id?: string; estado: string; remito_estado?: string; of_numero: string | null; remito_numero: string | null; mensaje: string | null; fecha: string; paso?: string | null
@@ -14,6 +14,9 @@ export type RemitoEstado = {
 
 /** El ajuste de una NP del pedido al finalizar (docs/specs/2026-11-06-ajustar-np-al-finalizar.md). */
 export type AjusteEstado = { id?: string; np_id?: string; paso?: string | null; estado: string; tipo: string | null; numero: string | null; m3_np: number | null; m3_objetivo: number | null; mensaje: string | null; con_factura: boolean | null }
+
+/** Los m³ que le sobran a la NP (lo que tiene en Zomatik menos lo que se necesita). */
+const sobraDe = (a: AjusteEstado) => Math.round((Number(a.m3_np || 0) - Number(a.m3_objetivo || 0)) * 1000) / 1000
 
 const m3t = (n: number | null | undefined) => String(Math.round(Number(n || 0) * 1000) / 1000).replace(".", ",")
 
@@ -39,9 +42,9 @@ export async function remitirPedido(pedidoId: string, fecha: string): Promise<{ 
 }
 
 /** Qué puede resolver un gerencial a mano: un ajuste trabado (según su caso) o un remito frenado por el control. */
-export type Resolver = { clase: "devolucion" | "adicional" | "sin_uso" | "trabado" | "control"; ajusteId?: string; remitoId?: string; numero: string | null }
+export type Resolver = { clase: "devolucion" | "adicional" | "sin_uso" | "trabado" | "control"; ajusteId?: string; remitoId?: string; numero: string | null; /** NP con factura: los m³ que sobran */ sobra?: number | null }
 export const ETIQUETA_RESOLVER: Record<Resolver["clase"], string> = {
-  devolucion: "Ya hice la devolución",
+  devolucion: "NP con factura: dejar el saldo / ya devolví",
   adicional: "Ya hice la NP adicional",
   sin_uso: "NP sin uso: ya la eliminé / dejarla",
   trabado: "Remitir sin ajustar la NP",
@@ -57,19 +60,19 @@ export function paraResolver(as: AjusteEstado[] | undefined, rs?: RemitoEstado[]
   const trabajando = (as || []).some((a) => a.estado === "pendiente" || a.estado === "generando")
   if (!trabajando)
     for (const a of (as || []).filter((x) => (x.estado === "revisar" || x.estado === "error") && x.id)) {
-      const clase = a.paso === PASO_DEVOL_A_MANO ? "devolucion" : a.paso === PASO_ADICIONAL_A_MANO ? "adicional" : a.paso === PASO_NP_SIN_USO ? "sin_uso" : "trabado"
-      out.push({ clase, ajusteId: a.id, numero: a.numero })
+      const clase = a.paso === PASO_DEVOL_A_MANO ? "devolucion" : a.paso === PASO_ADICIONAL_A_MANO ? "adicional" : esSinUso(a.paso) ? "sin_uso" : "trabado"
+      out.push({ clase, ajusteId: a.id, numero: a.numero, ...(clase === "devolucion" ? { sobra: sobraDe(a) } : {}) })
     }
   for (const r of (rs || []).filter((x) => x.estado === "revisar" && x.id && String(x.mensaje || "").startsWith(MSJ_NP_NO_AJUSTADA))) out.push({ clase: "control", remitoId: r.id, numero: null })
   return out
 }
 
 /** Resolver a mano (solo gerenciales, con motivo): un ajuste trabado o un remito frenado por el control. */
-export async function resolverAMano(pedidoId: string, motivo: string, x: Resolver, eliminada?: boolean): Promise<{ ok: boolean; texto: string }> {
+export async function resolverAMano(pedidoId: string, motivo: string, x: Resolver, eliminada?: boolean, dejarSaldo?: boolean): Promise<{ ok: boolean; texto: string }> {
   try {
     const body = x.clase === "control"
       ? { accion: "remitir_sin_control", pedido_id: pedidoId, motivo, remito_id: x.remitoId }
-      : { accion: "remitir_sin_ajustar", pedido_id: pedidoId, motivo, ajuste_id: x.ajusteId, eliminada: eliminada === true }
+      : { accion: "remitir_sin_ajustar", pedido_id: pedidoId, motivo, ajuste_id: x.ajusteId, eliminada: eliminada === true, ...(dejarSaldo ? { dejar_saldo: true } : {}) }
     const r = await fetch("/api/zomatik/remito", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
     const j = await r.json().catch(() => ({}))
     return r.ok ? { ok: true, texto: "En unos segundos sale el remito." } : { ok: false, texto: j?.error || `Error ${r.status}` }
@@ -127,13 +130,34 @@ export function chipRemito(rs: RemitoEstado[] | undefined, as?: AjusteEstado[]):
   return { texto: `${c.texto} · ${CHIP_MP_SIN_DESCONTAR}`, clase: c.clase === "ok" ? "aviso" : c.clase, titulo: [c.titulo, ...motivos].join("\n") }
 }
 
+/** NP con factura que quedó con saldo (spec 2026-11-30, 6.4). */
+const conSaldoFactura = (a: AjusteEstado) => a.estado === "nada" && a.paso === PASO_SALDO_CON_FACTURA && sobraDe(a) > 0.001
+
+/** El chip del remito más lo que no lo frena: una NP sin uso para revisar y el saldo de una NP con factura. */
 function chipBase(rs: RemitoEstado[] | undefined, as?: AjusteEstado[]): { texto: string; clase: "ok" | "mal" | "aviso"; titulo: string } | null {
+  const sinUso = (as || []).some((a) => a.estado === "revisar" && esSinUso(a.paso))
+  const c = chipDelRemito(rs, as)
+  // Lo único para revisar es una NP sin uso: no tapa el remito
+  if (!c) return sinUso ? { texto: "NP sin uso", clase: "aviso", titulo: (as || []).map(lineaAjuste).join("\n") } : null
+  const saldo = (as || []).filter(conSaldoFactura)
+  const conSaldo = saldo.length ? { ...c, texto: `${c.texto} · quedan ${saldo.map((a) => m3t(sobraDe(a))).join(" + ")} m³` } : c
+  if (!sinUso || c.texto === TEXTO_REVISAR_AJUSTE) return conSaldo
+  return { ...conSaldo, texto: `${conSaldo.texto} · NP sin uso`, clase: c.clase === "ok" ? "aviso" : c.clase }
+}
+
+const TEXTO_REVISAR_AJUSTE = "NP: revisar ajuste"
+
+function lineaAjuste(a: AjusteEstado): string {
+  const que = a.estado === "ok" ? `${m3t(a.m3_np)} → ${m3t(a.m3_objetivo)} m³` : conSaldoFactura(a) ? `con factura, quedan ${m3t(sobraDe(a))} m³` : a.estado === "nada" ? "sin cambios" : a.estado === "a_mano" ? "a mano" : "ajuste pendiente"
+  return `${a.numero || "NP"} ${que}${a.mensaje && a.estado !== "ok" ? ` · ${a.mensaje}` : ""}`
+}
+
+function chipDelRemito(rs: RemitoEstado[] | undefined, as?: AjusteEstado[]): { texto: string; clase: "ok" | "mal" | "aviso"; titulo: string } | null {
   if (!rs?.length && !as?.length) return null
   rs = rs || []
-  const lineasAjuste = (as || []).map((a) => `${a.numero || "NP"} ${a.estado === "ok" ? `${m3t(a.m3_np)} → ${m3t(a.m3_objetivo)} m³` : a.estado === "nada" ? "sin cambios" : a.estado === "a_mano" ? "a mano" : "ajuste pendiente"}${a.mensaje && a.estado !== "ok" ? ` · ${a.mensaje}` : ""}`)
-  const titulo = [...lineasAjuste, ...rs.map((r) => `${r.fecha}: ${r.of_numero || "OF pendiente"} · ${r.remito_estado === "a_mano" ? "remito a mano" : r.remito_numero || "remito pendiente"}${r.mensaje ? ` · ${r.mensaje}` : ""}`)].join("\n")
-  // El ajuste de la NP va antes que la OF y el remito
-  if ((as || []).some((a) => a.estado === "revisar" || a.estado === "error")) return { texto: "NP: revisar ajuste", clase: "mal", titulo }
+  const titulo = [...(as || []).map(lineaAjuste), ...rs.map((r) => `${r.fecha}: ${r.of_numero || "OF pendiente"} · ${r.remito_estado === "a_mano" ? "remito a mano" : r.remito_numero || "remito pendiente"}${r.mensaje ? ` · ${r.mensaje}` : ""}`)].join("\n")
+  // El ajuste de la NP va antes que la OF y el remito (una NP sin uso no frena: la suma chipBase)
+  if ((as || []).some((a) => a.estado === "error" || (a.estado === "revisar" && !esSinUso(a.paso)))) return { texto: TEXTO_REVISAR_AJUSTE, clase: "mal", titulo }
   if ((as || []).some((a) => a.estado === "pendiente" || a.estado === "generando")) return { texto: "Ajustando NP…", clase: "aviso", titulo }
   if (!rs.length) return null
   if (rs.some((r) => r.estado === "pendiente" && r.paso === "esperando_ajuste")) return { texto: "Remito esperando la NP", clase: "aviso", titulo }

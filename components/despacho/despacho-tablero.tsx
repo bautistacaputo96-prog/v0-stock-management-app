@@ -53,7 +53,7 @@ import { usarArrastre } from "./usar-arrastre"
 import type { CamionT, DespachoT, PedidoT, Planta, TipoResuelto, ViajeT } from "./tipos"
 import { avisarNp, estadoNpDePedido, useNp, type NpFila } from "@/lib/zomatik/np-cliente"
 import { ETIQUETA_RESOLVER, remitirPedido, resolverAMano, useRemitos, type Resolver } from "@/lib/zomatik/z1-cliente"
-import { textoFinalizar } from "@/lib/zomatik/ajuste"
+import { m3Texto, textoFinalizar } from "@/lib/zomatik/ajuste"
 import { NpCancelarPregunta, npDespuesDeCancelar, npsEnZomatik, type DecisionNpCancelar } from "@/components/zomatik/np-cancelar"
 
 const MIN = 60_000
@@ -585,10 +585,10 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
     cargar()
     return null
   }
-  async function hacerSinAjustar(eliminada?: boolean) {
+  async function hacerSinAjustar(eliminada?: boolean, dejarSaldo?: boolean) {
     if (!sinAjustar) return
     setEnviandoSinAjustar(true)
-    const r = await resolverAMano(sinAjustar.pedido.id, motivoSinAjustar.trim(), sinAjustar.x, eliminada)
+    const r = await resolverAMano(sinAjustar.pedido.id, motivoSinAjustar.trim(), sinAjustar.x, eliminada, dejarSaldo)
     setEnviandoSinAjustar(false)
     toast({ title: r.ok ? `${ETIQUETA_RESOLVER[sinAjustar.x.clase]}: listo` : "No se pudo", description: r.texto, variant: r.ok ? undefined : "destructive" })
     if (r.ok) {
@@ -874,7 +874,7 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
           <DialogHeader>
             <DialogTitle>{sinAjustar ? ETIQUETA_RESOLVER[sinAjustar.x.clase] : ""}</DialogTitle>
             <DialogDescription>
-              {sinAjustar?.x.clase === "devolucion" ? "¿Ya hiciste la devolución en Zomatik? La NP queda con lo despachado."
+              {sinAjustar?.x.clase === "devolucion" ? `La NP tiene factura y sobran ${m3Texto(sinAjustar.x.sobra)} m³. ¿Los dejás para otro pedido o ya hiciste la devolución?`
                 : sinAjustar?.x.clase === "adicional" ? "¿Ya hiciste la NP adicional en Zomatik?"
                 : sinAjustar?.x.clase === "sin_uso" ? `${sinAjustar.x.numero || "La NP"} no se usó. ¿La eliminaste en Zomatik o queda pendiente?`
                 : sinAjustar?.x.clase === "control" ? "El remito sale sin controlar el pendiente de la NP. ¿Ya la revisaste en Zomatik?"
@@ -882,13 +882,18 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
             </DialogDescription>
           </DialogHeader>
           {sinAjustar && <div className="text-sm text-muted-foreground">{sinAjustar.pedido.clients?.name} · {sinAjustar.pedido.construction_sites?.name}{sinAjustar.x.numero ? ` · ${sinAjustar.x.numero}` : ""}</div>}
-          <CampoMotivo value={motivoSinAjustar} onChange={setMotivoSinAjustar} id="motivo-sin-ajustar" ejemplo={sinAjustar?.x.clase === "devolucion" ? "Ej: DP2 0001-00000012 por 20 m³" : sinAjustar?.x.clase === "adicional" ? "Ej: NP2 0001-00002101 por 0,4 m³" : sinAjustar?.x.clase === "sin_uso" ? "Ej: la eliminé, no la iban a usar" : "Ej: la bajé a 40 m³ a mano"} />
+          <CampoMotivo value={motivoSinAjustar} onChange={setMotivoSinAjustar} id="motivo-sin-ajustar" ejemplo={sinAjustar?.x.clase === "devolucion" ? "Ej: queda para otro pedido, o DP2 0001-00000012 por 20 m³" : sinAjustar?.x.clase === "adicional" ? "Ej: NP2 0001-00002101 por 0,4 m³" : sinAjustar?.x.clase === "sin_uso" ? "Ej: la eliminé, no la iban a usar" : "Ej: la bajé a 40 m³ a mano"} />
           <DialogFooter className="gap-2">
             <Button className="h-11" variant="outline" onClick={() => setSinAjustar(null)} disabled={enviandoSinAjustar}>Cancelar</Button>
             {sinAjustar?.x.clase === "sin_uso"
               ? <>
                 <Button className="h-11" variant="outline" onClick={() => hacerSinAjustar(false)} disabled={enviandoSinAjustar || !motivoValido(motivoSinAjustar)}>Dejarla pendiente</Button>
                 <Button className="h-11" onClick={() => hacerSinAjustar(true)} disabled={enviandoSinAjustar || !motivoValido(motivoSinAjustar)}>Ya la eliminé</Button>
+              </>
+              : sinAjustar?.x.clase === "devolucion"
+              ? <>
+                <Button className="h-11" variant="outline" onClick={() => hacerSinAjustar()} disabled={enviandoSinAjustar || !motivoValido(motivoSinAjustar)}>Ya hice la devolución</Button>
+                <Button className="h-11" onClick={() => hacerSinAjustar(undefined, true)} disabled={enviandoSinAjustar || !motivoValido(motivoSinAjustar)}>Dejar el saldo y remitir</Button>
               </>
               : <Button className="h-11" onClick={() => hacerSinAjustar()} disabled={enviandoSinAjustar || !motivoValido(motivoSinAjustar)}>Sí, remitir</Button>}
           </DialogFooter>

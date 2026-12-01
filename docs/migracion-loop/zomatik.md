@@ -2188,3 +2188,16 @@ de las OF del robot (~72 t de cemento) y nadie se enteró en una semana.
 - **Cuándo:** pg_cron `control-despacho-lectura`, 05:42 y 06:42 de Argentina, y "Actualizar ahora" en Control de stock.
   Con el turno del robot.
 - **Ningún grupo de escritura cambia.** No toca `z1-*` ni el robot de las OF.
+
+## 33. NP sin abiertas (30/11/2026) — cambia 25.2 y el ajuste al finalizar
+
+Spec: `docs/specs/2026-11-30-np-sin-abiertas.md`. Sin migración. Caso (datos cambiados): un pedido (50 m³, NP2 9001 traída de 46 con
+factura + NP2 9002 de 4 creada al programar; se cerró en 38,5).
+
+**C. La NP con factura no frena.** Al finalizar, el robot lee la NP y tiene factura:
+- **de menos:** ajuste `nada` (`paso saldo_con_factura`). No se toca la NP ni el uso; la OF y el remito salen en la misma
+  pasada (con el control del pendiente: espera los m³ de la NP), lo que sobra queda en «NP con saldo» y va un mail a Juan.
+- **justo** (solo cambiaba la fibra): `nada`, sin mail a Juan. **De más:** como siempre (`adicional_a_mano`).
+- NP **traída** en 0 m³: `nada` (no es del sistema, queda con su saldo).
+- Los `devol_a_mano` que ya estaban: el diálogo suma «Dejar el saldo y remitir» (`dejar_saldo`), además de «Ya hice la
+  devolución». Una NP sin uso nunca frena el remito de otra: el chip muestra el remito + "NP sin uso".

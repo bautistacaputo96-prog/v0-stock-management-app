@@ -37,6 +37,13 @@ export const MSJ_ESPERANDO_AJUSTE = "Esperando el ajuste de la NP"
 export const PASO_DEVOL_A_MANO = "devol_a_mano"
 export const PASO_ADICIONAL_A_MANO = "adicional_a_mano"
 export const PASO_NP_SIN_USO = "np_sin_uso"
+/** ¿El ajuste es de una NP que quedó sin uso (0 m³)? La decide una persona y nunca frena el remito de otra NP. */
+export const esSinUso = (paso: string | null | undefined) => paso === PASO_NP_SIN_USO
+/**
+ * La NP tiene factura y se despachó de menos (spec 2026-11-30, 6): el ajuste queda en "nada", la NP no se toca y lo que
+ * sobra queda de saldo. La OF y el remito salen igual, con el control del pendiente de siempre.
+ */
+export const PASO_SALDO_CON_FACTURA = "saldo_con_factura"
 /** Comienzo del mensaje del remito frenado por el control del pendiente (z1-robot.ts). */
 export const MSJ_NP_NO_AJUSTADA = "La NP no quedó ajustada"
 
@@ -62,6 +69,8 @@ export type NpAjuste = {
   saldo_decision?: string | null
   /** Quién la decidió: "Sistema" = la cerró el ajuste de otro pedido (`zomatik_ajuste_aplicar`), no una persona. */
   saldo_decision_por?: string | null
+  /** La marca de la NP: una traída de Zomatik no es del sistema y en 0 m³ no se elimina (queda con su saldo). */
+  marca?: string | null
 }
 
 /** Decisiones de "NP con saldo" con las que el ajuste no toca la NP (decisión 16): ya se decidió qué hacer con el saldo. */
@@ -146,7 +155,8 @@ export type PlanAjuste = {
  * Revisar (sin tocar Zomatik) si: el pedido tiene despachos de antes de que remitiera el sistema; la NP ya tiene una
  * decisión de "NP con saldo" (devolver o cerrada por una persona); el piso pide agrandar la NP más de lo que este pedido
  * despachó de más (la NP está reservada de más); lo remitido contra la NP no da lo despachado; o la NP queda en 0
- * (15.5: no se vacía sola, la decide una persona).
+ * (15.5: no se vacía sola, la decide una persona). Una NP traída en 0 no es del sistema: "nada", queda con su saldo
+ * (spec 2026-11-30, 6.1).
  */
 export function planificarAjuste(e: EntradaAjuste): PlanAjuste[] {
   if (e.status !== "completed") return []
@@ -184,6 +194,7 @@ export function planificarAjuste(e: EntradaAjuste): PlanAjuste[] {
     const remitido = r3(e.remitidoPorNp[x.id] || 0)
     if (Math.abs(remitido - esperadoRemitido) > TOL_AJUSTE)
       return revisar(`Lo remitido contra la ${nombre} (${m3Texto(remitido)} m³) no coincide con lo despachado (${m3Texto(esperadoRemitido)} m³). No se tocó: revisala.`)
+    if (obj <= TOL_AJUSTE && esNpTraida(x.marca)) return { ...base, tipo: "nada", estado: "nada", mensaje: null }
     if (obj <= TOL_AJUSTE) return { ...revisar(`La NP ${x.numero || x.n} quedó sin uso (0 m³): eliminala o dejala pendiente en Zomatik`), paso: PASO_NP_SIN_USO }
     if (Math.abs(obj - Number(x.m3)) <= TOL_AJUSTE) return { ...base, tipo: "nada", estado: "nada", mensaje: null }
     return { ...base, tipo: "editar", estado: "pendiente", mensaje: null }
@@ -309,6 +320,14 @@ export const MSJ_FACTURA_NO_SE_SABE = "No se pudo saber si la NP tiene factura. 
 const conNumero = (factura?: string | null) => (factura ? ` (${factura})` : "")
 export const msjConFactura = (devolver: number, factura?: string | null) => `La NP tiene factura${conNumero(factura)}: hacé la devolución de ${m3Texto(devolver)} m³ a mano y tocá «Ya hice la devolución».`
 export const msjConFacturaExceso = (exceso: number, factura?: string | null) => `La NP tiene factura${conNumero(factura)} y se despacharon ${m3Texto(exceso)} m³ de más: hacé una NP adicional por ${m3Texto(exceso)} m³ a mano y tocá «Ya hice la NP adicional».`
+/** Con factura y despachado de menos (spec 2026-11-30, 6.1): no frena y lo que sobra queda de saldo. */
+export const msjSaldoConFactura = (sobra: number, factura?: string | null) => `La NP tiene factura${conNumero(factura)}: se remite lo despachado y quedan ${m3Texto(sobra)} m³ de saldo.`
+/** Con factura y los m³ justos: solo cambiaba la fibra. */
+export const MSJ_FACTURA_FIBRA = "La NP tiene factura: la fibra no se tocó."
+/** `zomatik_np.saldo_mensaje` de la NP con factura que quedó con saldo (se ve en "NP con saldo"). */
+export const msjSaldoFacturada = (despachado: number, m3: number, factura?: string | null) => `Con factura${factura ? ` ${factura}` : ""}: se despacharon ${m3Texto(despachado)} de ${m3Texto(m3)}.`
+/** El número de la factura que quedó al principio de `factura_texto` ("F2 0001-00009003 · la NP tiene…"), o null. */
+export const facturaDeTexto = (texto: string | null | undefined) => String(texto ?? "").match(/^[A-Z][A-Z0-9]{0,3} \d{4}-\d{8}\b/)?.[0] ?? null
 export const msjFacturaContradice = (factura: string) => `Zomatik lista la factura ${factura} pero la NP se puede editar. No se tocó: revisala.`
 export const msjZomatikNoDejo = (texto: string) => `Zomatik no dejó cambiar la NP: ${texto}.`
 /** La NP ya tiene una decisión de "NP con saldo" (decisión 16): el ajuste no la toca. */
@@ -338,7 +357,7 @@ export function textoFinalizar(nps: { numero: string | null; m3: number; m3_uso:
     const otros = Math.max(0, Number(x.m3) - Math.max(0, Number(x.libre) || 0) - Math.max(Number(x.m3_uso) || 0, desp))
     const obj = r3(otros + desp)
     if (Math.abs(obj - Number(x.m3)) <= TOL_AJUSTE) return `Al remitir, la ${x.numero} queda en ${m3Texto(x.m3)} m³.`
-    if (obj > TOL_AJUSTE) return `Al remitir, la ${x.numero} ${obj < Number(x.m3) ? "baja" : "sube"} de ${m3Texto(x.m3)} a ${m3Texto(obj)} m³.`
+    if (obj > TOL_AJUSTE) return `Al remitir, la ${x.numero} ${obj < Number(x.m3) ? "baja" : "sube"} de ${m3Texto(x.m3)} a ${m3Texto(obj)} m³.${obj < Number(x.m3) ? " Si tiene factura, el resto queda de saldo." : ""}`
   }
   return "Al remitir, la NP se ajusta a lo despachado."
 }

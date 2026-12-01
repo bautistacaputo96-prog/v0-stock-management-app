@@ -6,9 +6,10 @@
  *        Al finalizar el pedido (o "Remitir en Zomatik"): arma los remitos del día con lo despachado (uno por NP) y el
  *        robot hace la OF y el remito después de responder. Con la llave de remitir apagada no hace nada.
  *        Con la llave del ajuste prendida y el pedido completo, además arma el ajuste de la NP (va antes de la OF).
- *   POST /api/zomatik/remito {accion: "remitir_sin_ajustar", pedido_id, motivo, ajuste_id?, eliminada?}
+ *   POST /api/zomatik/remito {accion: "remitir_sin_ajustar", pedido_id, motivo, ajuste_id?, eliminada?, dejar_saldo?}
  *        Solo gerenciales: un ajuste trabado se resolvió a mano ("Remitir sin ajustar la NP", "Ya hice la devolución",
- *        "Ya hice la NP adicional", NP sin uso: "Ya la eliminé" / dejarla).
+ *        "Ya hice la NP adicional", NP sin uso: "Ya la eliminé" / dejarla). Con `dejar_saldo` (solo una NP con factura que
+ *        espera la devolución): "Dejar el saldo y remitir".
  *   POST /api/zomatik/remito {accion: "remitir_sin_control", pedido_id, motivo, remito_id?}
  *        Solo gerenciales: el remito frenado por "La NP no quedó ajustada" sale igual (solo esa fila).
  */
@@ -89,7 +90,7 @@ export async function POST(req: Request) {
       if (motivo.replace(/\s/g, "").length < 5) return NextResponse.json({ error: "Contá qué hiciste en Zomatik (por ejemplo, el número de la DEVOL)." }, { status: 400 })
       const out = body.accion === "remitir_sin_control"
         ? await remitirSinControl(pedidoId, u.name, motivo, uuid(body?.remito_id))
-        : await remitirSinAjustar(pedidoId, u.name, { motivo, ajusteId: uuid(body?.ajuste_id), eliminada: body?.eliminada === true })
+        : await remitirSinAjustar(pedidoId, u.name, { motivo, ajusteId: uuid(body?.ajuste_id), eliminada: body?.eliminada === true, dejarSaldo: body?.dejar_saldo === true })
       if (!out.ok) return NextResponse.json({ error: out.error }, { status: 409 })
       after(() => procesarZ1({ usuario: u.name, pedidoId, inicio }).catch((e) => caidaDespues(e, { pedidoId, fecha: hoyAR(), usuario: u.name })))
       return NextResponse.json({ ok: true })
