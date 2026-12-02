@@ -13,7 +13,8 @@ import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 import { coincideBusqueda } from "@/lib/buscar-texto"
 import { cargarNpSaldos, traerNpDeZomatik, type EleccionNp, type NpSaldo } from "@/lib/zomatik/np-cliente"
-import { MSJ_TRAER, fechaDelPedidoPorNp, fechaEntregaPasada, numeroCompleto, numeroNpTipeado, textoCandidata, type CandidataFormula } from "@/lib/zomatik/np"
+import { MSJ_TRAER, fechaDelPedidoPorNp, fechaEntregaPasada, numeroCompleto, numeroNpTipeado, type CandidataFormula } from "@/lib/zomatik/np"
+import { NpElegirFormula } from "@/components/zomatik/np-elegir-formula"
 
 export type ProyectoAlta = { codigo: number; numero: string; obra: string | null; client_id: string; cliente: string; construction_site_id: string | null; saldo_m3: number | null; estimado: boolean }
 
@@ -43,7 +44,7 @@ export function NpPregunta({ valor, nombrePlanta, onNueva, onProyecto, onSaldo }
   const [buscar, setBuscar] = useState("")
   // Traer NP de Zomatik: buscando, lo que pasó (sin montos) y, si hace falta, qué fórmula
   const [trayendo, setTrayendo] = useState(false)
-  const [traida, setTraida] = useState<{ color: "gris" | "ambar" | "verde"; texto: string; avisos?: string[]; formulas?: CandidataFormula[]; datos?: string[] } | null>(null)
+  const [traida, setTraida] = useState<{ color: "gris" | "ambar" | "verde"; texto: string; avisos?: string[]; formulas?: CandidataFormula[]; motivo?: string; datos?: string[] } | null>(null)
 
   useEffect(() => {
     if (tipo !== "proyecto" || proyectos) return
@@ -73,7 +74,7 @@ export function NpPregunta({ valor, nombrePlanta, onNueva, onProyecto, onSaldo }
     const r = await traerNpDeZomatik({ numero: buscar.trim(), formulaId: formulaId || null })
     setTrayendo(false)
     if (!r.ok) {
-      setTraida({ color: r.motivo === "elegir_formula" ? "gris" : "ambar", texto: r.error, formulas: r.elegirFormula })
+      setTraida({ color: r.motivo === "elegir_formula" ? "gris" : "ambar", texto: r.error, formulas: r.elegirFormula?.length ? r.elegirFormula : undefined, motivo: r.motivo })
       return
     }
     // La planta siempre; la fecha de entrega de la NP traída, si se tomó o si ya pasó (misma regla que onSaldo)
@@ -128,12 +129,14 @@ export function NpPregunta({ valor, nombrePlanta, onNueva, onProyecto, onSaldo }
       )}
       {tipo === "saldo" && traida && (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-          <span className={traida.color === "verde" ? "text-green-700" : traida.color === "ambar" ? "text-amber-700" : "text-muted-foreground"}>{traida.texto}</span>
+          {traida.formulas ? (
+            // Qué hormigón de la NP y, si tiene varias fórmulas, con cuál (se busca de nuevo con esa)
+            <NpElegirFormula candidatas={traida.formulas} texto={traida.texto} motivo={traida.motivo} claseTexto={traida.color === "ambar" ? "text-amber-700" : "text-muted-foreground"} deshabilitado={trayendo} onFormula={(f) => traer(f.id)} />
+          ) : (
+            <span className={traida.color === "verde" ? "text-green-700" : traida.color === "ambar" ? "text-amber-700" : "text-muted-foreground"}>{traida.texto}</span>
+          )}
           {traida.datos?.map((d) => <span key={d} className="text-muted-foreground">{d}</span>)}
           {traida.avisos?.length ? <span className="text-muted-foreground">{traida.avisos.join(" · ")}</span> : null}
-          {traida.formulas?.map((f) => (
-            <button key={f.id} type="button" disabled={trayendo} onClick={() => traer(f.id)} className="rounded border px-2 py-0.5 hover:bg-muted/50">{textoCandidata(f)}</button>
-          ))}
         </div>
       )}
       {tipo === "proyecto" && (
@@ -152,7 +155,8 @@ export function NpPregunta({ valor, nombrePlanta, onNueva, onProyecto, onSaldo }
       {tipo === "saldo" && (
         <div className="max-h-48 space-y-1 overflow-auto">
           {saldos === null && <p className="text-xs text-muted-foreground">Buscando NP con saldo…</p>}
-          {saldos && !listaSaldos.length && <p className="text-xs text-muted-foreground">No hay NP con saldo pendientes{buscar ? ` que coincidan con «${buscar}»` : ""}.</p>}
+          {/* Con un resultado o una pregunta de la búsqueda en pantalla, «no hay» es ruido */}
+          {saldos && !listaSaldos.length && !traida && <p className="text-xs text-muted-foreground">No hay NP con saldo pendientes{buscar ? ` que coincidan con «${buscar}»` : ""}.</p>}
           {listaSaldos.map((x) => (
             <button key={x.id} type="button" onClick={() => onSaldo(x)} className={cn("flex w-full items-center gap-2 rounded-md border px-2 py-1 text-left text-xs", valor.tipo === "saldo" && valor.np_id === x.id ? "border-primary bg-primary/5" : "hover:bg-muted/50")}>
               <span className="font-medium">{x.cliente || ""}</span>

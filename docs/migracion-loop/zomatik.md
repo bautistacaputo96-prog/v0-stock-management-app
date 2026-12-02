@@ -2203,7 +2203,8 @@ fórmula.
 - **Abajo (bloque de la NP), con el cliente:** ya no pide la fórmula; si falta, toma planta y fórmula de la NP.
 - Con fórmula elegida y al editar, todo como en 28. Sin cambios de base.
 - **NP con más de un hormigón** (spec, sección 11): «¿Qué fórmula?» trae el artículo y los m³ de cada renglón; con
-  candidatas de más de un artículo pregunta «La NP tiene más de un hormigón: ¿cuál programás?». Si la fórmula elegida no
+  candidatas de más de un artículo pregunta «La NP tiene más de un hormigón: ¿cuál programás?», en dos pasos: un botón
+  por artículo (código, nombre y m³) y, si ese artículo tiene varias fórmulas, «¿Con qué fórmula?». Si la fórmula elegida no
   está en la NP leída de Zomatik pero otras de la planta sí: «La NP no tiene {fórmula}. ¿Programás alguno de estos?» con
   botones que cambian la fórmula del pedido y vuelven a buscar. Una NP ya registrada en el sistema se sigue usando para
   un solo hormigón (sin candidatas).

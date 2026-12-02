@@ -287,10 +287,21 @@ salía «Es de otro hormigón» sin salida.
    `articulo` y `m3` (los del renglón de la NP): `CandidataFormula = { id, code, articulo, m3 }` (`candidatasDeNp`, en
    `lib/zomatik/np.ts`, ordenadas por código). Los renglones que no son de ninguna fórmula de la planta (bombeo, bomba)
    no son candidatas (como antes). Texto (`msjElegirFormula`): «La NP tiene más de un hormigón: ¿cuál programás?» si las
-   candidatas son de más de un artículo; si son todas del mismo, «¿Qué fórmula?» (como antes). Los botones, arriba
-   (`np-pregunta.tsx`) y abajo (`np-bloque.tsx`), dicen la fórmula, el artículo si es otro texto y los m³
-   (`textoCandidata`): «H21-612-15 B · H21-620-15 B (CAN) · 108 m³». La fórmula va en el botón porque un artículo puede
-   tener dos fórmulas (si no, dos botones dirían lo mismo).
+   candidatas son de más de un artículo; si son todas del mismo, «¿Qué fórmula?» (como antes). Cada item trae también
+   `articuloCodigo` (el código del artículo en Zomatik).
+   - **En dos pasos** (cambio del 02/12 después de probar el preview: con un botón por fórmula, un artículo con dos
+     fórmulas parecía un hormigón más). La pantalla agrupa `elegirFormula` por artículo (`agruparPorArticulo`) y
+     `pasoElegir` decide qué mostrar (componente `components/zomatik/np-elegir-formula.tsx`, arriba en `np-pregunta.tsx`
+     y abajo en `np-bloque.tsx`):
+     1. Un botón por artículo de la NP con código, nombre en Zomatik y m³ (`textoArticuloNp`): «10090021 ·
+        H21-620-15 B (CAN) · 108 m³». Solo artículos con alguna fórmula candidata que pasa los controles.
+     2. Si el artículo elegido tiene una sola fórmula, se usa directo. Si tiene más de una: «¿Con qué fórmula?» y un
+        botón por fórmula con solo su código.
+     - Si la NP tiene un solo artículo con varias fórmulas, va directo a «¿Con qué fórmula?» (en `otro_articulo`, con el
+       texto «La NP no tiene …»). Con `otro_articulo` y un solo artículo de una sola fórmula, igual se muestra el botón del
+       artículo (la fórmula del pedido no cambia sin tocarlo).
+   - Mientras hay un resultado o una pregunta de la búsqueda en pantalla, no se muestra «No hay NP con saldo…» (arriba
+     ni abajo).
 2. **Fórmula elegida que no está en la NP.** Si `evaluarNpTraida` da `otro_articulo` con la NP **leída de Zomatik** y la NP
    tiene renglones de otras fórmulas de la planta del pedido, el servidor contesta `otro_articulo` con `elegirFormula`
    (las mismas candidatas, sin la elegida) y el texto `MSJ_TRAER.no_tiene_formula(código de la fórmula)`: «La NP no tiene
@@ -312,6 +323,7 @@ salía «Es de otro hormigón» sin salida.
 3. **Límite: NP ya registrada en el sistema.** Si la NP ya está en `zomatik_np` con otra fórmula (`usarExistente` →
    `npUsable` → `otro_articulo`), no cambia nada: una NP registrada se usa para un solo hormigón y no se ofrecen
    candidatas (no se lee Zomatik).
-4. **Pruebas** (`zomatik-np-traer.test.mjs`): `candidatasDeNp`, `msjElegirFormula`, `textoCandidata`; `traerNp` con dos
+4. **Pruebas** (`zomatik-np-traer.test.mjs`): `candidatasDeNp`, `msjElegirFormula`, `agruparPorArticulo`,
+   `textoArticuloNp`, `claveArticulo`, `pasoElegir`; `traerNp` con dos
    hormigones (pregunta, m³, sin bombeo ni bomba, elegida se registra con sus m³), `otro_articulo` con candidatas,
    `otro_articulo` sin candidatas (de otra planta, o solo bombeo y bomba) y la NP ya registrada con otra fórmula.

@@ -1220,6 +1220,8 @@ export const MSJ_TRAER = {
   otro_articulo: (articulo: string) => `Es de otro hormigón: ${articulo}.`,
   sin_formula: (planta: string, articulo: string) => `Ninguna fórmula de ${planta} está vinculada con ${articulo}.`,
   elegir_formula: "¿Qué fórmula?",
+  /** Segundo paso: el artículo elegido de la NP tiene más de una fórmula vinculada. */
+  con_que_formula: "¿Con qué fórmula?",
   /** Las candidatas son de más de un artículo de la NP (02/12): quien programa elige cuál programa. */
   elegir_hormigon: "La NP tiene más de un hormigón: ¿cuál programás?",
   /** La fórmula elegida no está en la NP, pero la NP tiene renglones de otras fórmulas de la planta (02/12). */
@@ -1271,7 +1273,7 @@ export function plantaDelDepositoNp<P extends { id: string; name: string; zomati
 }
 
 /** Una fórmula que se puede programar con la NP: el artículo y los m³ de su renglón (sin montos). */
-export type CandidataFormula = { id: string; code: string; articulo: string; m3: number | null }
+export type CandidataFormula = { id: string; code: string; articulo: string; m3: number | null; articuloCodigo: string }
 
 /**
  * Las fórmulas de la planta que tienen un renglón en la NP (02/12): cada una con el artículo y los m³ de ese renglón,
@@ -1287,7 +1289,7 @@ export function candidatasDeNp(
   for (const f of formulas) {
     if (!f.zomatik_articulo_codigo || f.id === excepto) continue
     const r = renglones.find((x) => esRenglonDe({ codigoArticulo: x.codigoArticulo, nombreArticulo: "" } as Renglon, { codigo: f.zomatik_articulo_codigo }))
-    if (r) out.push({ id: f.id, code: f.code, articulo: r.nombreArticulo || r.codigoArticulo, m3: r.cantidad ?? null })
+    if (r) out.push({ id: f.id, code: f.code, articulo: r.nombreArticulo || r.codigoArticulo, m3: r.cantidad ?? null, articuloCodigo: String(r.codigoArticulo ?? "").trim() })
   }
   return out.sort((a, b) => a.code.localeCompare(b.code))
 }
@@ -1309,9 +1311,45 @@ export function msjElegirFormula(c: CandidataFormula[]): string {
   return new Set(c.map((x) => x.articulo)).size > 1 ? MSJ_TRAER.elegir_hormigon : MSJ_TRAER.elegir_formula
 }
 
-/** El texto del botón de una candidata: la fórmula, el artículo (si dice otra cosa) y los m³ del renglón. */
-export function textoCandidata(c: { code: string; articulo?: string | null; m3?: number | null }): string {
-  return [c.code, c.articulo && c.articulo !== c.code ? c.articulo : null, typeof c.m3 === "number" ? `${m3Txt(c.m3)} m³` : null].filter(Boolean).join(" · ")
+/** Un artículo (hormigón) de la NP con las fórmulas candidatas vinculadas a él. */
+export type GrupoArticulo = { codigo: string; articulo: string; m3: number | null; formulas: CandidataFormula[] }
+
+/** Las candidatas agrupadas por artículo de la NP (por su código de Zomatik), ordenadas por código. */
+export function agruparPorArticulo(c: CandidataFormula[]): GrupoArticulo[] {
+  const grupos = new Map<string, GrupoArticulo>()
+  for (const x of c) {
+    const k = x.articuloCodigo || x.articulo
+    const g = grupos.get(k)
+    if (g) g.formulas.push(x)
+    else grupos.set(k, { codigo: x.articuloCodigo, articulo: x.articulo, m3: x.m3, formulas: [x] })
+  }
+  return [...grupos.values()].sort((a, b) => a.codigo.localeCompare(b.codigo) || a.articulo.localeCompare(b.articulo))
+}
+
+/** La clave con que se elige un artículo en `pasoElegir` (su código; sin código, el nombre). */
+export const claveArticulo = (g: { codigo: string; articulo: string }) => g.codigo || g.articulo
+
+/** El botón de un artículo: código de Zomatik, nombre y m³ del renglón («10090021 · H21-620-15 B (CAN) · 108 m³»). */
+export function textoArticuloNp(g: { codigo: string; articulo: string; m3: number | null }): string {
+  return [g.codigo || null, g.articulo !== g.codigo ? g.articulo : null, typeof g.m3 === "number" ? `${m3Txt(g.m3)} m³` : null].filter(Boolean).join(" · ")
+}
+
+/**
+ * La pregunta de las candidatas, en dos pasos (02/12): primero el artículo (hormigón) de la NP, después la fórmula si ese
+ * artículo tiene más de una. `articulo`: el código del artículo ya elegido (o null). Devuelve el texto y los botones:
+ *   - artículo elegido con una sola fórmula → `directa` (se usa esa, sin preguntar);
+ *   - artículo elegido con varias → «¿Con qué fórmula?» y sus fórmulas;
+ *   - sin elegir, un solo artículo con varias fórmulas → directo a las fórmulas («¿Con qué fórmula?», o el texto del
+ *     servidor si la fórmula del pedido no estaba en la NP);
+ *   - si no, un botón por artículo, con el texto del servidor.
+ */
+export function pasoElegir(o: { candidatas: CandidataFormula[]; articulo: string | null; texto: string; motivo?: string | null }):
+  { texto: string; articulos?: GrupoArticulo[]; formulas?: CandidataFormula[]; directa?: CandidataFormula } {
+  const grupos = agruparPorArticulo(o.candidatas)
+  const elegido = o.articulo !== null ? grupos.find((g) => claveArticulo(g) === o.articulo) : undefined
+  if (elegido) return elegido.formulas.length === 1 ? { texto: o.texto, directa: elegido.formulas[0] } : { texto: MSJ_TRAER.con_que_formula, formulas: elegido.formulas }
+  if (grupos.length === 1 && grupos[0].formulas.length > 1) return { texto: o.motivo === "otro_articulo" ? o.texto : MSJ_TRAER.con_que_formula, formulas: grupos[0].formulas }
+  return { texto: o.texto, articulos: grupos }
 }
 
 /** La fecha de la NP como `yyyy-mm-dd` si es una fecha válida; si no, null. */

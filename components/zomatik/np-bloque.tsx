@@ -28,10 +28,11 @@ import { actualizarCopiaZomatik, cargarNpSaldos, leerPrecioNp, traerNpDeZomatik,
 import { NpChip } from "@/components/zomatik/np-chip"
 import { usePermisos } from "@/lib/current-user"
 import { puedeCon, puedeVincularDesdePedido } from "@/lib/permisos"
-import { MSJ_LISTA_SIN_REMITO, MSJ_PRECIO_INVALIDO, MSJ_TRAER, candidatasParaElegir, diferenciaConLista, puedeBuscarNp, esFaltaDeVinculo, precioDeTexto, precioValido, textoCandidata, textoPrecio, type CandidataFormula, type PrecioNpForm } from "@/lib/zomatik/np"
+import { MSJ_LISTA_SIN_REMITO, MSJ_PRECIO_INVALIDO, MSJ_TRAER, candidatasParaElegir, diferenciaConLista, puedeBuscarNp, esFaltaDeVinculo, precioDeTexto, precioValido, textoPrecio, type CandidataFormula, type PrecioNpForm } from "@/lib/zomatik/np"
 import { fibraValida, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
 import { FibraNpAviso } from "@/components/despacho/fibra-np-aviso"
 import { NpAvisoSaldo } from "@/components/zomatik/np-aviso-saldo"
+import { NpElegirFormula } from "@/components/zomatik/np-elegir-formula"
 import { debeAvisarNpConSaldo, type CandidatoAvisoNp } from "@/lib/zomatik/np-aviso-saldo"
 
 type Proyecto = {
@@ -458,18 +459,20 @@ export function NpBloque({
           {!clientId && <p className="text-xs text-muted-foreground">Elegí el cliente para buscar, o buscala arriba solo con el número.</p>}
           {busqueda && (
             <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-              <span className={busqueda.color === "verde" ? "text-green-700" : busqueda.color === "ambar" ? "text-amber-700" : "text-muted-foreground"}>{busqueda.texto}</span>
+              {busqueda.formulas ? (
+                // Qué hormigón de la NP y, si tiene varias fórmulas, con cuál
+                <NpElegirFormula candidatas={busqueda.formulas} texto={busqueda.texto} motivo={busqueda.motivo} claseTexto={busqueda.color === "ambar" ? "text-amber-700" : "text-muted-foreground"} deshabilitado={buscando || deshabilitado} onFormula={elegirCandidata} />
+              ) : (
+                <span className={busqueda.color === "verde" ? "text-green-700" : busqueda.color === "ambar" ? "text-amber-700" : "text-muted-foreground"}>{busqueda.texto}</span>
+              )}
               {busqueda.datos?.map((d) => <span key={d} className="text-muted-foreground">{d}</span>)}
               {busqueda.avisos?.length ? <span className="text-muted-foreground">{busqueda.avisos.join(" · ")}</span> : null}
               {(busqueda.motivo === "cliente_sin_vinculo" || busqueda.motivo === "formula_sin_vinculo") && botonVincular}
-              {busqueda.formulas?.map((f) => (
-                <button key={f.id} type="button" disabled={buscando || deshabilitado} onClick={() => elegirCandidata(f)} className="rounded border px-2 py-0.5 hover:bg-muted/50">{textoCandidata(f)}</button>
-              ))}
             </p>
           )}
           {npYaNoSirve && <p className="text-xs text-amber-700">Esta NP no es de este cliente, hormigón o planta: buscala de nuevo o elegí «NP nueva».</p>}
           {clientId && formulaId && saldos === null && <p className="text-xs text-muted-foreground">Buscando NP con saldo…</p>}
-          {saldos && !saldos.length && <p className="text-xs text-muted-foreground">No hay NP con saldo de este cliente y hormigón.</p>}
+          {saldos && !saldos.length && !busqueda && <p className="text-xs text-muted-foreground">No hay NP con saldo de este cliente y hormigón.</p>}
           {saldos && saldos.length > 0 && <p className="text-xs text-muted-foreground">Con saldo de este cliente:</p>}
           {saldos?.map((x) => (
             <button
