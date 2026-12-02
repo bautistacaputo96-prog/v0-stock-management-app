@@ -462,7 +462,7 @@ export function NpBloque({
               <span className="shrink-0 tabular-nums">{m3t(x.libre)} m³ libres</span>
             </button>
           ))}
-          {saldoElegido && m3 > saldoElegido.libre + 0.001 && <p className="text-xs">Toma {m3t(saldoElegido.libre)} m³ de esa NP y {m3t(m3 - saldoElegido.libre)} m³ van en una NP nueva.</p>}
+          {saldoElegido && m3 > saldoElegido.libre + 0.001 && <p className="text-xs">Toma {m3t(saldoElegido.libre)} m³ de esa NP y {m3t(m3 - saldoElegido.libre)} m³ van en {saldoElegido.proyecto_codigo ? "otra NP del mismo proyecto" : "una NP nueva"}.</p>}
         </div>
       )}
 

@@ -52,11 +52,37 @@ generar otra NP del proyecto teniendo una con m³ libres. Título: «Este proyec
 «NP nueva», igual que antes. Para esto, la lista de NP con saldo (`npsConSaldo`, `/api/zomatik/np/saldos`) devuelve
 también `proyecto_codigo` (columna que ya existía; sin cambios de base).
 
+### 5. NP con saldo de un proyecto que no alcanza: el resto contra el mismo proyecto
+
+Antes, un pedido con «Traer NP de Zomatik» (o «Usar esta NP» del aviso) tomaba lo libre de esa NP y **el resto iba en una
+NP nueva de lista**, aunque la NP fuera de un proyecto: el mismo problema de deuda. Ahora, si la NP elegida tiene
+`proyecto_codigo` y ese proyecto sigue abierto y es del cliente (`validarProyecto`), el resto va en una **NP de proyecto
+adicional contra ese mismo proyecto**, sin tope (`planificarNp`, nuevo `saldo_proyecto`). Vale también para lo que falta
+cuando otro pedido tomó parte del saldo en el mismo momento, y cuando el pedido se agranda después.
+
+- El control de lo disponible del proyecto es el que ya existe en el robot de la NP de proyecto (si no alcanza, la NP
+  queda en error con «Al proyecto le quedan … m³»). En el formulario no hay aviso previo de disponible para este caso.
+- Si el proyecto ya no está abierto (o es de otro cliente), como antes: NP nueva, con el aviso «La NP es del proyecto …,
+  que ya no está abierto (o es de otro cliente): lo que falta va en una NP nueva, a precio de lista.».
+- El robot no cambia: crea una NP de proyecto como cualquier otra (`tipo: "proyecto"`, `es_adicional: true`).
+- En el bloque, la línea dice «… m³ van en otra NP del mismo proyecto» en vez de «en una NP nueva».
+
 ### Cuándo se muestran los avisos
 
 Las mismas condiciones que el aviso de NP con saldo: llave de la planta prendida, elección leída, no solo lectura, con
 cliente, y el pedido todavía sin NP propia (al editar un pedido que ya tiene NP, no). Mientras llegan los proyectos del
 cliente y la obra, no se avisa nada (no se muestra lo del cliente u obra anterior).
+
+## Conocidos (sin arreglar)
+
+Menores de la revisión, quedan como están:
+
+- (3) Si la persona toca «NP de un proyecto» en el bloque antes de elegir la obra, se elige el proyecto más reciente del
+  cliente y cuenta como elección; al elegir después la obra no cambia al proyecto de la obra, solo aparece el aviso
+  «otro proyecto».
+- (5) Con «NP nueva», cliente con proyectos abiertos y NP con saldo, se ven dos avisos ámbar juntos.
+- (6) La pestaña elegida en «¿Qué NP?» (`np-pregunta`) es estado local y no sigue a `valor`: si el bloque propone el
+  proyecto solo, arriba puede quedar marcada otra pestaña.
 
 ## Archivos
 
@@ -64,7 +90,9 @@ cliente y la obra, no se avisa nada (no se muestra lo del cliente u obra anterio
 - `components/zomatik/np-bloque.tsx`: usa la propuesta y muestra el aviso; nuevas props `clienteNombre` y `alta`;
   `onCambio(v, auto?)`.
 - `lib/zomatik/np-aviso-saldo.ts` y `components/zomatik/np-aviso-saldo.tsx`: el aviso de NP con saldo con proyecto.
-- `lib/zomatik/np-servidor.ts` y `lib/zomatik/np-cliente.ts`: `proyecto_codigo` en la NP con saldo.
+- `lib/zomatik/np-servidor.ts` y `lib/zomatik/np-cliente.ts`: `proyecto_codigo` en la NP con saldo; en
+  `sincronizarPedido`, el proyecto de la NP con saldo elegida (`saldo_proyecto`) para el resto.
+- `lib/zomatik/np.ts`: `planificarNp` con `saldo_proyecto`.
 - `components/dispatch-scheduling.tsx`: pasa `clienteNombre` y `alta`; lo elegido a mano en el bloque marca «¿Qué NP?»
   como contestado.
 
@@ -78,4 +106,6 @@ cliente y la obra, no se avisa nada (no se muestra lo del cliente u obra anterio
 - Editar un pedido: la elección no cambia sola (salvo el caso de antes: sin elección guardada y proyecto guardado en la obra).
 - Con «NP de un proyecto» y una NP con saldo de ese proyecto: aviso «Este proyecto ya tiene NP con saldo…»; con NP de
   otro proyecto o de lista, no.
+- Pedido de 12 m³ con una NP de proyecto con 8 libres: usa los 8 y genera una NP de proyecto adicional por 4 contra el
+  mismo proyecto. Con el proyecto cerrado: NP nueva y el aviso.
 - Ningún aviso frena el guardado.
