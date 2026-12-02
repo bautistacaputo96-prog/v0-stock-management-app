@@ -23,7 +23,7 @@ import { autorizarNp, buscarNpEnZomatik, generarNp, totalesDeAjuste, vaciarNp, t
 import { SUCURSAL_REBUCRET, esFaltaDeVinculo, quedaTiempo, trabajoPendiente } from "@/lib/zomatik/np"
 import {
   MIN_REINTENTO, PASOS_GRABADA, VIGENTES, comprobanteDe, puedeEstarGrabada, comprobanteDeNumero, diaAR, esSerieRebucret, hoyAR, marcaNp, modoNp, numeroNormalizado,
-  pedidoConNp, planificarNp, controlDespacho, npConSaldo, saldoNp, esNpTraida, MSJ_TRAIDA_DEVOLVER, type EstadoNp, type FilaNp, type ModoNp, type PlantaNp, type SaldoNp, type TipoNp, type UsoPlan, type UsoSaldo,
+  pedidoConNp, planificarNp, saldoProyectoEnUso, controlDespacho, npConSaldo, saldoNp, esNpTraida, MSJ_TRAIDA_DEVOLVER, type EstadoNp, type FilaNp, type ModoNp, type PlantaNp, type SaldoNp, type TipoNp, type UsoPlan, type UsoSaldo,
 } from "@/lib/zomatik/np"
 import {
   AJUSTE_EN_CURSO, EDICION_ABIERTA, MIN_JUNTAR_EDICION, MSJ_EDICION_CANCELADO, MSJ_EDICION_YA_NO_HACE_FALTA, MSJ_NP_AJUSTANDOSE, ORIGEN_FINALIZAR, ORIGEN_PEDIDO, PASO_NP_SIN_USO, TOL_AJUSTE,
@@ -497,10 +497,13 @@ export async function eleccionesDe(sb: SB, ids: string[]): Promise<Record<string
 
 /** El proyecto tiene que estar abierto y ser del cliente (no se confía en lo que manda el navegador). */
 async function validarProyecto(sb: SB, clientId: string, codigo: number): Promise<string | null> {
-  const [{ data: c }, { data: p }] = await Promise.all([
+  const [{ data: c, error: ec }, { data: p, error: ep }] = await Promise.all([
     sb.from("clients").select("zomatik_codigo").eq("id", clientId).maybeSingle(),
     sb.from("zomatik_proyectos").select("codigo, cliente_codigo, estado").eq("codigo", codigo).maybeSingle(),
   ])
+  // Un error de base no es "proyecto cerrado": falla y se reintenta como cualquier otro
+  if (ec) throw ec
+  if (ep) throw ep
   const zc = (c as { zomatik_codigo?: number | null } | null)?.zomatik_codigo
   const pr = p as { cliente_codigo: number | null; estado: string } | null
   if (!pr) return "Ese proyecto no está en la copia de Zomatik."
@@ -874,7 +877,7 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
       id: ped.id, status: ped.status, quantity_m3: Number(ped.quantity_m3), plant_id: ped.plant_id, client_id: ped.client_id, formula_id: ped.formula_id, fecha,
       np_tipo: el.tipo, proyecto_codigo: el.proyecto_codigo, proyecto_tope_m3: el.tope_m3,
       saldo_np: saldoElegida && "libre" in saldoElegida && el.np_id ? { id: el.np_id, libre: saldoElegida.libre } : null,
-      saldo_proyecto: saldoProyecto,
+      saldo_proyecto: saldoProyecto && el.np_id ? { np_id: el.np_id, codigo: saldoProyecto } : null,
       mover_fecha: opciones.mover_fecha ?? null,
     },
     usoPlan,
@@ -947,13 +950,18 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
     }
   }
   const crear = incompleto ? [] : [...plan.crear]
+  // El proyecto de la NP con saldo vale solo si el pedido la sigue usando (no se desvinculó al cambiar fórmula o fecha)
+  const desvinculados = new Set(plan.desvincular.map((d) => d.uso_id))
+  const sigueSaldo = (cod: number | null) =>
+    cod && el.np_id ? saldoProyectoEnUso({ np_id: el.np_id, codigo: cod }, usoPlan.filter((u) => !desvinculados.has(u.uso_id)).map((u) => u.np.id), plan.usar.map((u) => u.np_id)) : null
+  const proyResto = sigueSaldo(saldoProyecto)
   if (falta > 0.001) {
     const n = Math.max(0, ...crear.map((c) => c.n), ...propias.map((x) => x.n || 0))
     // NP con saldo de un proyecto: el resto, contra el mismo proyecto (02/12)
-    crear.push({ n: n + 1, tipo: saldoProyecto ? "proyecto" : "nueva", m3: Math.round(falta * 1000) / 1000, proyecto_codigo: saldoProyecto, es_adicional: true })
-    plan.avisos.push(`Otro pedido tomó parte del saldo en el mismo momento: ${Math.round(falta * 1000) / 1000} m³ van en una NP ${saldoProyecto ? `contra el proyecto ${saldoProyecto}` : "nueva"}.`)
+    crear.push({ n: n + 1, tipo: proyResto ? "proyecto" : "nueva", m3: Math.round(falta * 1000) / 1000, proyecto_codigo: proyResto, es_adicional: true })
+    plan.avisos.push(`Otro pedido tomó parte del saldo en el mismo momento: ${Math.round(falta * 1000) / 1000} m³ van en una NP ${proyResto ? `contra el proyecto ${proyResto}` : "nueva"}.`)
   }
-  if (saldoProyectoCerrado && crear.some((c) => c.tipo === "nueva"))
+  if (sigueSaldo(saldoProyectoCerrado) && crear.some((c) => c.tipo === "nueva"))
     plan.avisos.push(`La NP es del proyecto ${saldoProyectoCerrado}, que ya no está abierto (o es de otro cliente): lo que falta va en una NP nueva, a precio de lista.`)
   let creadas = 0
   for (const c of crear) {

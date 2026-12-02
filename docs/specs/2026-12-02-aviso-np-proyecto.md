@@ -64,8 +64,12 @@ cuando otro pedido tomó parte del saldo en el mismo momento, y cuando el pedido
   queda en error con «Al proyecto le quedan … m³»). En el formulario no hay aviso previo de disponible para este caso.
 - Si el proyecto ya no está abierto (o es de otro cliente), como antes: NP nueva, con el aviso «La NP es del proyecto …,
   que ya no está abierto (o es de otro cliente): lo que falta va en una NP nueva, a precio de lista.».
+- Solo mientras el pedido siga usando esa NP (`saldoProyectoEnUso`): si se soltó porque el pedido cambió de fórmula,
+  cliente, planta o de fecha sin mover la NP, lo que falta va como antes (NP nueva de lista).
+- Si la consulta del proyecto da error de base, la sincronización falla y se reintenta (no se toma como proyecto cerrado).
 - El robot no cambia: crea una NP de proyecto como cualquier otra (`tipo: "proyecto"`, `es_adicional: true`).
-- En el bloque, la línea dice «… m³ van en otra NP del mismo proyecto» en vez de «en una NP nueva».
+- En el bloque, la línea dice «… m³ van en otra NP del mismo proyecto» (si el proyecto está entre los abiertos del
+  cliente) en vez de «en una NP nueva».
 
 ### Cuándo se muestran los avisos
 

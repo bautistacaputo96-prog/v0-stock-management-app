@@ -838,11 +838,11 @@ export type PedidoNp = {
   /** La NP con saldo elegida y cuánto le queda libre (si es del mismo cliente y artículo; si no, null). */
   saldo_np?: { id: string; libre: number } | null
   /**
-   * La NP con saldo elegida es de un proyecto (abierto y del cliente, lo controla el servidor): lo que no alcance va
-   * contra ese mismo proyecto (NP de proyecto adicional), no en una NP nueva de lista (02/12/2026,
-   * docs/specs/2026-12-02-aviso-np-proyecto.md).
+   * La NP con saldo elegida (`np_id`) es de un proyecto (`codigo`, abierto y del cliente: lo controla el servidor): lo que
+   * no alcance va contra ese mismo proyecto (NP de proyecto adicional), no en una NP nueva de lista (02/12/2026,
+   * docs/specs/2026-12-02-aviso-np-proyecto.md). Solo mientras el pedido la siga usando (`saldoProyectoEnUso`).
    */
-  saldo_proyecto?: number | null
+  saldo_proyecto?: { np_id: string; codigo: number } | null
   /** Cambió la fecha del pedido: true = mover la NP a la nueva fecha; false = dejarla (queda con saldo); null = no se preguntó. */
   mover_fecha?: boolean | null
 }
@@ -926,6 +926,15 @@ function repartir(m3: number, tipo: TipoNp, proyecto: number | null, tope: numbe
 const nombreNp = (x: FilaNp) => x.numero || `La NP ${x.n}`
 
 /**
+ * El proyecto de la NP con saldo elegida, solo si el pedido la sigue usando: está entre los usos que quedan (no se
+ * desvinculó por cambio de fórmula, cliente, planta o fecha) o se usa en este plan. Si no, null (el resto va como antes).
+ */
+export function saldoProyectoEnUso(sp: { np_id: string; codigo: number } | null | undefined, quedan: string[], usar: string[]): number | null {
+  if (!sp?.np_id || !sp.codigo) return null
+  return quedan.includes(sp.np_id) || usar.includes(sp.np_id) ? Number(sp.codigo) : null
+}
+
+/**
  * Qué hacer con las NP de un pedido (respuestas de Bautista del 23/10, sección 25):
  *   - cancelado: las que no llegaron a Zomatik se anulan; las grabadas NO se tocan: quedan "NP con saldo: pendiente" en
  *     Programación, sin vencimiento, hasta que alguien toque Reprogramar o Devolver el saldo (precisión del 23/10).
@@ -953,11 +962,9 @@ export function planificarNp(p: PedidoNp, usos: UsoPlan[], nMax = 0): PlanNp {
   if (p.status === "completed") return plan
 
   const usaSaldo = p.np_tipo === "saldo"
-  // NP con saldo de un proyecto: el resto va contra el mismo proyecto, sin tope (02/12)
-  const proyectoSaldo = usaSaldo && p.saldo_proyecto ? Number(p.saldo_proyecto) : null
-  const tipo: TipoNp = (p.np_tipo === "proyecto" && p.proyecto_codigo) || proyectoSaldo ? "proyecto" : "nueva"
-  const proyecto = tipo === "proyecto" ? (proyectoSaldo ?? Number(p.proyecto_codigo)) : null
-  const tope = tipo === "proyecto" && !proyectoSaldo && p.proyecto_tope_m3 !== null && p.proyecto_tope_m3 !== undefined ? Number(p.proyecto_tope_m3) : null
+  const tipo: TipoNp = p.np_tipo === "proyecto" && p.proyecto_codigo ? "proyecto" : "nueva"
+  const proyecto = tipo === "proyecto" ? Number(p.proyecto_codigo) : null
+  const tope = tipo === "proyecto" && p.proyecto_tope_m3 !== null && p.proyecto_tope_m3 !== undefined ? Number(p.proyecto_tope_m3) : null
   const m3 = r3(Number(p.quantity_m3) || 0)
 
   // 1. Las grabadas: ¿siguen sirviendo para este pedido?
@@ -1046,7 +1053,9 @@ export function planificarNp(p: PedidoNp, usos: UsoPlan[], nMax = 0): PlanNp {
       const contraProyecto = quedan.filter((u) => u.np.tipo === "proyecto").reduce((s, u) => s + Number(u.m3 || 0), 0)
       const adicional = quedan.length > 0 || plan.usar.length > 0
       const ultimaEditable = [...quedan].reverse().find((u) => u.editable === true)
-      for (const q of repartir(falta, tipo, proyecto, tope, contraProyecto)) {
+      // NP con saldo de un proyecto que el pedido sigue usando: el resto contra el mismo proyecto, sin tope (02/12)
+      const deSaldo = usaSaldo ? saldoProyectoEnUso(p.saldo_proyecto, quedan.map((u) => u.np.id), plan.usar.map((u) => u.np_id)) : null
+      for (const q of deSaldo ? repartir(falta, "proyecto", deSaldo, null, contraProyecto) : repartir(falta, tipo, proyecto, tope, contraProyecto)) {
         if (q.tipo === "nueva" && ultimaEditable) editar(ultimaEditable, r3((reserva.get(ultimaEditable.uso_id) || 0) + q.m3))
         else plan.crear.push({ n: ++n, ...q, es_adicional: adicional })
       }
