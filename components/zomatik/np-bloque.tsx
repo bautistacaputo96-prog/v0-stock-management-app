@@ -17,6 +17,9 @@
  * los m³ avisa "Al guardar, la NP …1194 pasa a 9 m³." (se edita la misma NP en Zomatik, sin NP adicional).
  * Aviso de NP con saldo (30/11): con «NP nueva» y el cliente elegido, si el cliente tiene NP con saldo sin remitir (en el
  * sistema o pendientes en Zomatik) avisa solo y ofrece «Usar esta NP» (components/zomatik/np-aviso-saldo.tsx).
+ * Proyecto de la obra (02/12, docs/specs/2026-12-02-aviso-np-proyecto.md): en el alta arranca con el proyecto de la obra
+ * (el guardado en la obra o el único abierto vinculado) si la persona no eligió; avisa si va con «NP nueva» y el cliente
+ * tiene proyectos abiertos, o si el proyecto elegido no es el de la obra (lib/zomatik/np-aviso-proyecto.ts).
  */
 import { useEffect, useRef, useState } from "react"
 import { cn } from "@/lib/utils"
@@ -30,6 +33,7 @@ import { fibraValida, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
 import { FibraNpAviso } from "@/components/despacho/fibra-np-aviso"
 import { NpAvisoSaldo } from "@/components/zomatik/np-aviso-saldo"
 import { debeAvisarNpConSaldo, type CandidatoAvisoNp } from "@/lib/zomatik/np-aviso-saldo"
+import { avisoProyectoNp, propuestaDeProyecto } from "@/lib/zomatik/np-aviso-proyecto"
 
 type Proyecto = {
   codigo: number; numero: string; obra: string | null; saldo_m3: number | null; saldo_pct: number | null; estimado: boolean
@@ -56,22 +60,27 @@ const OPCIONES = [
 type EstadoBusqueda = { color: "gris" | "ambar" | "verde"; texto: string; avisos?: string[]; motivo?: string }
 
 export function NpBloque({
-  planta, clientId, siteId, formulaId, m3, valor, onCambio, onM3, soloLectura, estado, proponer, lista, fallo, fechaCambiada, moverFecha, onMoverFecha, faltan, onVincular,
+  planta, clientId, clienteNombre, siteId, formulaId, m3, valor, onCambio, onM3, soloLectura, estado, proponer, alta, lista, fallo, fechaCambiada, moverFecha, onMoverFecha, faltan, onVincular,
   precio, onPrecio, remito, onRemito, onFormula, pedidoId, plantId, despachado, fibraKgM3,
 }: {
   planta: PlantaNpResumen | undefined
   clientId: string
+  /** Nombre del cliente, para el aviso "{Cliente} tiene proyectos abiertos en Zomatik". */
+  clienteNombre?: string | null
   siteId: string
   formulaId: string
   m3: number
   valor: EleccionNp
-  onCambio: (v: EleccionNp) => void
+  /** `auto`: la propuso el bloque solo (el proyecto de la obra), no la persona. */
+  onCambio: (v: EleccionNp, auto?: boolean) => void
   onM3: (m3: number) => void
   soloLectura?: boolean
   /** Al editar: las NP que ya tiene el pedido. */
   estado?: EstadoPedidoNp | null
-  /** Proponer solo el proyecto guardado en la obra: en el alta, o si el pedido todavía no tiene elección guardada. */
+  /** Proponer solo el proyecto de la obra: en el alta (si la persona no eligió), o si el pedido todavía no tiene elección guardada. */
   proponer: boolean
+  /** Alta (pedido nuevo): vale el proyecto guardado en la obra o el único abierto vinculado. Al editar, solo el guardado. */
+  alta?: boolean
   /** false mientras no llegó la elección guardada (al editar): el bloque queda deshabilitado (Guardar NO). */
   lista: boolean
   /** No se pudo leer la NP del pedido: se guarda sin tocar la elección que tenía. */
@@ -105,6 +114,13 @@ export function NpBloque({
   const puedeVincular = puedeVincularDesdePedido(usuario) && !!onVincular
   const [proyectos, setProyectos] = useState<Proyecto[] | null>(null)
   const [sinVinculo, setSinVinculo] = useState(false)
+  const [obraProyecto, setObraProyecto] = useState<number | null>(null)
+  // Para la propuesta del proyecto de la obra: la elección de ahora (la respuesta llega después) y lo que se propuso solo
+  const valorRef = useRef(valor)
+  valorRef.current = valor
+  const proponerRef = useRef(proponer)
+  proponerRef.current = proponer
+  const propuesto = useRef<number | null>(null)
   const [saldos, setSaldos] = useState<NpSaldo[] | null>(null)
   const [igual, setIgual] = useState(false)
   const activo = !!planta?.activo
@@ -128,17 +144,29 @@ export function NpBloque({
   useEffect(() => {
     if (!activo || !clientId || !lista) {
       setProyectos(null)
+      setObraProyecto(null)
       return
     }
     let vivo = true
+    // Mientras llega lo de este cliente y obra, no se avisa con lo del anterior
+    setProyectos(null)
     fetch(`/api/zomatik/np/proyectos?client_id=${clientId}${siteId ? `&site_id=${siteId}` : ""}`, { cache: "no-store" })
       .then((r) => r.json())
       .then((j) => {
         if (!vivo) return
-        setProyectos(j?.proyectos || [])
+        const ps: Proyecto[] = j?.proyectos || []
+        setProyectos(ps)
         setSinVinculo(!!j?.sinVinculo)
-        // El proyecto guardado en la obra se propone solo (en el alta, o si el pedido todavía no eligió)
-        if (proponer && j?.obraProyecto && valor.tipo === "nueva" && !valor.proyecto_codigo) onCambio({ tipo: "proyecto", proyecto_codigo: j.obraProyecto, tope_m3: null, np_id: null })
+        setObraProyecto(j?.obraProyecto ?? null)
+        // El proyecto de la obra se propone solo (en el alta si la persona no eligió, o si el pedido todavía no eligió)
+        const p = propuestaDeProyecto({ proponer: proponerRef.current, alta: !!alta, valor: valorRef.current, proyectos: ps, obraProyecto: j?.obraProyecto ?? null, propuestoAntes: propuesto.current })
+        if (p?.tipo === "proyecto") {
+          propuesto.current = p.proyecto_codigo
+          onCambio({ tipo: "proyecto", proyecto_codigo: p.proyecto_codigo, tope_m3: null, np_id: null }, true)
+        } else if (p?.tipo === "nueva") {
+          propuesto.current = null
+          onCambio({ tipo: "nueva", proyecto_codigo: null, tope_m3: null, np_id: null }, true)
+        }
       })
       .catch(() => vivo && setProyectos([]))
     return () => {
@@ -266,6 +294,10 @@ export function NpBloque({
     const nuevo = Math.round((otros + Math.max(m3, Number(despachado || 0))) * 1000) / 1000
     return Math.abs(nuevo - Number(x.m3)) < 0.001 ? null : { numero: x.numero, m3: nuevo }
   })()
+  const avisoProyecto = avisoProyectoNp({
+    activo, lista, soloLectura, clientId, clienteNombre, valor, proyectos, obraProyecto,
+    yaTieneNp: yaTiene.length > 0, fueraDeNp: !!estado && !estado.entra,
+  })
   const avisarSaldo = debeAvisarNpConSaldo({
     activo, lista, soloLectura, clientId, tipo: valor.tipo, npId: valor.np_id, proyectoCodigo: valor.proyecto_codigo,
     yaTieneNp: yaTiene.length > 0, fueraDeNp: !!estado && !estado.entra,
@@ -280,6 +312,17 @@ export function NpBloque({
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900">
           <span className="min-w-0 flex-1">Falta vincular con Zomatik: {faltaTexto}. Sin eso la NP no sale.</span>
           {botonVincular}
+        </div>
+      )}
+      {avisoProyecto && (
+        <div className="space-y-0.5 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900">
+          <p className="font-medium">{avisoProyecto.texto}</p>
+          {avisoProyecto.tipo === "cliente_con_proyectos" && (
+            <>
+              {avisoProyecto.lista.map((t, i) => <p key={i} className="tabular-nums">{t}</p>)}
+              {avisoProyecto.resto > 0 && <p className="text-amber-800">Y {avisoProyecto.resto} más.</p>}
+            </>
+          )}
         </div>
       )}
       {avisarSaldo && (
