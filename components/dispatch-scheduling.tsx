@@ -54,6 +54,7 @@ import { puedeVincularDesdePedido } from "@/lib/permisos"
 import { normalizarLocalidad } from "@/lib/geo-direccion"
 import { BOLSITA_FIBRA_KG, errorFibraKgM3, fibraKgM3, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
 import { FIBRA_AVISO_ULTIMOS, avisoPedidoSinFibra, type AvisoSinFibra } from "@/lib/fibra-aviso"
+import { AYUDA_BOMBA_UNIDADES, MSJ_FALTA_TIPO_BOMBA, bombeoDelPedido, errorBombaM3, errorBombaUnidades, m3BombeadosAlCambiar, numeroBomba, textoBombeo, textoBombeoNp } from "@/lib/bombeo"
 
 type Plant = { id: string; name: string }
 type Client = { id: string; name: string; cuit?: string | null; construction_sites?: ConstructionSite[]; remito_tipo?: "R" | "X" | null; zomatik_codigo?: number | null }
@@ -74,6 +75,8 @@ type ScheduledDispatch = {
   created_by?: string | null;
   // Fase 1 (nulos hasta aplicar la migración)
   finalidad?: string | null; bomba_la_pone?: "rebucret" | "cliente" | null; bomba_empresa_id?: string | null; bomba_hora?: string | null;
+  // Bombeo en la NP (spec 2026-12-02; no existen hasta aplicar la migración)
+  bomba_tipo?: "arrastre" | "pluma" | null; bomba_unidades?: number | null; bomba_m3?: number | null;
   // Fase 2 (nulos hasta aplicar la migración)
   m3_por_viaje?: number | null; espaciado_min?: number | null; confirmado_at?: string | null; confirmado_por?: string | null;
   viaje_min?: number | null; descarga_min?: number | null; // fase 2b
@@ -357,6 +360,10 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     bomba_la_pone: "" as "" | "rebucret" | "cliente",
     bomba_empresa_id: "",
     bomba_hora: "", // HH:mm; por defecto, la hora de llegada del primer camión
+    // Bombeo en la NP (spec 2026-12-02): solo con "Rebucret la contrata"
+    bomba_tipo: "" as "" | "arrastre" | "pluma",
+    bomba_unidades: "",
+    bomba_m3: "",
     // Fase 2
     m3_por_viaje: "8",
     espaciado_min: "",
@@ -575,6 +582,9 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       bomba_la_pone: "",
       bomba_empresa_id: "",
       bomba_hora: "",
+      bomba_tipo: "",
+      bomba_unidades: "",
+      bomba_m3: "",
       m3_por_viaje: "8",
       espaciado_min: "",
       viaje_min: "",
@@ -622,6 +632,9 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       bomba_la_pone: dispatch.bomba_la_pone || "",
       bomba_empresa_id: dispatch.bomba_empresa_id || "",
       bomba_hora: dispatch.bomba_hora ? format(parseISO(dispatch.bomba_hora), "HH:mm") : "",
+      bomba_tipo: dispatch.bomba_tipo || "",
+      bomba_unidades: dispatch.bomba_unidades != null ? String(dispatch.bomba_unidades) : "",
+      bomba_m3: dispatch.bomba_m3 != null ? String(dispatch.bomba_m3) : "",
       m3_por_viaje: dispatch.m3_por_viaje != null ? String(dispatch.m3_por_viaje) : "8",
       espaciado_min: dispatch.espaciado_min != null ? String(dispatch.espaciado_min) : "",
       viaje_min: dispatch.viaje_min != null ? String(dispatch.viaje_min) : "",
@@ -704,6 +717,17 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       toast({ title: "Revisá la fibra", description: errFibra, variant: "destructive" })
       return
     }
+    // Bombeo (spec 2026-12-02): con "Rebucret la contrata", el tipo de bomba es obligatorio (también en los pedidos de
+    // antes, al abrirlos y guardar); con arrastre, las bombas a cobrar (0 a 3); con tipo, los m³ bombeados (≤ m³ del pedido)
+    if (form.metodo_descarga === "bomba" && form.bomba_la_pone === "rebucret") {
+      const errBomba = !form.bomba_tipo
+        ? MSJ_FALTA_TIPO_BOMBA
+        : (form.bomba_tipo === "arrastre" ? errorBombaUnidades(form.bomba_unidades) : null) || errorBombaM3(form.bomba_m3, parseFloat(form.quantity_m3))
+      if (errBomba) {
+        toast({ title: "Revisá la bomba", description: errBomba, variant: "destructive" })
+        return
+      }
+    }
     // Precio por m³ de la NP: 0 o negativo no deja guardar
     const precioNp = precioParaEnviar(npPrecio)
     if ("error" in precioNp) {
@@ -774,6 +798,21 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
         bomba_empresa_id: conBomba && form.bomba_la_pone === "rebucret" ? form.bomba_empresa_id || null : null,
         bomba_hora: conBomba ? new Date(`${form.arrival_date}T${form.bomba_hora || form.arrival_time}:00`).toISOString() : null,
       }
+      // Bombeo en la NP (spec 2026-12-02): el tipo solo con bomba + Rebucret; las bombas solo con arrastre; los m³ bombeados
+      // con bomba + Rebucret + tipo. Con descarga directa o "La trae el cliente", las tres en null. Se mandan SOLO si
+      // cambiaron (como el remito): sin la migración el pedido se sigue guardando
+      const conBombaRebucret = conBomba && form.bomba_la_pone === "rebucret"
+      const r3b = (n: number | null) => (n === null ? null : Math.round(n * 1000) / 1000)
+      const bombeoNuevo = {
+        bomba_tipo: conBombaRebucret && form.bomba_tipo ? form.bomba_tipo : null,
+        bomba_unidades: conBombaRebucret && form.bomba_tipo === "arrastre" ? numeroBomba(form.bomba_unidades) : null,
+        bomba_m3: conBombaRebucret && form.bomba_tipo ? r3b(numeroBomba(form.bomba_m3)) : null,
+      }
+      const mismo = (a: unknown, b: unknown) => (a ?? null) === (b ?? null) || (a != null && b != null && typeof b === "number" && Math.abs(Number(a) - b) < 0.0005)
+      const datosBombeo = Object.fromEntries(
+        Object.entries(bombeoNuevo).filter(([k, v]) => (editingDispatch ? !mismo((editingDispatch as Record<string, unknown>)[k], v) : v != null)),
+      )
+      const textoBombaForm = textoBombeo({ metodo_descarga: form.metodo_descarga, bomba_la_pone: form.bomba_la_pone, ...bombeoNuevo })
       // Fase 2: m³ por camión y espaciado (solo los manda quien tiene el interruptor; si no, quedan como estaban)
       const datosFase2 = ve
         ? {
@@ -804,6 +843,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
           fiber_kg_per_m3: fibraKgM3(form.fiber_kg_per_m3) || null,
           metodo_descarga: form.metodo_descarga,
           ...datosFase1,
+          ...datosBombeo,
           ...datosFase2,
           ...datosFase3,
         } as any).eq("id", editingDispatch.id)
@@ -829,19 +869,19 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
             formula: codigoForm(editingDispatch.formula_id), camion: patente(editingDispatch.mixer_id), m3: Number(editingDispatch.quantity_m3),
             llegada: hora(editingDispatch.scheduled_arrival_time), descarga: editingDispatch.metodo_descarga || "", fibra: editingDispatch.fiber_kg_per_m3 ?? "",
             urgente: editingDispatch.is_urgent, observaciones: editingDispatch.observations || "", finalidad: editingDispatch.finalidad || "",
-            remito: textoRemitoTipo(editingDispatch.remito_tipo || null),
+            remito: textoRemitoTipo(editingDispatch.remito_tipo || null), bomba: textoBombeo(editingDispatch),
           },
           despues: {
             planta: plantNameById[plantToUse] || "-", cliente: nombreCli(form.client_id), obra: nombreObra(form.construction_site_id),
             formula: codigoForm(form.formula_id), camion: patente(form.mixer_id || null), m3: parseFloat(form.quantity_m3),
             llegada: hora(arrivalTime), descarga: form.metodo_descarga, fibra: form.fiber_kg_per_m3 ? parseFloat(form.fiber_kg_per_m3) : "",
             urgente: form.is_urgent, observaciones: form.observations || "", finalidad: form.finalidad || "",
-            remito: textoRemitoTipo(remitoTipo),
+            remito: textoRemitoTipo(remitoTipo), bomba: textoBombaForm,
           },
           etiquetas: {
             planta: "Planta", cliente: "Cliente", obra: "Obra", formula: "Fórmula", camion: "Camión", m3: "m³", llegada: "Llegada",
             descarga: "Descarga", fibra: "Fibra (kg/m³)", urgente: "Urgente", observaciones: "Observaciones", finalidad: "Finalidad",
-            remito: "Remito",
+            remito: "Remito", bomba: "Bomba",
           },
           motivo: motivo.trim(),
         })
@@ -863,6 +903,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
           fiber_kg_per_m3: fibraKgM3(form.fiber_kg_per_m3) || null,
           metodo_descarga: form.metodo_descarga,
           ...datosFase1,
+          ...datosBombeo,
           ...datosFase2,
           ...datosFase3,
         }
@@ -889,6 +930,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
             Llegada: format(parseISO(arrivalTime), "dd/MM HH:mm"),
             Planta: plantNameById[plantToUse] || "-",
             ...(remitoTipo ? { Remito: textoRemitoTipo(remitoTipo) } : {}),
+            ...(textoBombaForm ? { Bomba: textoBombaForm } : {}),
           },
         })
       }
@@ -1169,14 +1211,18 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     }
   }
 
-  /** "Repetir el último pedido de esta obra": copia fórmula, m³, descarga, bomba, m³ por camión y fibra (spec 19.3.3). */
+  /**
+   * "Repetir el último pedido de esta obra": copia fórmula, m³, descarga, bomba, m³ por camión y fibra (spec 19.3.3). Del
+   * bombeo (spec 2026-12-02) copia el tipo y las bombas; los m³ bombeados arrancan en los m³ del pedido nuevo. Se lee con
+   * "*": las columnas del bombeo no existen hasta aplicar la migración.
+   */
   async function repetirUltimoPedido() {
     if (!form.construction_site_id) return
     setRepitiendo(true)
     try {
       const { data, error } = await createClient()
         .from("scheduled_dispatches")
-        .select("id, plant_id, formula_id, quantity_m3, metodo_descarga, bomba_la_pone, bomba_empresa_id, m3_por_viaje, fiber_kg_per_m3, finalidad, scheduled_arrival_time")
+        .select("*")
         .eq("construction_site_id", form.construction_site_id)
         .neq("status", "cancelled")
         .order("scheduled_arrival_time", { ascending: false })
@@ -1188,6 +1234,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
         return
       }
       const mismaPlanta = !form.plant_id || u.plant_id === form.plant_id
+      const m3Nuevo = u.quantity_m3 != null ? String(u.quantity_m3) : form.quantity_m3
+      const tipoBomba = u.metodo_descarga === "bomba" && u.bomba_la_pone === "rebucret" && (u.bomba_tipo === "arrastre" || u.bomba_tipo === "pluma") ? u.bomba_tipo : ""
       setForm((f) => ({
         ...f,
         plant_id: f.plant_id || u.plant_id,
@@ -1196,6 +1244,9 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
         metodo_descarga: u.metodo_descarga || f.metodo_descarga,
         bomba_la_pone: u.bomba_la_pone || "",
         bomba_empresa_id: u.bomba_empresa_id || "",
+        bomba_tipo: tipoBomba,
+        bomba_unidades: tipoBomba === "arrastre" ? (u.bomba_unidades != null ? String(u.bomba_unidades) : "1") : "",
+        bomba_m3: tipoBomba ? m3Nuevo : "",
         bomba_hora: u.metodo_descarga === "bomba" ? f.bomba_hora || f.arrival_time : f.bomba_hora,
         m3_por_viaje: u.m3_por_viaje != null ? String(u.m3_por_viaje) : f.m3_por_viaje,
         fiber_kg_per_m3: u.fiber_kg_per_m3 != null ? String(u.fiber_kg_per_m3) : "",
@@ -1744,7 +1795,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                 </div>
                 <div className="space-y-1">
                   <Label>m³ del pedido *</Label>
-                  <Input type="number" step="0.5" value={form.quantity_m3} onChange={(e) => setForm({ ...form, quantity_m3: e.target.value })} placeholder="Ej: 40" />
+                  <Input type="number" step="0.5" value={form.quantity_m3} onChange={(e) => setForm({ ...form, quantity_m3: e.target.value, bomba_m3: form.bomba_tipo ? m3BombeadosAlCambiar(form.bomba_m3, form.quantity_m3, e.target.value) : form.bomba_m3 })} placeholder="Ej: 40" />
                 </div>
                 {/* 7. Remito con factura (R) o sin factura (X), al lado de los m³. Por defecto, lo que diga la obra o el cliente */}
                 <div className="space-y-1">
@@ -1841,6 +1892,65 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                       <Input type="time" className="bg-background" value={form.bomba_hora || form.arrival_time} onChange={(e) => setForm({ ...form, bomba_hora: e.target.value })} />
                     </div>
                   </div>
+                  {/* Bombeo en la NP (spec 2026-12-02): tipo, bombas a cobrar y m³ bombeados, solo con "Rebucret la contrata" */}
+                  {form.bomba_la_pone === "rebucret" && (() => {
+                    const m3Ped = parseFloat(form.quantity_m3) || 0
+                    const errU = form.bomba_tipo === "arrastre" ? errorBombaUnidades(form.bomba_unidades) : null
+                    const errM = form.bomba_tipo ? errorBombaM3(form.bomba_m3, m3Ped) : null
+                    const b = bombeoDelPedido({ metodo_descarga: "bomba", bomba_la_pone: "rebucret", bomba_tipo: form.bomba_tipo || null, bomba_unidades: numeroBomba(form.bomba_unidades), bomba_m3: numeroBomba(form.bomba_m3), quantity_m3: m3Ped })
+                    const llaveBombeo = !!np.plantas[form.plant_id]?.bombeo
+                    return (
+                      <div className="mt-2 space-y-1 border-t border-sky-200 pt-2">
+                        <div className="grid gap-x-3 gap-y-2 md:grid-cols-3">
+                          <div className="space-y-1">
+                            <Label>Tipo de bomba *</Label>
+                            <div className="grid grid-cols-2 gap-1">
+                              {([["arrastre", "De arrastre"], ["pluma", "Pluma"]] as const).map(([v, l]) => (
+                                <button
+                                  key={v}
+                                  type="button"
+                                  disabled={soloLectura}
+                                  onClick={() => setForm({
+                                    ...form,
+                                    bomba_tipo: v,
+                                    bomba_unidades: v === "arrastre" && !form.bomba_unidades.trim() ? "1" : form.bomba_unidades,
+                                    bomba_m3: form.bomba_m3.trim() ? form.bomba_m3 : form.quantity_m3,
+                                  })}
+                                  className={cn(
+                                    "h-8 rounded-md border-2 px-1.5 text-left text-[12px] font-medium leading-tight transition-colors bg-background",
+                                    form.bomba_tipo === v ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50",
+                                  )}
+                                >
+                                  {l}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          {form.bomba_tipo === "arrastre" && (
+                            <div className="space-y-1">
+                              <Label className="flex items-center gap-1">
+                                Bombas a cobrar
+                                <span className="cursor-help rounded-full border px-1.5 text-[11px] font-normal text-muted-foreground" title={AYUDA_BOMBA_UNIDADES}>?</span>
+                              </Label>
+                              <Input type="number" step="0.5" min="0" max="3" className="w-24 bg-background" value={form.bomba_unidades} disabled={soloLectura} onChange={(e) => setForm({ ...form, bomba_unidades: e.target.value })} />
+                            </div>
+                          )}
+                          {form.bomba_tipo && (
+                            <div className="space-y-1">
+                              <Label>m³ bombeados</Label>
+                              <Input type="number" step="0.5" min="0" className="w-24 bg-background" value={form.bomba_m3} disabled={soloLectura} onChange={(e) => setForm({ ...form, bomba_m3: e.target.value })} />
+                              <p className="text-[11px] text-muted-foreground">Si una parte va por canaleta, poné solo lo bombeado.</p>
+                            </div>
+                          )}
+                        </div>
+                        {(errU || errM) && <p className="text-[12px] font-medium text-destructive">{errU || errM}</p>}
+                        {llaveBombeo && form.bomba_tipo === "pluma" && <p className="text-[11px] text-muted-foreground">La bomba pluma todavía no va a la NP: cargala a mano en Zomatik.</p>}
+                        {llaveBombeo && form.bomba_tipo === "arrastre" && !errU && !errM && b && (b.m3 > 0 || b.unidades > 0) && (
+                          <p className="text-[11px] text-muted-foreground">Va a la NP: {textoBombeoNp(b)}.</p>
+                        )}
+                      </div>
+                    )
+                  })()}
                   <p className="mt-1 text-[11px] text-muted-foreground">La empresa se puede confirmar el día anterior: la vista Día avisa si falta.</p>
                 </div>
               )}
@@ -1908,7 +2018,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                 m3={parseFloat(form.quantity_m3) || 0}
                 valor={npEleccion}
                 onCambio={setNpEleccion}
-                onM3={(v) => setForm({ ...form, quantity_m3: String(v) })}
+                onM3={(v) => setForm({ ...form, quantity_m3: String(v), bomba_m3: form.bomba_tipo ? m3BombeadosAlCambiar(form.bomba_m3, form.quantity_m3, String(v)) : form.bomba_m3 })}
                 soloLectura={soloLectura}
                 estado={editingDispatch ? npDialogo : null}
                 fallo={npLectura === "fallo"}
@@ -1924,6 +2034,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                 plantId={form.plant_id}
                 despachado={editingDispatch?.dispatched_m3 ?? null}
                 fibraKgM3={fibraKgM3(form.fiber_kg_per_m3)}
+                bombeo={{ metodo_descarga: form.metodo_descarga, bomba_la_pone: form.bomba_la_pone, bomba_tipo: form.bomba_tipo || null, bomba_unidades: form.bomba_tipo === "arrastre" ? numeroBomba(form.bomba_unidades) : null, bomba_m3: numeroBomba(form.bomba_m3), quantity_m3: parseFloat(form.quantity_m3) || 0 }}
               />
             </SeccionPedido>
 

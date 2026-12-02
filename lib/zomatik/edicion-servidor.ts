@@ -21,8 +21,9 @@ import {
   COLUMNAS_EDICION, COLUMNAS_NP, PASO_AUTORIZADA, PASO_SIN_AUTORIZAR, PENDIENTE_LARGO_INTENTOS, actividadNp, avisarCaidaFila, avisarErrorZomatik, avisarFallaAcceso, avisarPendienteLargo, avisarZomatikVolvio, contextoEdicion, datosObjetivo,
   editableDe, esFallaDeAcceso, faltaMigracionEdicion, llaveEdicion, plantasNp, sincronizarPedido, tipoDeFalla,
   type AvisarFn, type FilaEdicionDB, type FilaNpDB, type PlantaNpDB, type FibraAjuste, avisarFibraNp, fibraCambia, fibraParaAjuste, guardarFibraNp,
+  avisarBombeoNp, bombeoCambia, bombeoDeServicios, bombeoParaAjuste, guardarBombeoNp,
 } from "@/lib/zomatik/np-servidor"
-import { ajustarCantidadNp, totalesDeAjuste as totalesDe, type LlaveAjuste, type NavegadorNp } from "@/lib/zomatik/np-robot"
+import { ajustarCantidadNp, totalesDeAjuste as totalesDe, type LlaveAjuste, type NavegadorNp, type ServicioAjuste } from "@/lib/zomatik/np-robot"
 import { hoyAR, quedaTiempo, trabajoPendiente } from "@/lib/zomatik/np"
 import { errorInterno } from "@/lib/zomatik/z1-robot"
 import {
@@ -282,6 +283,8 @@ async function trabajarEdicion(sb: SB, lista: FilaEdicionDB, c: Ctx): Promise<{ 
     const m3Np = Number(np.m3)
     // La fibra de la NP (spec 2026-11-25, 3.5): la real cargada contra la NP más la dosificación de ahora por lo que falta
     let fibra: FibraAjuste | null = null
+    // El bombeo de la NP (spec 2026-12-02, 6.5): lo bombeado del pedido para esta NP, nunca menos de lo remitido
+    let bombeo: ServicioAjuste[] | null = null
 
     if (!cortado) {
       // 1. controlar (sin Zomatik)
@@ -300,8 +303,9 @@ async function trabajarEdicion(sb: SB, lista: FilaEdicionDB, c: Ctx): Promise<{ 
       if (!o.ok) return await trabar("revisar", o.mensaje, { m3_objetivo: o.m3_objetivo, m3_np: m3Np })
       objetivo = o.m3_objetivo
       fibra = await fibraParaAjuste(sb, np, { pedidoId, m3Objetivo: objetivo, m3Despachado: o.m3_despachado })
-      // Cambió solo la fibra del pedido (Bautista 25/11): la NP también se edita
-      const nada = Math.abs(objetivo - m3Np) <= TOL_AJUSTE && !fibraCambia(fibra)
+      bombeo = await bombeoParaAjuste(sb, np, { pedidoId, m3Objetivo: objetivo })
+      // Cambió solo la fibra del pedido (Bautista 25/11) o su bombeo (spec 2026-12-02): la NP también se edita
+      const nada = Math.abs(objetivo - m3Np) <= TOL_AJUSTE && !fibraCambia(fibra) && !bombeoCambia(bombeo)
       // La cantidad y la reserva van juntas: son las que después pasan a la base
       if (!(await guardarSi(sb, a.id, { tipo: nada ? "nada" : "editar", m3_np: m3Np, m3_objetivo: objetivo, m3_uso_objetivo: m3Uso, m3_despachado: o.m3_despachado, ...(nada ? { paso: "aplicar" } : {}) }))) throw new Cambio("La edición cambió mientras se trabajaba")
       // Ya está en la cantidad: solo la base (la reserva), sin abrir Zomatik
@@ -310,6 +314,7 @@ async function trabajarEdicion(sb: SB, lista: FilaEdicionDB, c: Ctx): Promise<{ 
       return await trabar("revisar", "La NP no está en Zomatik: no se puede cambiar.")
     } else {
       fibra = await fibraParaAjuste(sb, np, { pedidoId, m3Objetivo: objetivo, m3Despachado: Number(a.m3_despachado) || 0 })
+      bombeo = await bombeoParaAjuste(sb, np, { pedidoId, m3Objetivo: objetivo })
     }
 
     // 3. Zomatik: el mismo camino del ajuste (marca, un renglón, cantidad = la de la base, factura, Grabar, verificar)
@@ -321,6 +326,7 @@ async function trabajarEdicion(sb: SB, lista: FilaEdicionDB, c: Ctx): Promise<{ 
     const res = await c.dep.robot.ajustarCantidadNp(nav, {
       codigo: np.zomatik_codigo!, numero: np.numero, marca: np.marca, articuloCodigo: art.codigo, articuloNombre: art.nombre, m3Np, objetivo, cortado,
       ...(fibra ? { fibra } : {}),
+      ...(bombeo ? { servicios: bombeo } : {}),
     }, {
       hoy: hoyAR(),
       alPaso: async (paso) => {
@@ -336,6 +342,9 @@ async function trabajarEdicion(sb: SB, lista: FilaEdicionDB, c: Ctx): Promise<{ 
       if (!(await guardarSi(sb, a.id, { paso: "aplicar", m3_np: m3Np, con_factura: false, factura_texto: null }))) throw new Cambio("La edición cambió mientras se trabajaba")
       if (fibra && res.fibraKg !== undefined && res.fibraKg !== null) await guardarFibraNp(sb, np.id, res.fibraKg)
       if (res.fibraAviso) await avisarFibraNp(sb, c.dep.avisarError, { npId: np.id, numero: np.numero, marca: a.marca, usuario: c.usuario, pedidoId, plantId: a.plant_id, titulo: "La fibra de la NP no se pudo cambiar", mensaje: res.fibraAviso, lineas: ["El hormigón de la NP sí quedó cambiado."] })
+      // El bombeo: solo el nuestro pasa a lo que dice Zomatik (el de una NP traída no se toca ni se anota)
+      if (bombeo?.some((x) => x.objetivo !== null) && res.servicios) await guardarBombeoNp(sb, np.id, bombeoDeServicios(res.servicios))
+      if (res.serviciosAviso) await avisarBombeoNp(sb, c.dep.avisarError, { npId: np.id, numero: np.numero, marca: a.marca, usuario: c.usuario, pedidoId, plantId: a.plant_id, titulo: "El bombeo de la NP no se pudo cambiar", mensaje: res.serviciosAviso, lineas: ["El hormigón de la NP sí quedó cambiado."] })
       return await aplicar(objetivo, m3Uso, m3Np, res.porAutorizar ?? null)
     }
     const cant = res.leido ?? m3Np

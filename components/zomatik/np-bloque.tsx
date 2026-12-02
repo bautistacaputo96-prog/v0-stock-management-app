@@ -28,6 +28,8 @@ import { puedeCon, puedeVincularDesdePedido } from "@/lib/permisos"
 import { MSJ_LISTA_SIN_REMITO, MSJ_PRECIO_INVALIDO, MSJ_TRAER, diferenciaConLista, esFaltaDeVinculo, precioDeTexto, precioValido, textoPrecio, type PrecioNpForm } from "@/lib/zomatik/np"
 import { fibraValida, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
 import { FibraNpAviso } from "@/components/despacho/fibra-np-aviso"
+import { BombeoNpAviso } from "@/components/despacho/bombeo-np-aviso"
+import { bombeoDelPedido, textoBombas, textoNum, type Bombeo, type PedidoBombeo } from "@/lib/bombeo"
 import { NpAvisoSaldo } from "@/components/zomatik/np-aviso-saldo"
 import { debeAvisarNpConSaldo, type CandidatoAvisoNp } from "@/lib/zomatik/np-aviso-saldo"
 
@@ -57,7 +59,7 @@ type EstadoBusqueda = { color: "gris" | "ambar" | "verde"; texto: string; avisos
 
 export function NpBloque({
   planta, clientId, siteId, formulaId, m3, valor, onCambio, onM3, soloLectura, estado, proponer, lista, fallo, fechaCambiada, moverFecha, onMoverFecha, faltan, onVincular,
-  precio, onPrecio, remito, onRemito, onFormula, pedidoId, plantId, despachado, fibraKgM3,
+  precio, onPrecio, remito, onRemito, onFormula, pedidoId, plantId, despachado, fibraKgM3, bombeo,
 }: {
   planta: PlantaNpResumen | undefined
   clientId: string
@@ -100,6 +102,8 @@ export function NpBloque({
   despachado?: number | null
   /** Fibra del pedido en kg por m³ (0 = no lleva): con la llave de la fibra, la línea de la fibra de la NP. */
   fibraKgM3?: number
+  /** La bomba del pedido (spec 2026-12-02): con la llave del bombeo, la línea del bombeo de la NP y el aviso si falta. */
+  bombeo?: PedidoBombeo | null
 }) {
   const { usuario } = usePermisos()
   const puedeVincular = puedeVincularDesdePedido(usuario) && !!onVincular
@@ -427,6 +431,14 @@ export function NpBloque({
       {puedePrecio && usable && infoPrecio!.fibra && fibraValida(fibraKgM3 ?? 0) && valor.tipo !== "saldo" && (
         <LineaFibra fibra={infoPrecio!.fibra} kg={kgDeFibra(fibraKgM3 ?? 0, m3)} proyecto={valor.tipo === "proyecto"} actualizando={actualizando} onActualizar={actualizarLista} />
       )}
+      {/* El bombeo (spec 2026-12-02): la NP ya está hecha sin el bombeo del pedido (6.7) y lo que va a la NP con su precio (6.8) */}
+      <BombeoNpAviso estado={estado} pedido={bombeo} />
+      {(() => {
+        const b = bombeoDelPedido(bombeo)
+        return puedePrecio && usable && infoPrecio!.bombeo && b && (b.m3 > 0 || b.unidades > 0) && valor.tipo !== "saldo" ? (
+          <LineaBombeo info={infoPrecio!.bombeo} bombeo={b} proyecto={valor.tipo === "proyecto"} actualizando={actualizando} onActualizar={actualizarLista} />
+        ) : null
+      })()}
 
       <p className="text-[11px] text-muted-foreground">Crear proyecto: por ahora los proyectos se cargan en Zomatik.</p>
       {yaTiene.length > 0 && (
@@ -467,6 +479,34 @@ function LineaFibra({ fibra, kg, proyecto, actualizando, onActualizar }: {
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs">
       <span className="text-amber-700">Fibra: {fibra.nombre} no tiene precio en la lista. En Zomatik, en su ficha, poné «Exportar en Lista de Precios: Sí» y tocá «Actualizar». Sin eso la NP no sale.</span>
+      <button type="button" disabled={actualizando} className="rounded border px-2 py-0.5 text-xs text-foreground hover:bg-muted/50" onClick={onActualizar}>
+        {actualizando ? "Actualizando…" : "Actualizar"}
+      </button>
+    </div>
+  )
+}
+
+/**
+ * El bombeo que va a la NP (spec 2026-12-02, 6.8), solo con la llave del bombeo: m³ bombeados y bombas de arrastre con el
+ * precio de la lista (neto). Si alguno no está en la copia de la lista, el aviso de qué hacer: sin eso la NP no sale.
+ */
+function LineaBombeo({ info, bombeo, proyecto, actualizando, onActualizar }: {
+  info: NonNullable<PrecioNp["bombeo"]>
+  bombeo: Bombeo
+  proyecto: boolean
+  actualizando: boolean
+  onActualizar: () => void
+}) {
+  type Parte = { texto: string; art: { nombre: string; precio: number | null }; por: string }
+  const partes: Parte[] = []
+  if (bombeo.m3 > 0) partes.push({ texto: `${textoNum(bombeo.m3)} m³ bombeados`, art: info.m3, por: "/m³" })
+  if (bombeo.unidades > 0) partes.push({ texto: textoBombas(bombeo.unidades), art: info.arrastre, por: "" })
+  if (proyecto) return <p className="text-xs text-muted-foreground">Bombeo en la NP: {partes.map((p) => p.texto).join(" + ")}, con el precio del proyecto (el proyecto tiene que tenerlo).</p>
+  const sinPrecio = partes.filter((p) => !precioValido(p.art.precio))
+  if (!sinPrecio.length) return <p className="text-xs text-muted-foreground">Bombeo en la NP: {partes.map((p) => `${p.texto} · $ ${textoPrecio(p.art.precio!)}${p.por}`).join(" + ")} (lista, sin IVA)</p>
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs">
+      <span className="text-amber-700">Bombeo: {sinPrecio.map((p) => p.art.nombre).join(" y ")} no {sinPrecio.length === 1 ? "tiene" : "tienen"} precio en la lista. En Zomatik, en su ficha, poné «Exportar en Lista de Precios: Sí» y tocá «Actualizar». Sin eso la NP no sale.</span>
       <button type="button" disabled={actualizando} className="rounded border px-2 py-0.5 text-xs text-foreground hover:bg-muted/50" onClick={onActualizar}>
         {actualizando ? "Actualizando…" : "Actualizar"}
       </button>

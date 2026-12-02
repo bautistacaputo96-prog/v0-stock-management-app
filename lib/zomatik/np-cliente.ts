@@ -19,6 +19,9 @@ export type NpFila = {
   traida?: boolean
   /** kg de fibra de la NP en Zomatik (null = sin fibra). */
   fibra_kg?: number | null
+  /** El bombeo que el sistema puso en la NP (spec 2026-12-02; null = sin ese renglón). */
+  bombeo_m3?: number | null
+  bomba_unidades?: number | null
   /** Con la llave de la edición (spec 2026-11-18): si se edita en Zomatik cuando el pedido cambia, y su último cambio. */
   editable?: boolean
   edicion?: EdicionNp | null
@@ -34,6 +37,8 @@ export type EstadoPedidoNp = {
   editar?: boolean
   /** La llave de la fibra de la planta (spec 2026-11-25): con ella se avisa si la NP no tiene la fibra del pedido. */
   fibra?: boolean
+  /** La llave del bombeo de la planta (spec 2026-12-02): con ella se avisa si la NP no tiene el bombeo del pedido. */
+  bombeo?: boolean
   /** Pedido cancelado o completo: sus NP con saldo quedan pendientes en Programación. */
   cerrado: boolean
   excepcion: { autorizado_por: string; motivo_tipo: string; motivo: string | null } | null
@@ -41,7 +46,8 @@ export type EstadoPedidoNp = {
   /** NP nueva o de un proyecto, guardada en el servidor (null = todavía no se eligió). */
   eleccion: { tipo: TipoNp | "saldo"; proyecto_codigo: number | null; tope_m3: number | null; np_id: string | null } | null
 }
-export type PlantaNpResumen = { activo: boolean; modo: ModoNp; aviso_hasta: string | null; editar?: boolean }
+/** `bombeo`: la llave del bombeo de la planta (spec 2026-12-02): el pedido dice qué va a la NP. */
+export type PlantaNpResumen = { activo: boolean; modo: ModoNp; aviso_hasta: string | null; editar?: boolean; bombeo?: boolean }
 export type EleccionNp = { tipo: TipoNp | "saldo"; proyecto_codigo: number | null; tope_m3: number | null; np_id?: string | null }
 
 /** Una NP del sistema con saldo (lista de Programación y opción "Traer NP de Zomatik"). */
@@ -158,6 +164,8 @@ export type PrecioNp = {
   aviso?: string | null
   /** Con la llave de la fibra (spec 2026-11-25): el artículo y su precio por kg en la lista (null = no está). */
   fibra?: { articulo: number; nombre: string; precio_kg: number | null } | null
+  /** Con la llave del bombeo (spec 2026-12-02): los dos artículos y su precio en la lista (null = no está). */
+  bombeo?: { m3: { articulo: number; nombre: string; precio: number | null }; arrastre: { articulo: number; nombre: string; precio: number | null } } | null
 }
 
 /** El precio por m³ de la NP para la línea del formulario. null si no respondió (o no hay permiso): la línea no aparece. */
