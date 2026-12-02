@@ -15,6 +15,9 @@
  * no existe ni se pide nada). Se puede cambiar hasta que sale la NP; vacío = el de la lista. Precio neto (sin IVA).
  * Editar la NP (18/11, docs/specs/2026-11-18-editar-np-al-cambiar-pedido.md): con una sola NP y editable, al cambiar
  * los m³ avisa "Al guardar, la NP …1194 pasa a 9 m³." (se edita la misma NP en Zomatik, sin NP adicional).
+ * Traer NP primero (02/12, docs/specs/2026-12-02-traer-np-primero.md): «Buscar» con el número y el cliente (la fórmula ya
+ * no hace falta). La planta se manda solo si hay fórmula; sin fórmula, la NP trae la planta y la fórmula del pedido
+ * (`onTraida`, solo en el alta). En el alta, avisa si la NP elegida dejó de servir porque cambiaron cliente, fórmula o planta.
  * Aviso de NP con saldo (30/11): con «NP nueva» y el cliente elegido, si el cliente tiene NP con saldo sin remitir (en el
  * sistema o pendientes en Zomatik) avisa solo y ofrece «Usar esta NP» (components/zomatik/np-aviso-saldo.tsx).
  */
@@ -53,11 +56,11 @@ const OPCIONES = [
 ] as const
 
 /** Lo que pasó con el último "Buscar" (una línea): gris informativo, ámbar no se pudo, verde listo. Sin montos. */
-type EstadoBusqueda = { color: "gris" | "ambar" | "verde"; texto: string; avisos?: string[]; motivo?: string }
+type EstadoBusqueda = { color: "gris" | "ambar" | "verde"; texto: string; avisos?: string[]; motivo?: string; formulas?: { id: string; code: string }[]; datos?: string[] }
 
 export function NpBloque({
   planta, clientId, siteId, formulaId, m3, valor, onCambio, onM3, soloLectura, estado, proponer, lista, fallo, fechaCambiada, moverFecha, onMoverFecha, faltan, onVincular,
-  precio, onPrecio, remito, onRemito, onFormula, pedidoId, plantId, despachado, fibraKgM3,
+  precio, onPrecio, remito, onRemito, onFormula, pedidoId, plantId, despachado, fibraKgM3, onTraida, nombrePlanta,
 }: {
   planta: PlantaNpResumen | undefined
   clientId: string
@@ -100,12 +103,19 @@ export function NpBloque({
   despachado?: number | null
   /** Fibra del pedido en kg por m³ (0 = no lleva): con la llave de la fibra, la línea de la fibra de la NP. */
   fibraKgM3?: number
+  /** Solo en el alta: la NP se trajo sin fórmula en el pedido → quien llama pone la planta y la fórmula de la NP. */
+  onTraida?: (np: NpSaldo, remito: "R" | "X") => void
+  /** Nombre de una planta (para «Planta: …» cuando la NP traída cambia la planta del pedido). */
+  nombrePlanta?: (id: string | null) => string
 }) {
   const { usuario } = usePermisos()
   const puedeVincular = puedeVincularDesdePedido(usuario) && !!onVincular
   const [proyectos, setProyectos] = useState<Proyecto[] | null>(null)
   const [sinVinculo, setSinVinculo] = useState(false)
   const [saldos, setSaldos] = useState<NpSaldo[] | null>(null)
+  // Para qué cliente, fórmula, planta y vuelta se pidió la lista de NP con saldo (el aviso de NP que dejó de servir solo
+  // mira una lista al día)
+  const [saldosClave, setSaldosClave] = useState<string | null>(null)
   const [igual, setIgual] = useState(false)
   const activo = !!planta?.activo
   const deshabilitado = !!soloLectura || !lista
@@ -124,6 +134,8 @@ export function NpBloque({
   const [vueltaSaldos, setVueltaSaldos] = useState(0)
   // Aviso de NP con saldo: el número de la NP de Zomatik que se está trayendo
   const [trayendoAviso, setTrayendoAviso] = useState<string | null>(null)
+  // La NP traída sin fórmula cambia la planta y la fórmula del pedido: ese cambio no borra la línea de la búsqueda
+  const despuesDeTraer = useRef<{ clientId: string; formulaId: string; plantId: string } | null>(null)
 
   useEffect(() => {
     if (!activo || !clientId || !lista) {
@@ -147,20 +159,30 @@ export function NpBloque({
   }, [activo, clientId, siteId, lista]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // NP con saldo del mismo cliente, artículo y planta (para "Traer NP de Zomatik")
+  const claveSaldos = `${clientId}|${formulaId}|${plantId || ""}|${vueltaSaldos}`
   useEffect(() => {
     if (!activo || !clientId || !formulaId || !lista) {
       setSaldos(null)
+      setSaldosClave(null)
       return
     }
     let vivo = true
-    cargarNpSaldos({ clientId, formulaId, plantId: plantId || undefined }).then((x) => vivo && setSaldos(x))
+    const clave = claveSaldos
+    cargarNpSaldos({ clientId, formulaId, plantId: plantId || undefined }).then((x) => {
+      if (!vivo) return
+      setSaldos(x)
+      setSaldosClave(clave)
+    })
     return () => {
       vivo = false
     }
-  }, [activo, clientId, formulaId, plantId, lista, vueltaSaldos])
+  }, [activo, clientId, formulaId, plantId, lista, vueltaSaldos]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Otro cliente, fórmula o planta: lo de la búsqueda anterior ya no vale
+  // Otro cliente, fórmula o planta: lo de la búsqueda anterior ya no vale (salvo el cambio que hizo la NP traída)
   useEffect(() => {
+    const d = despuesDeTraer.current
+    if (d && d.clientId === clientId && d.formulaId === formulaId && d.plantId === (plantId || "")) return
+    despuesDeTraer.current = null
     setBusqueda(null)
   }, [clientId, formulaId, plantId])
 
@@ -210,25 +232,38 @@ export function NpBloque({
     setVueltaPrecio((v) => v + 1)
   }
 
-  /** "Buscar" (o «Usar esta NP» del aviso, con el número de la pendiente): trae la NP y la deja elegida. Devuelve el error. */
-  async function buscarNp(numeroAviso?: string): Promise<string | null> {
+  /**
+   * "Buscar" (o «Usar esta NP» del aviso, con el número de la pendiente): trae la NP y la deja elegida. Devuelve el error.
+   * Regla de la planta: se manda solo si el pedido ya tiene fórmula; sin fórmula, el servidor la saca de la NP (o de
+   * `formulaElegida`, la tocada en «¿Qué fórmula?»).
+   */
+  async function buscarNp(numeroAviso?: string, formulaElegida?: string): Promise<string | null> {
     const numero = (numeroAviso ?? numeroNp).trim()
-    if (!numero || !plantId || buscando || soloLectura) return null
+    if (!numero || buscando || soloLectura || (formulaId && !plantId)) return null
     setBuscando(true)
     if (numeroAviso) setTrayendoAviso(numeroAviso)
     else setBusqueda({ color: "gris", texto: MSJ_TRAER.buscando })
-    const r = await traerNpDeZomatik({ numero, plantId, clientId, formulaId, remito: remito || null })
+    const r = await traerNpDeZomatik({ numero, plantId: formulaId ? plantId : null, clientId, formulaId: formulaElegida || formulaId || null, remito: remito || null })
     setBuscando(false)
     setTrayendoAviso(null)
     if (!r.ok) {
       // Desde el aviso, el error se muestra en el aviso (la elección sigue en «NP nueva»)
-      if (!numeroAviso) setBusqueda({ color: "ambar", texto: r.error, motivo: r.motivo })
+      if (!numeroAviso) setBusqueda({ color: r.motivo === "elegir_formula" ? "gris" : "ambar", texto: r.error, motivo: r.motivo, formulas: r.elegirFormula })
       return r.error
     }
     onCambio({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: r.np.id })
     // Sin R/X en el pedido, el de la NP (con R/X, el servidor ya controló que coincida: otro_remito)
     if (!remito && onRemito) onRemito(r.remito)
-    setBusqueda({ color: "verde", texto: (r.yaEstaba ? MSJ_TRAER.ya_estaba : MSJ_TRAER.ok)(r.np.numero || numero, r.np.libre), avisos: r.avisos })
+    // Sin fórmula en el pedido: la planta y la fórmula salen de la NP (solo en el alta; cliente, m³ y fecha no se tocan)
+    const cambiaPlanta = !formulaId && !!onTraida && !!r.np.plant_id && r.np.plant_id !== plantId
+    if (!formulaId && onTraida) {
+      despuesDeTraer.current = { clientId, formulaId: r.np.formula_id || "", plantId: r.np.plant_id || plantId || "" }
+      onTraida(r.np, r.remito)
+    }
+    setBusqueda({
+      color: "verde", texto: (r.yaEstaba ? MSJ_TRAER.ya_estaba : MSJ_TRAER.ok)(r.np.numero || numero, r.np.libre), avisos: r.avisos,
+      datos: cambiaPlanta && nombrePlanta ? [`Planta: ${nombrePlanta(r.np.plant_id)}`] : undefined,
+    })
     setVueltaSaldos((v) => v + 1)
     return null
   }
@@ -250,6 +285,9 @@ export function NpBloque({
   const excede = valor.tipo === "proyecto" && disp.m3 !== null && m3 > 0 && contra > disp.m3 + 0.001
   const yaTiene = (estado?.nps || []).filter((x) => ["pendiente", "generando", "ok", "revisar", "error"].includes(x.estado))
   const saldoElegido = saldos?.find((x) => x.id === valor.np_id) || null
+  // Alta: la NP elegida ya no está entre las que sirven (cambiaron a mano cliente, fórmula o planta). Si se guarda así,
+  // el servidor no la usa (npUsable)
+  const npYaNoSirve = !pedidoId && valor.tipo === "saldo" && !!valor.np_id && saldos !== null && saldosClave === claveSaldos && !buscando && !saldoElegido
   // Falta vincular el cliente o la fórmula: sin eso la NP no sale (04/11). Un pedido de antes de prender la NP o con
   // "Usar NP con saldo", no
   const faltaTexto = [faltan?.cliente && `el cliente «${faltan.cliente}»`, faltan?.formula && `la fórmula «${faltan.formula}»`].filter(Boolean).join(" y ")
@@ -369,7 +407,7 @@ export function NpBloque({
               className="h-7 w-44 px-2 text-xs"
               placeholder="Ej.: 1195 o NP2 2086"
               value={numeroNp}
-              disabled={deshabilitado || !clientId || !formulaId}
+              disabled={deshabilitado || !clientId}
               onChange={(e) => setNumeroNp(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
@@ -378,19 +416,24 @@ export function NpBloque({
                 }
               }}
             />
-            <button type="button" disabled={deshabilitado || !clientId || !formulaId || !numeroNp.trim() || buscando} className="rounded border px-2 py-0.5 text-xs hover:bg-muted/50 disabled:opacity-50" onClick={() => buscarNp()}>
+            <button type="button" disabled={deshabilitado || !clientId || !numeroNp.trim() || buscando} className="rounded border px-2 py-0.5 text-xs hover:bg-muted/50 disabled:opacity-50" onClick={() => buscarNp()}>
               {buscando ? "Buscando…" : "Buscar"}
             </button>
-            <span className="cursor-help text-muted-foreground" title="El número de la NP en Zomatik: 1195, 0001-00001195 o NP2 2086. Tiene que ser del mismo cliente y hormigón del pedido.">(?)</span>
+            <span className="cursor-help text-muted-foreground" title="El número de la NP en Zomatik: 1195, 0001-00001195 o NP2 2086. Tiene que ser del cliente del pedido.">(?)</span>
           </div>
-          {(!clientId || !formulaId) && <p className="text-xs text-muted-foreground">Elegí el cliente y la fórmula para buscar.</p>}
+          {!clientId && <p className="text-xs text-muted-foreground">Elegí el cliente para buscar, o buscala arriba solo con el número.</p>}
           {busqueda && (
-            <p className="flex flex-wrap items-center gap-x-2 text-xs">
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
               <span className={busqueda.color === "verde" ? "text-green-700" : busqueda.color === "ambar" ? "text-amber-700" : "text-muted-foreground"}>{busqueda.texto}</span>
+              {busqueda.datos?.map((d) => <span key={d} className="text-muted-foreground">{d}</span>)}
               {busqueda.avisos?.length ? <span className="text-muted-foreground">{busqueda.avisos.join(" · ")}</span> : null}
               {(busqueda.motivo === "cliente_sin_vinculo" || busqueda.motivo === "formula_sin_vinculo") && botonVincular}
+              {busqueda.formulas?.map((f) => (
+                <button key={f.id} type="button" disabled={buscando || deshabilitado} onClick={() => buscarNp(undefined, f.id)} className="rounded border px-2 py-0.5 hover:bg-muted/50">{f.code}</button>
+              ))}
             </p>
           )}
+          {npYaNoSirve && <p className="text-xs text-amber-700">Esta NP no es de este cliente, hormigón o planta: buscala de nuevo o elegí «NP nueva».</p>}
           {clientId && formulaId && saldos === null && <p className="text-xs text-muted-foreground">Buscando NP con saldo…</p>}
           {saldos && !saldos.length && <p className="text-xs text-muted-foreground">No hay NP con saldo de este cliente y hormigón.</p>}
           {saldos && saldos.length > 0 && <p className="text-xs text-muted-foreground">Con saldo de este cliente:</p>}

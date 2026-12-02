@@ -1200,6 +1200,7 @@ export type MotivoTraer =
   | "formula_sin_vinculo" | "otro_articulo" | "sin_formula" | "elegir_formula" | "renglon_doble" | "anulada" | "inactiva" | "sin_autorizar"
   | "otro_deposito" | "otro_remito" | "con_remitos" | "sin_m3" | "usada" | "otra_planta" | "cerrada" | "revisar" | "anulada_sistema"
   | "ajustandose" | "ocupado" | "zomatik" | "no_se_entiende" | "comprobantes_ilegibles" | "apagada" | "sin_conexion"
+  | "deposito_sin_planta"
 
 const m3Txt = (n: number) => String(Math.round(Number(n) * 1000) / 1000).replace(".", ",")
 
@@ -1214,7 +1215,7 @@ export const MSJ_TRAER = {
   ambigua: "Hay una NP y una NP2 con ese número: escribí NP o NP2 adelante.",
   otro_cliente: (razonSocial: string) => `Es de otro cliente: ${razonSocial.replace(/\.\s*$/, "")}.`,
   cliente_sin_vinculo: "El cliente no está vinculado con Zomatik.",
-  cliente_no_esta: (razonSocial: string) => `El cliente de la NP (${razonSocial}) no está en el sistema. Agregalo con «Traer de Zomatik».`,
+  cliente_no_esta: (razonSocial: string) => `El cliente de la NP (${razonSocial}) no está en el sistema: buscalo en «Cliente» y elegilo de Zomatik. Después buscá la NP de nuevo.`,
   formula_sin_vinculo: "La fórmula no está vinculada con un artículo de Zomatik.",
   otro_articulo: (articulo: string) => `Es de otro hormigón: ${articulo}.`,
   sin_formula: (planta: string, articulo: string) => `Ninguna fórmula de ${planta} está vinculada con ${articulo}.`,
@@ -1224,6 +1225,10 @@ export const MSJ_TRAER = {
   inactiva: "No está activa en Zomatik.",
   sin_autorizar: "Está sin autorizar en Zomatik: que la autorice un gerencial y buscala de nuevo.",
   otro_deposito: (deposito: string, planta: string) => `Es del depósito ${deposito} y el pedido es de ${planta}: corregilo en Zomatik.`,
+  /** El depósito de la NP es de otra planta (traer NP primero, 02/12). */
+  otro_deposito_planta: (deLaNp: string, delPedido: string) => `La NP es de ${deLaNp} y el pedido de ${delPedido}: cambiá la planta y la fórmula, o corregí la NP en Zomatik.`,
+  /** El depósito de la NP no es de ninguna planta (sin planta elegida, 02/12). */
+  deposito_sin_planta: (deposito: string) => `Es del depósito ${deposito}, que no es de ninguna planta: corregilo en Zomatik.`,
   otro_remito: (deLaNp: "R" | "X") => (deLaNp === "X" ? "Es NP2 (remito X) y el pedido dice R." : "Es NP (remito R) y el pedido dice X."),
   con_remitos: (remitos: string[]) => `Ya tiene remitos en Zomatik (${remitos.join(", ")}): por ahora no se puede traer.`,
   sin_m3: "No le quedan m³ en Zomatik.",
@@ -1242,8 +1247,34 @@ export const MSJ_TRAER = {
   no_se_entiende: "Zomatik mostró la NP de una forma que no se entiende. Avisale a Bautista.",
   comprobantes_ilegibles: "No se pudo saber si tiene remitos. Probá en un rato.",
   apagada: "NP: se carga a mano en Zomatik.",
+  /** Motivo `apagada` cuando la planta salió de la NP (su depósito o la fila del sistema) y tiene la llave apagada. */
+  apagada_planta: (planta: string) => `La NP es de ${planta}: ahí las NP se cargan a mano en Zomatik.`,
   sin_conexion: "Sin conexión.",
 } as const
+
+/**
+ * La planta de una NP por su depósito de Zomatik (`zomatik_np_config.deposito`: 113 Hudson, 116 Canning). Traer NP
+ * primero (02/12): sin fórmula elegida, la planta del pedido sale de acá. La ÚNICA planta con ese depósito; si no hay
+ * ninguna, el depósito viene vacío o hay más de una, null.
+ */
+export function plantaDelDepositoNp<P extends { id: string; name: string; zomatik_deposito: number | null }>(plantas: P[], deposito: unknown): P | null {
+  const d = String(deposito ?? "").trim()
+  if (!d) return null
+  const n = Number(d)
+  if (!Number.isFinite(n)) return null
+  const de = plantas.filter((p) => p.zomatik_deposito !== null && p.zomatik_deposito !== undefined && Number(p.zomatik_deposito) === n)
+  return de.length === 1 ? de[0] : null
+}
+
+/** La fecha de entrega de la NP (`yyyy-mm-dd`) si es válida y no pasó (`>= hoy`); si no, null (queda la del pedido). */
+export function fechaEntregaDeNp(fechaZomatik: string | null | undefined, hoy: string): string | null {
+  const m = String(fechaZomatik ?? "").trim().match(/^(\d{4})-(\d{2})-(\d{2})/)
+  if (!m) return null
+  const f = `${m[1]}-${m[2]}-${m[3]}`
+  const d = new Date(`${f}T12:00:00Z`)
+  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== f) return null
+  return f >= hoy ? f : null
+}
 
 /** ¿Las observaciones de la NP traen la marca de una NP del sistema ("Sistema Rebucret - pedido …", también la vieja
  *  con "·")? Esa NP no se trae: es del sistema. */

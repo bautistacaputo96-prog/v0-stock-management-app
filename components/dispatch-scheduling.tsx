@@ -49,7 +49,7 @@ import { NpPregunta, type ProyectoAlta } from "@/components/zomatik/np-pregunta"
 import { NpCancelarPregunta, npDespuesDeCancelar, npsEnZomatik, type DecisionNpCancelar } from "@/components/zomatik/np-cancelar"
 import { avisarNp, edicionesTrabadas, estadoNpDePedido, generarNpAhora, resolverEdicionNp, tieneEdicionPorHacer, useNp, usePasadaNp, type EdicionNp, type EleccionNp, type EstadoPedidoNp, type NpFila, type NpSaldo } from "@/lib/zomatik/np-cliente"
 import { VincularCartel } from "@/components/zomatik/vincular-cartel"
-import { PRECIO_NP_VACIO, esFaltaDeVinculo, precioParaEnviar, type PrecioNpForm } from "@/lib/zomatik/np"
+import { PRECIO_NP_VACIO, esFaltaDeVinculo, fechaEntregaDeNp, precioParaEnviar, type PrecioNpForm } from "@/lib/zomatik/np"
 import { puedeVincularDesdePedido } from "@/lib/permisos"
 import { normalizarLocalidad } from "@/lib/geo-direccion"
 import { BOLSITA_FIBRA_KG, errorFibraKgM3, fibraKgM3, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
@@ -1505,7 +1505,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
               <SeccionPedido titulo="¿Qué NP?">
                 <NpPregunta
                   valor={npEleccion}
-                  plantId={form.plant_id}
+                  nombrePlanta={(id) => (id && plantNameById[id]) || "-"}
                   onNueva={() => { setNpPreguntada(true); setNpEleccion(NP_NUEVA) }}
                   onProyecto={(p: ProyectoAlta) => {
                     setNpPreguntada(true)
@@ -1514,12 +1514,16 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                   }}
                   onSaldo={(x: NpSaldo, remito?: "R" | "X") => {
                     setNpPreguntada(true)
-                    setForm({
-                      ...form, ...(x.plant_id ? { plant_id: x.plant_id } : {}), client_id: x.client_id || "", construction_site_id: x.construction_site_id || "",
+                    // NP traída de Zomatik: la fecha de entrega de la NP si no pasó (editable); las del sistema no la cambian
+                    const hoyAR = new Date().toLocaleDateString("en-CA", { timeZone: "America/Argentina/Buenos_Aires" })
+                    const entrega = x.traida ? fechaEntregaDeNp(x.fecha_zomatik, hoyAR) : null
+                    setForm((f) => ({
+                      ...f, ...(x.plant_id ? { plant_id: x.plant_id } : {}), client_id: x.client_id || "", construction_site_id: x.construction_site_id || "",
                       formula_id: x.formula_id || "", quantity_m3: String(x.libre),
                       // NP traída de Zomatik: si el formulario no tiene R/X, el de la NP (NP → R, NP2 → X)
-                      ...(remito && !form.remito_tipo ? { remito_tipo: remito } : {}),
-                    })
+                      ...(remito && !f.remito_tipo ? { remito_tipo: remito } : {}),
+                      ...(entrega ? { arrival_date: entrega } : {}),
+                    }))
                     setNpEleccion({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: x.id })
                   }}
                 />
@@ -1920,6 +1924,9 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                 remito={form.remito_tipo || selectedSite?.remito_tipo || selectedClient?.remito_tipo || null}
                 onRemito={(r) => setForm((f) => ({ ...f, remito_tipo: r }))}
                 onFormula={(id) => setForm((f) => (f.formula_id ? f : { ...f, formula_id: id }))}
+                // Solo en el alta: la NP traída sin fórmula pone la planta y la fórmula (no toca cliente, m³ ni fecha)
+                onTraida={editingDispatch ? undefined : (x, r) => setForm((f) => ({ ...f, plant_id: x.plant_id || f.plant_id, formula_id: f.formula_id || x.formula_id || "", remito_tipo: f.remito_tipo || r }))}
+                nombrePlanta={(id) => (id && plantNameById[id]) || "-"}
                 pedidoId={editingDispatch?.id || null}
                 plantId={form.plant_id}
                 despachado={editingDispatch?.dispatched_m3 ?? null}

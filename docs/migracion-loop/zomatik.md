@@ -2188,3 +2188,19 @@ de las OF del robot (~72 t de cemento) y nadie se enteró en una semana.
 - **Cuándo:** pg_cron `control-despacho-lectura`, 05:42 y 06:42 de Argentina, y "Actualizar ahora" en Control de stock.
   Con el turno del robot.
 - **Ningún grupo de escritura cambia.** No toca `z1-*` ni el robot de las OF.
+
+## 33. Traer NP primero (02/12/2026) — cambia 28
+
+Spec: `docs/specs/2026-12-02-traer-np-primero.md`. Motivo: Titan no podía arrancar el pedido por la NP 0001-00001218
+(de Canning): la búsqueda mandaba la planta por defecto del formulario y el bloque de abajo pedía cliente y
+fórmula.
+
+- **Regla de la planta:** la planta se manda solo si ya hay fórmula (la fórmula es de una planta). Sin fórmula, la planta
+  sale del **depósito de la NP** (`zomatik_np_config.deposito`: 113 Hudson, 116 Canning). Depósito de ninguna planta →
+  «corregilo en Zomatik»; de una planta con la llave apagada → «ahí las NP se cargan a mano».
+- **Arriba («¿Qué NP?»), solo con el número:** completa planta, cliente, fórmula, R/X, m³ (libres) y la fecha de entrega de
+  la NP si no pasó. La lista de NP con saldo muestra todas las plantas.
+- **Abajo (bloque de la NP), con el cliente:** ya no pide la fórmula; si falta, toma planta y fórmula de la NP.
+- Con fórmula elegida y al editar, todo como en 28. Sin cambios de base.
+- Descartado: deducir la planta en el cliente reintentando con la otra planta (dos lecturas de Zomatik, y la regla
+  quedaría en la pantalla y no en el servidor); y que la planta por defecto mande (es la causa del problema).

@@ -107,15 +107,16 @@ export type RespuestaTraer =
   | { ok: true; yaEstaba: boolean; np: NpSaldo; remito: "R" | "X"; avisos: string[] }
   | { ok: false; motivo: MotivoTraer | "datos"; error: string; elegirFormula?: { id: string; code: string }[] }
 
-/** "Buscar" la NP por su número en Zomatik (60 s como mucho). Lo que no responde: "Sin conexión". */
-export async function traerNpDeZomatik(o: { numero: string; plantId: string; clientId?: string | null; formulaId?: string | null; remito?: string | null }): Promise<RespuestaTraer> {
+/** "Buscar" la NP por su número en Zomatik (60 s como mucho). Lo que no responde: "Sin conexión". La planta, solo si ya
+ *  hay fórmula (sin planta, el servidor la saca de la fórmula o del depósito de la NP). */
+export async function traerNpDeZomatik(o: { numero: string; plantId?: string | null; clientId?: string | null; formulaId?: string | null; remito?: string | null }): Promise<RespuestaTraer> {
   const ctrl = new AbortController()
   const corte = setTimeout(() => ctrl.abort(), 60_000)
   try {
     const r = await fetch("/api/zomatik/np/traer", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ numero: o.numero, plant_id: o.plantId, client_id: o.clientId || null, formula_id: o.formulaId || null, remito: o.remito === "R" || o.remito === "X" ? o.remito : null }),
+      body: JSON.stringify({ numero: o.numero, plant_id: o.plantId || null, client_id: o.clientId || null, formula_id: o.formulaId || null, remito: o.remito === "R" || o.remito === "X" ? o.remito : null }),
       signal: ctrl.signal,
     })
     const j = await json(r)
