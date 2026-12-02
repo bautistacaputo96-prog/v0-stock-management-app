@@ -1292,6 +1292,18 @@ export function candidatasDeNp(
   return out.sort((a, b) => a.code.localeCompare(b.code))
 }
 
+/** ¿Puede correr «Buscar» del bloque? Con número, sin otra búsqueda en curso, editable y, si el pedido tiene fórmula,
+ *  con planta (la regla de la planta). Antes de cambiar la fórmula con un botón se mira esto: si no corre, no se cambia. */
+export function puedeBuscarNp(o: { numero: string; buscando: boolean; soloLectura?: boolean; formulaId?: string | null; plantId?: string | null }): boolean {
+  return !!o.numero.trim() && !o.buscando && !o.soloLectura && !(o.formulaId && !o.plantId)
+}
+
+/** El rechazo trae fórmulas para elegir: la pregunta va con sus botones (desde «Usar esta NP» del aviso, a la línea de la
+ *  búsqueda del bloque); nunca la pregunta sola. null si no trae. */
+export function candidatasParaElegir(r: { ok: boolean; elegirFormula?: CandidataFormula[] }): CandidataFormula[] | null {
+  return !r.ok && r.elegirFormula?.length ? r.elegirFormula : null
+}
+
 /** La pregunta de las candidatas: de más de un artículo, «¿cuál programás?»; todas del mismo, «¿Qué fórmula?». */
 export function msjElegirFormula(c: CandidataFormula[]): string {
   return new Set(c.map((x) => x.articulo)).size > 1 ? MSJ_TRAER.elegir_hormigon : MSJ_TRAER.elegir_formula

@@ -315,13 +315,7 @@ async function leerYRegistrar(
     }
     return formulasPlanta
   }
-  const rechazo = async (ev: Extract<EvaluacionTraida, { ok: false }>): Promise<ResultadoTraer> => {
-    // La fórmula elegida no está en la NP: si la NP tiene renglones de otras fórmulas de la planta, se ofrecen (quien
-    // programa elige; nada se registra hasta buscar con la fórmula final). Sin ninguna, el texto de siempre
-    if (ev.motivo === "otro_articulo" && o.formula) {
-      const c = candidatasDeNp(await deLaPlanta(), leida.renglones, o.formula.id)
-      if (c.length) return no("otro_articulo", MSJ_TRAER.no_tiene_formula(o.formula.code), { elegirFormula: c })
-    }
+  const rechazoDe = (ev: Extract<EvaluacionTraida, { ok: false }>): ResultadoTraer => {
     if (ev.motivo === "otro_deposito") {
       const deLaNp = plantaDelDepositoNp(listaPlantas, leida.campos.deposito)
       const texto = msjOtroDepositoPlanta(deLaNp ? { id: deLaNp.id, name: deLaNp.name, activo: !!llaveDe(deLaNp) } : null, planta)
@@ -329,11 +323,40 @@ async function leerYRegistrar(
     }
     return no(ev.motivo, ev.error)
   }
+  /** Solo las candidatas que pasarían los controles con su artículo (depósito, R/X, remitos, m³, renglón doble): un botón
+   *  nunca cambia la fórmula para nada. Si ninguna pasa, el error real de la NP (el de la primera). */
+  const quePasan = async (c: CandidataFormula[], cli: ClienteDB | null): Promise<{ pasan: CandidataFormula[]; error: ResultadoTraer | null }> => {
+    const todas = await deLaPlanta()
+    const pasan: CandidataFormula[] = []
+    let error: ResultadoTraer | null = null
+    for (const x of c) {
+      const f = todas.find((y) => y.id === x.id)
+      if (!f) continue
+      const e = evaluarNpTraida({ fila: filaZ, ...leida, pedido: pedido(cli, await articuloDe(f)) })
+      if (e.ok) pasan.push(x)
+      else error ??= rechazoDe(e)
+    }
+    return { pasan, error }
+  }
+  const rechazo = async (ev: Extract<EvaluacionTraida, { ok: false }>, cli: ClienteDB | null): Promise<ResultadoTraer> => {
+    // La fórmula elegida no está en la NP: si la NP tiene renglones de otras fórmulas de la planta que sirven, se ofrecen
+    // (quien programa elige; nada se registra hasta buscar con la fórmula final). Si hay pero ninguna sirve, el error
+    // real de la NP; si no hay, el texto de siempre
+    if (ev.motivo === "otro_articulo" && o.formula) {
+      const c = candidatasDeNp(await deLaPlanta(), leida.renglones, o.formula.id)
+      if (c.length) {
+        const { pasan, error } = await quePasan(c, cli)
+        if (pasan.length) return no("otro_articulo", MSJ_TRAER.no_tiene_formula(o.formula.code), { elegirFormula: pasan })
+        if (error) return error
+      }
+    }
+    return rechazoDe(ev)
+  }
   let cliente = o.cliente
   let formula = o.formula
   let articulo = formula ? await articuloDe(formula) : null
   let ev = evaluarNpTraida({ fila: filaZ, ...leida, pedido: pedido(cliente, articulo) })
-  if (!ev.ok) return rechazo(ev)
+  if (!ev.ok) return rechazo(ev, cliente)
   if (!cliente) {
     const { data } = await sb.from("clients").select("id, name, zomatik_codigo").eq("zomatik_codigo", Number(leida.campos.idcliente) || -1).maybeSingle()
     cliente = (data as ClienteDB | null) ?? null
@@ -341,15 +364,18 @@ async function leerYRegistrar(
   }
   if (!formula) {
     const todas = await deLaPlanta()
-    const candidatas = candidatasDeNp(todas, leida.renglones)
-    if (!candidatas.length) return no("sin_formula", MSJ_TRAER.sin_formula(planta.name, leida.renglones.map((r) => r.nombreArticulo || r.codigoArticulo).join(", ") || "el artículo de la NP"))
+    const todasLasCandidatas = candidatasDeNp(todas, leida.renglones)
+    if (!todasLasCandidatas.length) return no("sin_formula", MSJ_TRAER.sin_formula(planta.name, leida.renglones.map((r) => r.nombreArticulo || r.codigoArticulo).join(", ") || "el artículo de la NP"))
+    // Solo las que pasan los controles con su artículo; ninguna → el error real de la NP
+    const { pasan: candidatas, error } = await quePasan(todasLasCandidatas, cliente)
+    if (!candidatas.length) return error ?? no("otro_articulo", MSJ_TRAER.otro_articulo(todasLasCandidatas[0].articulo))
     // Más de una (del mismo artículo o de varios hormigones de la NP): elige quien programa, con los m³ de cada renglón
     if (candidatas.length > 1) return no("elegir_formula", msjElegirFormula(candidatas), { elegirFormula: candidatas })
     formula = todas.find((f) => f.id === candidatas[0].id)!
     articulo = await articuloDe(formula)
   }
   ev = evaluarNpTraida({ fila: filaZ, ...leida, pedido: pedido(cliente, articulo) })
-  if (!ev.ok) return rechazo(ev)
+  if (!ev.ok) return rechazo(ev, cliente)
   const m3 = ev.m3
   const fecha = leida.campos.fecha_entrega
   if (m3 === null || !fecha) return fallaZomatik(sb, formatoEn(m3 === null ? "detalle" : "abrir_np", m3 === null ? "no se leyó la cantidad" : "no se leyó la fecha de entrega"), { usuario: o.usuario, plantId: planta.id, ref })

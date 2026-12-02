@@ -28,7 +28,7 @@ import { actualizarCopiaZomatik, cargarNpSaldos, leerPrecioNp, traerNpDeZomatik,
 import { NpChip } from "@/components/zomatik/np-chip"
 import { usePermisos } from "@/lib/current-user"
 import { puedeCon, puedeVincularDesdePedido } from "@/lib/permisos"
-import { MSJ_LISTA_SIN_REMITO, MSJ_PRECIO_INVALIDO, MSJ_TRAER, diferenciaConLista, esFaltaDeVinculo, precioDeTexto, precioValido, textoCandidata, textoPrecio, type CandidataFormula, type PrecioNpForm } from "@/lib/zomatik/np"
+import { MSJ_LISTA_SIN_REMITO, MSJ_PRECIO_INVALIDO, MSJ_TRAER, candidatasParaElegir, diferenciaConLista, puedeBuscarNp, esFaltaDeVinculo, precioDeTexto, precioValido, textoCandidata, textoPrecio, type CandidataFormula, type PrecioNpForm } from "@/lib/zomatik/np"
 import { fibraValida, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
 import { FibraNpAviso } from "@/components/despacho/fibra-np-aviso"
 import { NpAvisoSaldo } from "@/components/zomatik/np-aviso-saldo"
@@ -187,8 +187,8 @@ export function NpBloque({
   // Otro cliente, fórmula o planta: lo de la búsqueda anterior ya no vale (salvo el cambio que hizo la NP traída)
   useEffect(() => {
     const d = despuesDeTraer.current
-    if (d && d.clientId === clientId && d.formulaId === formulaId && d.plantId === (plantId || "")) return
     despuesDeTraer.current = null
+    if (d && d.clientId === clientId && d.formulaId === formulaId && d.plantId === (plantId || "")) return
     setBusqueda(null)
   }, [clientId, formulaId, plantId])
 
@@ -245,7 +245,7 @@ export function NpBloque({
    */
   async function buscarNp(numeroAviso?: string, formulaElegida?: string): Promise<string | null> {
     const numero = (numeroAviso ?? numeroNp).trim()
-    if (!numero || buscando || soloLectura || (formulaId && !plantId)) return null
+    if (!puedeBuscarNp({ numero, buscando, soloLectura, formulaId, plantId })) return null
     setBuscando(true)
     if (numeroAviso) setTrayendoAviso(numeroAviso)
     else setBusqueda({ color: "gris", texto: MSJ_TRAER.buscando })
@@ -253,8 +253,17 @@ export function NpBloque({
     setBuscando(false)
     setTrayendoAviso(null)
     if (!r.ok) {
-      // Desde el aviso, el error se muestra en el aviso (la elección sigue en «NP nueva»)
-      if (!numeroAviso) setBusqueda({ color: r.motivo === "elegir_formula" ? "gris" : "ambar", texto: r.error, motivo: r.motivo, formulas: r.elegirFormula })
+      const formulas = candidatasParaElegir(r)
+      const linea: EstadoBusqueda = { color: r.motivo === "elegir_formula" ? "gris" : "ambar", texto: r.error, motivo: r.motivo, formulas: formulas || undefined }
+      // Desde el aviso, el error se muestra en el aviso (la elección sigue en «NP nueva»). Salvo que traiga fórmulas para
+      // elegir: la pregunta y sus botones pasan a «Traer NP de Zomatik» con ese número (nunca la pregunta sin botones)
+      if (numeroAviso && formulas) {
+        onCambio({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: null })
+        setNumeroNp(numero)
+        setBusqueda(linea)
+        return null
+      }
+      if (!numeroAviso) setBusqueda(linea)
       return r.error
     }
     onCambio({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: r.np.id })
@@ -280,6 +289,8 @@ export function NpBloque({
    *  si sale, `onTraida` la pone. `otro_articulo` (la fórmula del pedido no está en la NP): la fórmula del pedido pasa a
    *  ser esa (la eligió quien programa) y se busca de nuevo; la línea de la búsqueda no se borra por ese cambio. */
   function elegirCandidata(f: CandidataFormula) {
+    // Si la búsqueda no va a correr, tampoco se cambia la fórmula
+    if (!puedeBuscarNp({ numero: numeroNp, buscando, soloLectura, formulaId, plantId })) return
     if (busqueda?.motivo === "otro_articulo" && onCambiarFormula) {
       despuesDeTraer.current = { clientId, formulaId: f.id, plantId: plantId || "" }
       onCambiarFormula(f.id)
@@ -427,7 +438,11 @@ export function NpBloque({
               placeholder="Ej.: 1195 o NP2 2086"
               value={numeroNp}
               disabled={deshabilitado || !clientId}
-              onChange={(e) => setNumeroNp(e.target.value)}
+              onChange={(e) => {
+                setNumeroNp(e.target.value)
+                // Otro número: lo de la NP anterior (y sus botones) ya no vale
+                if (!buscando) setBusqueda(null)
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.preventDefault()

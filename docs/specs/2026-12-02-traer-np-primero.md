@@ -302,6 +302,13 @@ salía «Es de otro hormigón» sin salida.
    - El orden de los controles no cambia: `otro_articulo` se evalúa antes que el depósito. Con una fórmula de Hudson y
      una NP de Canning, las candidatas serían fórmulas de Hudson con artículos de Canning (normalmente ninguna): queda el
      texto de siempre.
+   - **Solo candidatas que sirven** (revisión del 02/12): se ofrecen solo las que pasan `evaluarNpTraida` con su
+     artículo (depósito, R/X, remitos, m³, renglón doble). Si ninguna pasa, el error real de la NP (el de la primera),
+     sin pregunta. Lo mismo en el alta sin fórmula: si una sola pasa, se usa sin preguntar; si ninguna, su error.
+   - Desde «Usar esta NP» del aviso de NP con saldo, si la respuesta trae fórmulas para elegir, el bloque pasa a «Traer
+     NP de Zomatik» con ese número y la pregunta va con sus botones en la línea de la búsqueda (nunca sin botones).
+   - El botón cambia la fórmula solo si la búsqueda va a correr (`puedeBuscarNp`). Cambiar el número tipeado borra la
+     línea de la búsqueda anterior y sus botones.
 3. **Límite: NP ya registrada en el sistema.** Si la NP ya está en `zomatik_np` con otra fórmula (`usarExistente` →
    `npUsable` → `otro_articulo`), no cambia nada: una NP registrada se usa para un solo hormigón y no se ofrecen
    candidatas (no se lee Zomatik).
