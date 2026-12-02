@@ -49,7 +49,7 @@ import { NpPregunta, type ProyectoAlta } from "@/components/zomatik/np-pregunta"
 import { NpCancelarPregunta, npDespuesDeCancelar, npsEnZomatik, type DecisionNpCancelar } from "@/components/zomatik/np-cancelar"
 import { avisarNp, edicionesTrabadas, estadoNpDePedido, generarNpAhora, resolverEdicionNp, tieneEdicionPorHacer, useNp, usePasadaNp, type EdicionNp, type EleccionNp, type EstadoPedidoNp, type NpFila, type NpSaldo } from "@/lib/zomatik/np-cliente"
 import { VincularCartel } from "@/components/zomatik/vincular-cartel"
-import { PRECIO_NP_VACIO, esFaltaDeVinculo, fechaEntregaDeNp, precioParaEnviar, type PrecioNpForm } from "@/lib/zomatik/np"
+import { PRECIO_NP_VACIO, completarConNpTraida, esFaltaDeVinculo, fechaDelPedidoPorNp, precioParaEnviar, type PrecioNpForm } from "@/lib/zomatik/np"
 import { puedeVincularDesdePedido } from "@/lib/permisos"
 import { normalizarLocalidad } from "@/lib/geo-direccion"
 import { BOLSITA_FIBRA_KG, errorFibraKgM3, fibraKgM3, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
@@ -1512,11 +1512,12 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                     setForm({ ...form, client_id: p.client_id, construction_site_id: p.construction_site_id || "" })
                     setNpEleccion({ tipo: "proyecto", proyecto_codigo: p.codigo, tope_m3: null, np_id: null })
                   }}
-                  onSaldo={(x: NpSaldo, remito?: "R" | "X") => {
+                  onSaldo={(x: NpSaldo, remito?: "R" | "X", deBuscar?: boolean) => {
                     setNpPreguntada(true)
-                    // NP traída de Zomatik: la fecha de entrega de la NP si no pasó (editable); las del sistema no la cambian
+                    // NP traída recién con «Buscar»: la fecha de entrega de la NP si no pasó (editable). Elegida de la
+                    // lista de NP con saldo, o una del sistema, no cambia la fecha
                     const hoyAR = new Date().toLocaleDateString("en-CA", { timeZone: "America/Argentina/Buenos_Aires" })
-                    const entrega = x.traida ? fechaEntregaDeNp(x.fecha_zomatik, hoyAR) : null
+                    const entrega = fechaDelPedidoPorNp(x, !!deBuscar, hoyAR)
                     setForm((f) => ({
                       ...f, ...(x.plant_id ? { plant_id: x.plant_id } : {}), client_id: x.client_id || "", construction_site_id: x.construction_site_id || "",
                       formula_id: x.formula_id || "", quantity_m3: String(x.libre),
@@ -1924,8 +1925,9 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                 remito={form.remito_tipo || selectedSite?.remito_tipo || selectedClient?.remito_tipo || null}
                 onRemito={(r) => setForm((f) => ({ ...f, remito_tipo: r }))}
                 onFormula={(id) => setForm((f) => (f.formula_id ? f : { ...f, formula_id: id }))}
-                // Solo en el alta: la NP traída sin fórmula pone la planta y la fórmula (no toca cliente, m³ ni fecha)
-                onTraida={editingDispatch ? undefined : (x, r) => setForm((f) => ({ ...f, plant_id: x.plant_id || f.plant_id, formula_id: f.formula_id || x.formula_id || "", remito_tipo: f.remito_tipo || r }))}
+                // Solo en el alta: la NP traída sin fórmula pone la planta y la fórmula (no toca cliente, m³ ni fecha). Si
+                // mientras buscaba ya eligieron fórmula, no pisa nada (con el estado de ese momento)
+                onTraida={editingDispatch ? undefined : (x, r) => setForm((f) => completarConNpTraida(f, x, r))}
                 nombrePlanta={(id) => (id && plantNameById[id]) || "-"}
                 pedidoId={editingDispatch?.id || null}
                 plantId={form.plant_id}

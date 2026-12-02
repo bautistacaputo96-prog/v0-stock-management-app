@@ -136,6 +136,9 @@ export function NpBloque({
   const [trayendoAviso, setTrayendoAviso] = useState<string | null>(null)
   // La NP traída sin fórmula cambia la planta y la fórmula del pedido: ese cambio no borra la línea de la búsqueda
   const despuesDeTraer = useRef<{ clientId: string; formulaId: string; plantId: string } | null>(null)
+  // La fórmula del pedido de AHORA (al llegar la respuesta de «Buscar» puede ser otra que al tocarlo)
+  const formulaActual = useRef(formulaId)
+  formulaActual.current = formulaId
 
   useEffect(() => {
     if (!activo || !clientId || !lista) {
@@ -254,9 +257,11 @@ export function NpBloque({
     onCambio({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: r.np.id })
     // Sin R/X en el pedido, el de la NP (con R/X, el servidor ya controló que coincida: otro_remito)
     if (!remito && onRemito) onRemito(r.remito)
-    // Sin fórmula en el pedido: la planta y la fórmula salen de la NP (solo en el alta; cliente, m³ y fecha no se tocan)
-    const cambiaPlanta = !formulaId && !!onTraida && !!r.np.plant_id && r.np.plant_id !== plantId
-    if (!formulaId && onTraida) {
+    // Sin fórmula en el pedido: la planta y la fórmula salen de la NP (solo en el alta; cliente, m³ y fecha no se tocan).
+    // Si mientras buscaba eligieron una fórmula, no se pisa (el aviso de NP que no coincide lo marca)
+    const completa = !formulaId && !formulaActual.current && !!onTraida
+    const cambiaPlanta = completa && !!r.np.plant_id && r.np.plant_id !== plantId
+    if (completa && onTraida) {
       despuesDeTraer.current = { clientId, formulaId: r.np.formula_id || "", plantId: r.np.plant_id || plantId || "" }
       onTraida(r.np, r.remito)
     }

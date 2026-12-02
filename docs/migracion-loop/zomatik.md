@@ -2191,7 +2191,7 @@ de las OF del robot (~72 t de cemento) y nadie se enteró en una semana.
 
 ## 33. Traer NP primero (02/12/2026) — cambia 28
 
-Spec: `docs/specs/2026-12-02-traer-np-primero.md`. Motivo: Titan no podía arrancar el pedido por la NP 0001-00001218
+Spec: `docs/specs/2026-12-02-traer-np-primero.md`. Motivo: quien programa no podía arrancar el pedido por la NP 0001-00001218
 (de Canning): la búsqueda mandaba la planta por defecto del formulario y el bloque de abajo pedía cliente y
 fórmula.
 

@@ -13,7 +13,7 @@ import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 import { coincideBusqueda } from "@/lib/buscar-texto"
 import { cargarNpSaldos, traerNpDeZomatik, type EleccionNp, type NpSaldo } from "@/lib/zomatik/np-cliente"
-import { MSJ_TRAER, fechaEntregaDeNp, numeroCompleto, numeroNpTipeado } from "@/lib/zomatik/np"
+import { MSJ_TRAER, fechaDelPedidoPorNp, fechaEntregaPasada, numeroCompleto, numeroNpTipeado } from "@/lib/zomatik/np"
 
 export type ProyectoAlta = { codigo: number; numero: string; obra: string | null; client_id: string; cliente: string; construction_site_id: string | null; saldo_m3: number | null; estimado: boolean }
 
@@ -32,8 +32,9 @@ export function NpPregunta({ valor, nombrePlanta, onNueva, onProyecto, onSaldo }
   nombrePlanta: (id: string | null) => string
   onNueva: () => void
   onProyecto: (p: ProyectoAlta) => void
-  /** `remito`: el de la NP traída (NP → R, NP2 → X), para ponerlo si el formulario no tiene R/X. */
-  onSaldo: (x: NpSaldo, remito?: "R" | "X") => void
+  /** `remito`: el de la NP traída (NP → R, NP2 → X), para ponerlo si el formulario no tiene R/X. `deBuscar`: la NP
+   *  llegó recién con «Buscar NP … en Zomatik» (solo esa toma la fecha de entrega de la NP; elegida de la lista, no). */
+  onSaldo: (x: NpSaldo, remito?: "R" | "X", deBuscar?: boolean) => void
 }) {
   // Sin contestar al abrir (salvo que venga de "Reprogramar", que ya trae la NP con saldo)
   const [tipo, setTipo] = useState<EleccionNp["tipo"] | null>(valor.tipo === "nueva" ? null : valor.tipo)
@@ -77,15 +78,14 @@ export function NpPregunta({ valor, nombrePlanta, onNueva, onProyecto, onSaldo }
     }
     // La planta siempre; la fecha de entrega de la NP traída, si se tomó o si ya pasó (misma regla que onSaldo)
     const hoyAR = new Date().toLocaleDateString("en-CA", { timeZone: "America/Argentina/Buenos_Aires" })
-    const entrega = r.np.traida ? fechaEntregaDeNp(r.np.fecha_zomatik, hoyAR) : null
-    // Válida pero anterior a hoy (sin piso de fecha, fechaEntregaDeNp solo controla que sea una fecha)
-    const pasada = r.np.traida && !entrega ? fechaEntregaDeNp(r.np.fecha_zomatik, "") : null
+    const entrega = fechaDelPedidoPorNp(r.np, true, hoyAR)
+    const pasada = r.np.traida ? fechaEntregaPasada(r.np.fecha_zomatik, hoyAR) : null
     const datos = [
       `Planta: ${nombrePlanta(r.np.plant_id)}`,
       ...(entrega ? [`Entrega: ${dia(entrega)}`] : pasada ? [`Entrega de la NP: ${dia(pasada)} (ya pasó), quedó la del pedido.`] : []),
     ]
     setTraida({ color: "verde", texto: (r.yaEstaba ? MSJ_TRAER.ya_estaba : MSJ_TRAER.ok)(r.np.numero || buscar.trim(), r.np.libre), avisos: r.avisos, datos })
-    onSaldo(r.np, r.remito)
+    onSaldo(r.np, r.remito, true)
     setSaldos(null) // se vuelve a pedir la lista (la traída aparece ahí)
   }
   // Todas las plantas (cada fila dice la suya): elegir una pone su planta

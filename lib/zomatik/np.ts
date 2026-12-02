@@ -1266,14 +1266,57 @@ export function plantaDelDepositoNp<P extends { id: string; name: string; zomati
   return de.length === 1 ? de[0] : null
 }
 
-/** La fecha de entrega de la NP (`yyyy-mm-dd`) si es válida y no pasó (`>= hoy`); si no, null (queda la del pedido). */
-export function fechaEntregaDeNp(fechaZomatik: string | null | undefined, hoy: string): string | null {
+/** La fecha de la NP como `yyyy-mm-dd` si es una fecha válida; si no, null. */
+function fechaNpValida(fechaZomatik: string | null | undefined): string | null {
   const m = String(fechaZomatik ?? "").trim().match(/^(\d{4})-(\d{2})-(\d{2})/)
   if (!m) return null
   const f = `${m[1]}-${m[2]}-${m[3]}`
   const d = new Date(`${f}T12:00:00Z`)
-  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== f) return null
-  return f >= hoy ? f : null
+  return Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== f ? null : f
+}
+
+/** La fecha de entrega de la NP (`yyyy-mm-dd`) si es válida y no pasó (`>= hoy`); si no, null (queda la del pedido). */
+export function fechaEntregaDeNp(fechaZomatik: string | null | undefined, hoy: string): string | null {
+  const f = fechaNpValida(fechaZomatik)
+  return f && f >= hoy ? f : null
+}
+
+/** La fecha de entrega de la NP (`yyyy-mm-dd`) si es válida y ya pasó (`< hoy`), para avisar que quedó la del pedido. */
+export function fechaEntregaPasada(fechaZomatik: string | null | undefined, hoy: string): string | null {
+  const f = fechaNpValida(fechaZomatik)
+  return f && f < hoy ? f : null
+}
+
+/**
+ * La fecha que el alta toma de la NP: solo la de una NP traída recién con «Buscar» (`deBuscar`), traída de Zomatik
+ * (no una del sistema) y que no pasó. Elegir una NP de la lista de NP con saldo no cambia la fecha del pedido.
+ */
+export function fechaDelPedidoPorNp(np: { traida?: boolean | null; fecha_zomatik?: string | null }, deBuscar: boolean, hoy: string): string | null {
+  return deBuscar && np.traida ? fechaEntregaDeNp(np.fecha_zomatik, hoy) : null
+}
+
+/**
+ * Bloque de la NP en el alta, al llegar la NP traída sin fórmula: planta y fórmula de la NP, SOLO si la fórmula del
+ * pedido sigue vacía (con el estado de ese momento). Si mientras buscaba ya eligieron una fórmula, no se pisa nada (el
+ * aviso de NP que no coincide lo marca). El R/X, el de la NP si el pedido no tiene.
+ */
+export function completarConNpTraida<F extends { plant_id: string; formula_id: string; remito_tipo: "" | "R" | "X" }>(
+  f: F,
+  np: { plant_id: string | null; formula_id: string | null },
+  remito: "R" | "X",
+): F {
+  if (f.formula_id) return f
+  return { ...f, plant_id: np.plant_id || f.plant_id, formula_id: np.formula_id || "", remito_tipo: f.remito_tipo || remito }
+}
+
+/**
+ * Texto del rechazo `otro_deposito` cuando el depósito de la NP es de OTRA planta: con la llave prendida, «cambiá la
+ * planta y la fórmula…»; con la llave apagada, que ahí las NP se cargan a mano (no se sugiere cambiar a esa planta).
+ * null si el depósito no es de otra planta (queda el texto de siempre).
+ */
+export function msjOtroDepositoPlanta(deLaNp: { id: string; name: string; activo: boolean } | null, pedido: { id: string; name: string }): string | null {
+  if (!deLaNp || deLaNp.id === pedido.id) return null
+  return deLaNp.activo ? MSJ_TRAER.otro_deposito_planta(deLaNp.name, pedido.name) : MSJ_TRAER.apagada_planta(deLaNp.name)
 }
 
 /** ¿Las observaciones de la NP traen la marca de una NP del sistema ("Sistema Rebucret - pedido …", también la vieja

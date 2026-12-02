@@ -31,7 +31,7 @@ import {
 } from "@/lib/zomatik/np-servidor"
 import {
   MSJ_TRAER, SUCURSAL_REBUCRET, comprobanteDeNumero, esRenglonDe, esSerieRebucret, evaluarNpTraida, marcaTraida, numeroCompleto, numeroNpTipeado,
-  plantaDelDepositoNp, type EvaluacionTraida, type MotivoTraer, type NpLeidaTraer, type PedidoTraer, type Renglon,
+  msjOtroDepositoPlanta, plantaDelDepositoNp, type EvaluacionTraida, type MotivoTraer, type NpLeidaTraer, type PedidoTraer, type Renglon,
 } from "@/lib/zomatik/np"
 import { MSJ_NP_AJUSTANDOSE } from "@/lib/zomatik/ajuste"
 
@@ -302,11 +302,13 @@ async function leerYRegistrar(
   const pedido = (cliente: ClienteDB | null, articulo: PedidoTraer["articulo"]): PedidoTraer => ({
     clienteCodigo: cliente ? Number(cliente.zomatik_codigo) : null, articulo, depositoPlanta: planta.deposito, nombrePlanta: planta.name, remito: o.remito ?? null,
   })
-  // Otro depósito que es de otra planta: se dice cuál es la planta de la NP (el texto de siempre si no es de ninguna)
+  // Otro depósito que es de otra planta: se dice cuál es la planta de la NP, o que ahí las NP van a mano si esa planta
+  // tiene la llave apagada (el texto de siempre si no es de ninguna)
   const rechazo = (ev: Extract<EvaluacionTraida, { ok: false }>): ResultadoTraer => {
     if (ev.motivo === "otro_deposito") {
       const deLaNp = plantaDelDepositoNp(listaPlantas, leida.campos.deposito)
-      if (deLaNp && deLaNp.id !== planta.id) return no("otro_deposito", MSJ_TRAER.otro_deposito_planta(deLaNp.name, planta.name))
+      const texto = msjOtroDepositoPlanta(deLaNp ? { id: deLaNp.id, name: deLaNp.name, activo: !!llaveDe(deLaNp) } : null, planta)
+      if (texto) return no("otro_deposito", texto)
     }
     return no(ev.motivo, ev.error)
   }
