@@ -26,7 +26,8 @@ todavía no eligió el tipo de NP, el pedido pasa a «NP de un proyecto» con el
 NP», etc.). La propuesta automática avisa con `onCambio(v, true)` y no cuenta como elección.
 
 Si la persona cambia la obra (o el cliente) y el proyecto lo había puesto el bloque solo, se pasa al proyecto de la obra
-nueva o vuelve a «NP nueva»; nunca queda el proyecto de otra obra.
+nueva o vuelve a «NP nueva»; nunca queda el proyecto de otra obra. Si falla la consulta de proyectos, lo mismo que una
+obra sin proyecto: el proyecto que había puesto el bloque solo vuelve a «NP nueva».
 
 **Al editar** no cambia nada: como hasta ahora, solo el proyecto guardado en la obra y solo si el pedido no tiene
 elección guardada.
@@ -42,6 +43,15 @@ elección guardada.
 
 «La obra está vinculada al {número} «{obra}». Elegiste {otro número} «{otra obra}».»
 
+### 4. Aviso de NP con saldo también con «NP de un proyecto»
+
+El aviso «NP con saldo sin remitir» (30/11, `np-aviso-saldo`) aparece también con «NP de un proyecto» y el proyecto
+elegido, pero solo con las NP con saldo **de nuestra base de ese mismo proyecto** (`zomatik_np.proyecto_codigo`): para no
+generar otra NP del proyecto teniendo una con m³ libres. Título: «Este proyecto ya tiene NP con saldo sin remitir.
+¿Usarla?». Las pendientes de Zomatik (copia nocturna) no se muestran en ese caso: no se sabe de qué proyecto son. Con
+«NP nueva», igual que antes. Para esto, la lista de NP con saldo (`npsConSaldo`, `/api/zomatik/np/saldos`) devuelve
+también `proyecto_codigo` (columna que ya existía; sin cambios de base).
+
 ### Cuándo se muestran los avisos
 
 Las mismas condiciones que el aviso de NP con saldo: llave de la planta prendida, elección leída, no solo lectura, con
@@ -53,6 +63,8 @@ cliente y la obra, no se avisa nada (no se muestra lo del cliente u obra anterio
 - `lib/zomatik/np-aviso-proyecto.ts`: `proyectoDeLaObra`, `propuestaDeProyecto`, `avisoProyectoNp`, `textoProyecto`.
 - `components/zomatik/np-bloque.tsx`: usa la propuesta y muestra el aviso; nuevas props `clienteNombre` y `alta`;
   `onCambio(v, auto?)`.
+- `lib/zomatik/np-aviso-saldo.ts` y `components/zomatik/np-aviso-saldo.tsx`: el aviso de NP con saldo con proyecto.
+- `lib/zomatik/np-servidor.ts` y `lib/zomatik/np-cliente.ts`: `proyecto_codigo` en la NP con saldo.
 - `components/dispatch-scheduling.tsx`: pasa `clienteNombre` y `alta`; lo elegido a mano en el bloque marca «¿Qué NP?»
   como contestado.
 
@@ -64,4 +76,6 @@ cliente y la obra, no se avisa nada (no se muestra lo del cliente u obra anterio
 - Alta, cambia a una obra sin proyecto: vuelve a «NP nueva» (y el aviso del cliente, si tiene proyectos).
 - Proyecto B elegido en una obra vinculada al A: aviso con los dos.
 - Editar un pedido: la elección no cambia sola (salvo el caso de antes: sin elección guardada y proyecto guardado en la obra).
+- Con «NP de un proyecto» y una NP con saldo de ese proyecto: aviso «Este proyecto ya tiene NP con saldo…»; con NP de
+  otro proyecto o de lista, no.
 - Ningún aviso frena el guardado.

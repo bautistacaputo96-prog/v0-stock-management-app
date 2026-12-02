@@ -168,7 +168,18 @@ export function NpBloque({
           onCambio({ tipo: "nueva", proyecto_codigo: null, tope_m3: null, np_id: null }, true)
         }
       })
-      .catch(() => vivo && setProyectos([]))
+      .catch(() => {
+        if (!vivo) return
+        setProyectos([])
+        setObraProyecto(null)
+        // Sin la lista no se sabe el proyecto de esta obra: si el elegido lo había puesto el bloque solo (de otra obra o
+        // cliente), vuelve a «NP nueva» (misma regla que una obra sin proyecto)
+        const p = propuestaDeProyecto({ proponer: proponerRef.current, alta: !!alta, valor: valorRef.current, proyectos: [], obraProyecto: null, propuestoAntes: propuesto.current })
+        if (p?.tipo === "nueva") {
+          propuesto.current = null
+          onCambio({ tipo: "nueva", proyecto_codigo: null, tope_m3: null, np_id: null }, true)
+        }
+      })
     return () => {
       vivo = false
     }
@@ -330,6 +341,7 @@ export function NpBloque({
           clientId={clientId}
           formulaId={formulaId}
           plantId={plantId}
+          proyectoCodigo={valor.tipo === "proyecto" ? valor.proyecto_codigo : null}
           saldos={saldos}
           deshabilitado={deshabilitado}
           trayendo={trayendoAviso}

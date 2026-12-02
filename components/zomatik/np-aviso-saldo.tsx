@@ -7,15 +7,19 @@
  *     «Traer NP de Zomatik» (lee la NP y controla cliente y artículo) y la deja elegida. De estas no se saben ni el
  *     artículo ni los m³.
  * Es informativo: nunca frena el guardado. Si una consulta falla, lo de esa consulta no se muestra.
+ * Con «NP de un proyecto» (02/12): solo las NP del sistema de ese proyecto; las pendientes de Zomatik no (no se sabe de
+ * qué proyecto son).
  */
 import { useEffect, useState } from "react"
 import { cargarNpPendientesZomatik, cargarNpSaldos, type NpSaldo } from "@/lib/zomatik/np-cliente"
 import { candidatosAvisoNp, textoCandidato, type CandidatoAvisoNp, type NpPendienteZomatik } from "@/lib/zomatik/np-aviso-saldo"
 
-export function NpAvisoSaldo({ clientId, formulaId, plantId, saldos, deshabilitado, trayendo, onUsarSistema, onUsarZomatik }: {
+export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, saldos, deshabilitado, trayendo, onUsarSistema, onUsarZomatik }: {
   clientId: string
   formulaId: string
   plantId?: string
+  /** Con «NP de un proyecto»: el proyecto elegido (solo sus NP del sistema). */
+  proyectoCodigo?: number | null
   /** Con fórmula: la lista "con saldo" del bloque (mismo cliente, artículo y planta). Sin fórmula, se pide acá. */
   saldos: NpSaldo[] | null
   deshabilitado?: boolean
@@ -51,15 +55,16 @@ export function NpAvisoSaldo({ clientId, formulaId, plantId, saldos, deshabilita
     }
   }, [clientId])
 
-  // Otro cliente, fórmula o planta: se vuelve a avisar
+  // Otro cliente, fórmula, planta o proyecto: se vuelve a avisar
   useEffect(() => {
     setDescartado(false)
     setErrores({})
-  }, [clientId, formulaId, plantId])
+  }, [clientId, formulaId, plantId, proyectoCodigo])
 
   const sistema = formulaId ? saldos : propios
-  if (descartado || sistema === null || zomatik === null) return null
-  const { lista, resto } = candidatosAvisoNp({ sistema, zomatik, formulaId: formulaId || null })
+  // Con proyecto no se usan las pendientes de Zomatik: no hace falta esperarlas
+  if (descartado || sistema === null || (zomatik === null && !proyectoCodigo)) return null
+  const { lista, resto } = candidatosAvisoNp({ sistema, zomatik: zomatik ?? [], formulaId: formulaId || null, proyectoCodigo: proyectoCodigo ?? null })
   if (!lista.length) return null
 
   async function usarZomatik(c: CandidatoAvisoNp) {
@@ -70,7 +75,7 @@ export function NpAvisoSaldo({ clientId, formulaId, plantId, saldos, deshabilita
 
   return (
     <div className="space-y-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900">
-      <p className="font-medium">Este cliente tiene NP con saldo sin remitir. ¿Usarla?</p>
+      <p className="font-medium">{proyectoCodigo ? "Este proyecto ya tiene NP con saldo sin remitir. ¿Usarla?" : "Este cliente tiene NP con saldo sin remitir. ¿Usarla?"}</p>
       {lista.map((c) => {
         const ocupado = !!trayendo
         const sinFormula = c.origen === "zomatik" && !formulaId

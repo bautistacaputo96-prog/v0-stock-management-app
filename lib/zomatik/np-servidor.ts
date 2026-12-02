@@ -1091,6 +1091,7 @@ export async function npsConSaldo(o: { clientId?: string | null; formulaId?: str
       saldo_decision: x.saldo_decision ?? null, saldo_mensaje: x.saldo_mensaje ?? null, pendiente_desde: x.saldo_desde ?? x.updated_at ?? null, plant_id: x.plant_id ?? null, client_id: x.client_id ?? null, cliente: nombre.get(x.client_id || "") || null,
       formula_id: x.formula_id ?? null, formula: codigo.get(x.formula_id || "") || null, construction_site_id: o2?.construction_site_id ?? null, obra: o2?.construction_sites?.name ?? null,
       con_pedido_activo: sd.conPedidoActivo,
+      proyecto_codigo: x.proyecto_codigo ?? null,
       traida: esNpTraida(x.marca),
       remito: comprobanteDeNumero(x.numero) === "16" ? "X" : comprobanteDeNumero(x.numero) === "15" ? "R" : null,
     }
