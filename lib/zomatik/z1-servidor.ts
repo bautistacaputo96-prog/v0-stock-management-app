@@ -502,10 +502,12 @@ async function fibraParaRemito(sb: SB, r: { id: string; plant_id: string; np_id:
  * El bombeo que va en un remito (spec 2026-12-02, 6.6): solo con la llave del bombeo de la planta y un pedido con bomba
  * de arrastre de Rebucret. `bombeoDelRemito`: los primeros m³ van bombeados (mín(m³ del remito, bombeados del pedido −
  * lo ya remitido del pedido)) y las bombas, todas en el primer remito. "Ya remitido" = lo que llevaron los remitos
- * grabados del pedido (como `remitidoNp`), sin este. null = el remito como siempre (los renglones de bombeo en 0). Si
- * algo no se puede leer, null (el remito del hormigón sale igual).
+ * grabados del pedido, sin este, de forma conservadora (`bombeoRemitido`: uno del que no se sabe qué llevó cuenta como
+ * que llevó todo). null = el remito como siempre (los renglones de bombeo en 0). Si algo no se puede leer, `error`: el
+ * remito del hormigón sale igual y va un aviso (D8).
  */
-async function bombeoParaRemito(sb: SB, r: { id: string; plant_id: string; scheduled_dispatch_id: string | null; m3: number | string }, plantas: Record<string, PlantaNpDB>): Promise<{ clave: ClaveServicio; codigo: number; nombre: string; cantidad: number }[] | null> {
+type ServicioRemito = { clave: ClaveServicio; codigo: number; nombre: string; cantidad: number }
+async function bombeoParaRemito(sb: SB, r: { id: string; plant_id: string; scheduled_dispatch_id: string | null; m3: number | string }, plantas: Record<string, PlantaNpDB>): Promise<{ servicios: ServicioRemito[] } | { error: string } | null> {
   try {
     const cfg = bombeoDe(plantas[r.plant_id])
     if (!cfg || !r.scheduled_dispatch_id) return null
@@ -514,18 +516,20 @@ async function bombeoParaRemito(sb: SB, r: { id: string; plant_id: string; sched
     const pedido = bombeoDelPedido(ped as PedidoBombeo | null)
     if (!pedido) return null
     const [ya, { data: arts }] = await Promise.all([
-      bombeoRemitido(sb, "scheduled_dispatch_id", r.scheduled_dispatch_id, r.id),
+      bombeoRemitido(sb, "scheduled_dispatch_id", r.scheduled_dispatch_id, r.id, true),
       sb.from("zomatik_articulos").select("codigo, nombre").in("codigo", [cfg.m3Articulo, cfg.arrastreArticulo]),
     ])
     const b = bombeoDelRemito({ pedido, m3Remito: Number(r.m3), yaRemitido: ya })
     const nombre = (codigo: number, porDefecto: string) => ((arts as { codigo: number; nombre?: string }[]) || []).find((a) => Number(a.codigo) === codigo)?.nombre || porDefecto
-    return [
-      { clave: "bombeo_m3", codigo: cfg.m3Articulo, nombre: nombre(cfg.m3Articulo, "m3 BOMBEADOS"), cantidad: b.m3 },
-      { clave: "bomba_arrastre", codigo: cfg.arrastreArticulo, nombre: nombre(cfg.arrastreArticulo, "BOMBA DE ARRASTRE"), cantidad: b.unidades },
-    ]
+    return {
+      servicios: [
+        { clave: "bombeo_m3", codigo: cfg.m3Articulo, nombre: nombre(cfg.m3Articulo, "m3 BOMBEADOS"), cantidad: b.m3 },
+        { clave: "bomba_arrastre", codigo: cfg.arrastreArticulo, nombre: nombre(cfg.arrastreArticulo, "BOMBA DE ARRASTRE"), cantidad: b.unidades },
+      ],
+    }
   } catch (e) {
     console.error("[zomatik-z1] bombeo del remito", r.id, (e as Error)?.message)
-    return null
+    return { error: (e as Error)?.message || "no se pudo leer el bombeo del pedido" }
   }
 }
 
@@ -1003,7 +1007,14 @@ export async function procesarZ1(o: { usuario: string; inicio: number; pedidoId?
         // Si falla, la OF queda hecha y el remito se reintenta solo (no se repite la OF)
         const obs = observacionesRemito(r.marca, { patentes: r.patentes || "", remitos_papel: r.remitos_papel || "" }, d.obra)
         const fibraRm = await fibraParaRemito(sb, r, await plantasDeFibra())
-        const bombeoRm = await bombeoParaRemito(sb, r, await plantasDeFibra())
+        const bombeoCalc = await bombeoParaRemito(sb, r, await plantasDeFibra())
+        const bombeoRm = bombeoCalc && "servicios" in bombeoCalc ? bombeoCalc.servicios : null
+        /** Lo que llevó el remito de bombeo (0 si no fue): para el próximo remito del pedido y el piso del ajuste. */
+        const guardarBombeoRemito = async (b: { m3: number; unidades: number }) => {
+          const { error: eb } = await sb.from("zomatik_remitos").update({ bombeo_m3: b.m3, bomba_unidades: b.unidades } as never).eq("id", r.id)
+          if (eb) console.error("[zomatik-z1] bombeo del remito", r.id, eb.message)
+        }
+        const cantRm = (xs: { clave: ClaveServicio; cantidad: number }[]) => ({ m3: xs.find((x) => x.clave === "bombeo_m3")?.cantidad ?? 0, unidades: xs.find((x) => x.clave === "bomba_arrastre")?.cantidad ?? 0 })
         const rm = await dep.robot.generarRemito(nav, {
           marca: r.marca, npCodigo: d.np.zomatik_codigo, comprobante: r.comprobante, deposito, fecha: String(r.fecha), m3: Number(r.m3),
           // Patente vacía, como hoy (29/10): las patentes van en observaciones
@@ -1045,18 +1056,23 @@ export async function procesarZ1(o: { usuario: string; inicio: number; pedidoId?
           continue
         }
         if (rm.estado !== "ok") {
+          // Se mandó Grabar y no se sabe cómo quedó (revisar, o un corte): se anota lo que se mandó de bombeo, así el
+          // próximo remito del pedido no repite la bomba (conservador)
+          if (rm.grabado && bombeoRm) await guardarBombeoRemito(cantRm(bombeoRm))
           await terminar(rm, "remito")
           continue
         }
         await guardarSi(sb, r.id, { estado: "ok", remito_estado: "ok", remito_numero: rm.numero, remito_codigo: rm.codigo, en_curso_desde: null, mensaje: null, paso: "ok", ok_at: new Date().toISOString(), proximo_intento: null })
-        const bombeoFue = { m3: rm.servicios?.find((x) => x.clave === "bombeo_m3")?.cantidad ?? 0, unidades: rm.servicios?.find((x) => x.clave === "bomba_arrastre")?.cantidad ?? 0 }
+        // Lo que llevó de bombeo: lo que dice el robot; si el remito apareció por su número después de un corte (el robot no
+        // sabe qué llevó), lo que se mandó (conservador: la bomba no se vuelve a mandar)
+        const bombeoFue = rm.servicios ? cantRm(rm.servicios) : bombeoRm ? cantRm(bombeoRm) : { m3: 0, unidades: 0 }
         await actividadNp(sb, { usuario: o.usuario, action: "crear", pedidoId: r.scheduled_dispatch_id, plantId: r.plant_id, referencia: ref, detalle: { "Qué pasó": `Remito en Zomatik: ${rm.numero}`, "m³": r.m3, Camiones: r.patentes, ...(rm.fibraKg ? { Fibra: `${String(rm.fibraKg).replace(".", ",")} kg` } : {}), ...(bombeoFue.m3 > 0 || bombeoFue.unidades > 0 ? { Bombeo: textoBombeoNp(bombeoFue) } : {}) } })
         // El bombeo del remito (spec 2026-12-02, 6.6): lo que llevó (0 si no fue; para el próximo remito y el ajuste) y, si
         // no fue todo, un aviso UNA sola vez por NP (Actividad y mail). El remito ya salió igual (D8)
-        if (rm.servicios) {
-          const { error: eb } = await sb.from("zomatik_remitos").update({ bombeo_m3: bombeoFue.m3, bomba_unidades: bombeoFue.unidades } as never).eq("id", r.id)
-          if (eb) console.error("[zomatik-z1] bombeo del remito", r.id, eb.message)
-        }
+        if (rm.servicios || bombeoRm) await guardarBombeoRemito(bombeoFue)
+        // No se pudo calcular el bombeo: el remito salió sin él (D8) y se avisa, una vez por NP
+        if (bombeoCalc && "error" in bombeoCalc)
+          await avisarBombeoNp(sb, avisarError, { npId: d.np.id, numero: d.np.numero, marca: r.marca, usuario: o.usuario, pedidoId: r.scheduled_dispatch_id, plantId: r.plant_id, titulo: "No se pudo calcular el bombeo del remito", mensaje: `No se pudo leer el bombeo del pedido (${bombeoCalc.error}): ${rm.numero || "el remito"} salió sin el bombeo. Remitilo (y facturalo) a mano en Zomatik si corresponde.`, lineas: [`${ref} · ${r.m3} m³ · ${r.fecha}${r.patentes ? ` · ${r.patentes}` : ""}`] })
         if (rm.serviciosAviso)
           await avisarBombeoNp(sb, avisarError, { npId: d.np.id, numero: d.np.numero, marca: r.marca, usuario: o.usuario, pedidoId: r.scheduled_dispatch_id, plantId: r.plant_id, titulo: rm.serviciosSinRenglon ? "La NP no tiene el bombeo" : "Remito sin todo el bombeo", mensaje: rm.serviciosAviso, lineas: [`${ref} · ${r.m3} m³ · ${r.fecha}${r.patentes ? ` · ${r.patentes}` : ""}`] })
         // La fibra del remito (spec 2026-11-25, 3.6): lo que llevó (para no bajar la NP de eso) y, si algo no entró o la NP

@@ -54,7 +54,7 @@ import { puedeVincularDesdePedido } from "@/lib/permisos"
 import { normalizarLocalidad } from "@/lib/geo-direccion"
 import { BOLSITA_FIBRA_KG, errorFibraKgM3, fibraKgM3, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
 import { FIBRA_AVISO_ULTIMOS, avisoPedidoSinFibra, type AvisoSinFibra } from "@/lib/fibra-aviso"
-import { AYUDA_BOMBA_UNIDADES, MSJ_FALTA_TIPO_BOMBA, bombeoDelPedido, errorBombaM3, errorBombaUnidades, m3BombeadosAlCambiar, numeroBomba, textoBombeo, textoBombeoNp } from "@/lib/bombeo"
+import { AYUDA_BOMBA_UNIDADES, bombeoDelPedido, bombeoParaGuardar, errorBombaUnidades, revisarBombaM3, faltanColumnasBombeo, m3BombeadosAlCambiar, numeroBomba, sinColumnasBombeo, textoBombeo, textoBombeoNp } from "@/lib/bombeo"
 
 type Plant = { id: string; name: string }
 type Client = { id: string; name: string; cuit?: string | null; construction_sites?: ConstructionSite[]; remito_tipo?: "R" | "X" | null; zomatik_codigo?: number | null }
@@ -261,6 +261,16 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     }
   }, [plants, newDispatchPlant])
   const [saving, setSaving] = useState(false)
+  // ¿La base tiene las columnas del bombeo (spec 2026-12-02, migración 202612021200)? null = todavía no se sabe (se
+  // asume que sí y, si al guardar faltan, se guarda sin ellas). Sin ellas, el formulario no pide el tipo de bomba
+  const [columnasBombeo, setColumnasBombeo] = useState<boolean | null>(null)
+  useEffect(() => {
+    let vivo = true
+    createClient().from("scheduled_dispatches").select("bomba_tipo").limit(1).then(({ error }: { error: { code?: string; message?: string } | null }) => {
+      if (vivo) setColumnasBombeo(!(error && (error.code === "42703" || /bomba_tipo/.test(error.message || ""))))
+    })
+    return () => { vivo = false }
+  }, [])
   const [cuitPrompt, setCuitPrompt] = useState("")
   const { toast } = useToast()
   // Fase 0c-1: permisos. Ajustar un pedido = programacion.editar, o cargar y que el pedido sea propio
@@ -306,6 +316,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   const sinFibraConfirmada = useRef<string | null>(null)
   // Formulario abierto en modo lectura (pedido ajeno sin permiso de editar)
   const soloLectura = !!editingDispatch && !ajustaPedido(editingDispatch)
+  // Bombeo (spec 2026-12-02): al editar, el pedido trae las columnas si la base las tiene (se lee con "*")
+  const hayColumnasBombeo = columnasBombeo !== false && (!editingDispatch || "bomba_tipo" in editingDispatch)
   // Fase 2: viajes, solo para los usuarios con el interruptor de funciones nuevas
   const ve = useFuncionesNuevas()
   // Zomatik Z2: NP de los pedidos de la semana y la llave de cada planta (apagada = "se carga a mano")
@@ -634,7 +646,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       bomba_hora: dispatch.bomba_hora ? format(parseISO(dispatch.bomba_hora), "HH:mm") : "",
       bomba_tipo: dispatch.bomba_tipo || "",
       bomba_unidades: dispatch.bomba_unidades != null ? String(dispatch.bomba_unidades) : "",
-      bomba_m3: dispatch.bomba_m3 != null ? String(dispatch.bomba_m3) : "",
+      // Sin m³ bombeados guardados (null = todos los del pedido): los del pedido
+      bomba_m3: dispatch.bomba_m3 != null ? String(dispatch.bomba_m3) : dispatch.bomba_tipo ? String(dispatch.quantity_m3) : "",
       m3_por_viaje: dispatch.m3_por_viaje != null ? String(dispatch.m3_por_viaje) : "8",
       espaciado_min: dispatch.espaciado_min != null ? String(dispatch.espaciado_min) : "",
       viaje_min: dispatch.viaje_min != null ? String(dispatch.viaje_min) : "",
@@ -718,16 +731,14 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       return
     }
     // Bombeo (spec 2026-12-02): con "Rebucret la contrata", el tipo de bomba es obligatorio (también en los pedidos de
-    // antes, al abrirlos y guardar); con arrastre, las bombas a cobrar (0 a 3); con tipo, los m³ bombeados (≤ m³ del pedido)
-    if (form.metodo_descarga === "bomba" && form.bomba_la_pone === "rebucret") {
-      const errBomba = !form.bomba_tipo
-        ? MSJ_FALTA_TIPO_BOMBA
-        : (form.bomba_tipo === "arrastre" ? errorBombaUnidades(form.bomba_unidades) : null) || errorBombaM3(form.bomba_m3, parseFloat(form.quantity_m3))
-      if (errBomba) {
-        toast({ title: "Revisá la bomba", description: errBomba, variant: "destructive" })
-        return
-      }
+    // antes, al abrirlos y guardar); con arrastre, las bombas a cobrar (0 a 3); con tipo, los m³ bombeados (≤ m³ del
+    // pedido; null = todos). Sin las columnas en la base (sin la migración) no se pide ni se manda nada
+    const bombeoGuardar = bombeoParaGuardar(form, parseFloat(form.quantity_m3) || 0, editingDispatch ? (editingDispatch as unknown as Record<string, unknown>) : null, hayColumnasBombeo)
+    if ("error" in bombeoGuardar) {
+      toast({ title: "Revisá la bomba", description: bombeoGuardar.error, variant: "destructive" })
+      return
     }
+    if (bombeoGuardar.aviso) toast({ title: "Bomba", description: bombeoGuardar.aviso })
     // Precio por m³ de la NP: 0 o negativo no deja guardar
     const precioNp = precioParaEnviar(npPrecio)
     if ("error" in precioNp) {
@@ -798,21 +809,10 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
         bomba_empresa_id: conBomba && form.bomba_la_pone === "rebucret" ? form.bomba_empresa_id || null : null,
         bomba_hora: conBomba ? new Date(`${form.arrival_date}T${form.bomba_hora || form.arrival_time}:00`).toISOString() : null,
       }
-      // Bombeo en la NP (spec 2026-12-02): el tipo solo con bomba + Rebucret; las bombas solo con arrastre; los m³ bombeados
-      // con bomba + Rebucret + tipo. Con descarga directa o "La trae el cliente", las tres en null. Se mandan SOLO si
-      // cambiaron (como el remito): sin la migración el pedido se sigue guardando
-      const conBombaRebucret = conBomba && form.bomba_la_pone === "rebucret"
-      const r3b = (n: number | null) => (n === null ? null : Math.round(n * 1000) / 1000)
-      const bombeoNuevo = {
-        bomba_tipo: conBombaRebucret && form.bomba_tipo ? form.bomba_tipo : null,
-        bomba_unidades: conBombaRebucret && form.bomba_tipo === "arrastre" ? numeroBomba(form.bomba_unidades) : null,
-        bomba_m3: conBombaRebucret && form.bomba_tipo ? r3b(numeroBomba(form.bomba_m3)) : null,
-      }
-      const mismo = (a: unknown, b: unknown) => (a ?? null) === (b ?? null) || (a != null && b != null && typeof b === "number" && Math.abs(Number(a) - b) < 0.0005)
-      const datosBombeo = Object.fromEntries(
-        Object.entries(bombeoNuevo).filter(([k, v]) => (editingDispatch ? !mismo((editingDispatch as Record<string, unknown>)[k], v) : v != null)),
-      )
-      const textoBombaForm = textoBombeo({ metodo_descarga: form.metodo_descarga, bomba_la_pone: form.bomba_la_pone, ...bombeoNuevo })
+      // Bombeo en la NP (spec 2026-12-02): las columnas que cambiaron (`bombeoParaGuardar`). Si la base no las tiene (sin la
+      // migración), se vuelve a guardar sin ellas (`faltanColumnasBombeo`): el pedido nunca deja de guardarse por el bombeo
+      const datosBombeo = bombeoGuardar.datos
+      const textoBombaForm = textoBombeo({ metodo_descarga: form.metodo_descarga, bomba_la_pone: form.bomba_la_pone, ...bombeoGuardar.valores, quantity_m3: parseFloat(form.quantity_m3) || 0 })
       // Fase 2: m³ por camión y espaciado (solo los manda quien tiene el interruptor; si no, quedan como estaban)
       const datosFase2 = ve
         ? {
@@ -829,7 +829,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
 
       if (editingDispatch) {
         // Editar despacho existente
-        const { error } = await supabase.from("scheduled_dispatches").update({
+        const cambiosPedido = {
           plant_id: plantToUse,
           client_id: form.client_id,
           construction_site_id: form.construction_site_id,
@@ -846,7 +846,12 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
           ...datosBombeo,
           ...datosFase2,
           ...datosFase3,
-        } as any).eq("id", editingDispatch.id)
+        }
+        let { error } = await supabase.from("scheduled_dispatches").update(cambiosPedido as any).eq("id", editingDispatch.id)
+        if (error && faltanColumnasBombeo(error)) {
+          setColumnasBombeo(false)
+          ;({ error } = await supabase.from("scheduled_dispatches").update(sinColumnasBombeo(cambiosPedido) as any).eq("id", editingDispatch.id))
+        }
         if (error) {
           toast({ title: "Error", description: "No se pudo actualizar", variant: "destructive" })
           setSaving(false)
@@ -869,7 +874,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
             formula: codigoForm(editingDispatch.formula_id), camion: patente(editingDispatch.mixer_id), m3: Number(editingDispatch.quantity_m3),
             llegada: hora(editingDispatch.scheduled_arrival_time), descarga: editingDispatch.metodo_descarga || "", fibra: editingDispatch.fiber_kg_per_m3 ?? "",
             urgente: editingDispatch.is_urgent, observaciones: editingDispatch.observations || "", finalidad: editingDispatch.finalidad || "",
-            remito: textoRemitoTipo(editingDispatch.remito_tipo || null), bomba: textoBombeo(editingDispatch),
+            remito: textoRemitoTipo(editingDispatch.remito_tipo || null), bomba: hayColumnasBombeo ? textoBombeo(editingDispatch) : "",
           },
           despues: {
             planta: plantNameById[plantToUse] || "-", cliente: nombreCli(form.client_id), obra: nombreObra(form.construction_site_id),
@@ -908,7 +913,11 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
           ...datosFase3,
         }
         // Se pide el id para Actividad (fase 0c-1) y para armar los viajes (fase 2)
-        const { data: creado, error } = await supabase.from("scheduled_dispatches").insert(fila as any).select("id").single()
+        let { data: creado, error } = await supabase.from("scheduled_dispatches").insert(fila as any).select("id").single()
+        if (error && faltanColumnasBombeo(error)) {
+          setColumnasBombeo(false)
+          ;({ data: creado, error } = await supabase.from("scheduled_dispatches").insert(sinColumnasBombeo(fila) as any).select("id").single())
+        }
         pedidoId = (creado as any)?.id || null
         if (error) {
           toast({ title: "Error", description: "No se pudo crear", variant: "destructive" })
@@ -1572,6 +1581,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                     setForm((f) => ({
                       ...f, ...(x.plant_id ? { plant_id: x.plant_id } : {}), client_id: x.client_id || "", construction_site_id: x.construction_site_id || "",
                       formula_id: x.formula_id || "", quantity_m3: String(x.libre),
+                      // Los m³ bombeados siguen a los del pedido si eran los mismos (spec 2026-12-02)
+                      bomba_m3: f.bomba_tipo ? m3BombeadosAlCambiar(f.bomba_m3, f.quantity_m3, String(x.libre)) : f.bomba_m3,
                       // NP traída de Zomatik: si el formulario no tiene R/X, el de la NP (NP → R, NP2 → X)
                       ...(remito && !f.remito_tipo ? { remito_tipo: remito } : {}),
                       ...(entrega ? { arrival_date: entrega } : {}),
@@ -1898,10 +1909,12 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                     </div>
                   </div>
                   {/* Bombeo en la NP (spec 2026-12-02): tipo, bombas a cobrar y m³ bombeados, solo con "Rebucret la contrata" */}
-                  {form.bomba_la_pone === "rebucret" && (() => {
+                  {form.bomba_la_pone === "rebucret" && hayColumnasBombeo && (() => {
                     const m3Ped = parseFloat(form.quantity_m3) || 0
                     const errU = form.bomba_tipo === "arrastre" ? errorBombaUnidades(form.bomba_unidades) : null
-                    const errM = form.bomba_tipo ? errorBombaM3(form.bomba_m3, m3Ped) : null
+                    // Un pedido viejo con más m³ bombeados que los del pedido no frena: al guardar quedan todos (con aviso)
+                    const revM = form.bomba_tipo ? revisarBombaM3(form.bomba_m3, m3Ped, editingDispatch?.bomba_m3 ?? null) : null
+                    const errM = revM && "error" in revM ? revM.error : null
                     const b = bombeoDelPedido({ metodo_descarga: "bomba", bomba_la_pone: "rebucret", bomba_tipo: form.bomba_tipo || null, bomba_unidades: numeroBomba(form.bomba_unidades), bomba_m3: numeroBomba(form.bomba_m3), quantity_m3: m3Ped })
                     const llaveBombeo = !!np.plantas[form.plant_id]?.bombeo
                     return (

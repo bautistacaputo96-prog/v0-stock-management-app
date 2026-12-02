@@ -160,7 +160,8 @@ export async function precioParaPedido(o: { formulaId: string; remito: string | 
       const { data: a } = await sb.from("zomatik_articulos").select("nombre").eq("codigo", articulo).maybeSingle()
       return { articulo, nombre: (a as { nombre?: string } | null)?.nombre || porDefecto, precio: out.lista ? await precioDeLista(sb, out.lista.codigo, articulo) : null }
     }
-    out.bombeo = { m3: await uno(o.bombeoArticulos.m3, "m3 BOMBEADOS"), arrastre: await uno(o.bombeoArticulos.arrastre, "BOMBA DE ARRASTRE") }
+    const [m3, arrastre] = await Promise.all([uno(o.bombeoArticulos.m3, "m3 BOMBEADOS"), uno(o.bombeoArticulos.arrastre, "BOMBA DE ARRASTRE")])
+    out.bombeo = { m3, arrastre }
   }
   if (!art) return { ...out, estado: "sin_vinculo" }
   if (!out.lista) return { ...out, estado: "sin_lista" }

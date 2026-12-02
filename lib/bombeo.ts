@@ -95,6 +95,29 @@ export function bombeoDelRemito(o: { pedido: Bombeo | null; m3Remito: number; ya
   }
 }
 
+/**
+ * Lo ya remitido de bombeo de un pedido, para el próximo remito (6.6), de forma conservadora: un remito grabado (o
+ * hecho a mano) del que no se sabe qué bombeo llevó (`bombeo_m3` nulo: un corte, uno "a mano", uno de antes de la llave)
+ * cuenta como si hubiera llevado bombeados todos sus m³ y la bomba: así nunca se cobra la bomba dos veces.
+ *   `contado`: el remito está grabado en Zomatik (remito ok o paso de remito grabado, como `remitidoNp`);
+ *   `aMano`: el remito lo hizo una persona (`remito_estado = 'a_mano'`).
+ */
+export function bombeoYaRemitido(filas: { m3: number | string | null; bombeo_m3: number | string | null; bomba_unidades: number | string | null; contado: boolean; aMano: boolean }[]): Bombeo {
+  let m3 = 0
+  let unidades = 0
+  for (const f of filas) {
+    if (!f.contado && !f.aMano) continue
+    if (f.bombeo_m3 === null || f.bombeo_m3 === undefined) {
+      m3 += Math.max(0, Number(f.m3) || 0)
+      unidades = Number.POSITIVE_INFINITY // no se sabe si llevó la bomba: no se vuelve a mandar
+      continue
+    }
+    m3 += Math.max(0, Number(f.bombeo_m3) || 0)
+    unidades += Math.max(0, Number(f.bomba_unidades) || 0)
+  }
+  return { m3: r3(m3), unidades: Number.isFinite(unidades) ? r2(unidades) : unidades }
+}
+
 /** ¿Cambia el bombeo? (con la tolerancia de las cantidades de Zomatik). */
 export function bombeoDistinto(a: Partial<Bombeo> | null | undefined, b: Partial<Bombeo> | null | undefined, tol = 0.001): boolean {
   return Math.abs((Number(a?.m3) || 0) - (Number(b?.m3) || 0)) > tol || Math.abs((Number(a?.unidades) || 0) - (Number(b?.unidades) || 0)) > tol
@@ -118,6 +141,79 @@ export function numeroBomba(v: unknown): number | null {
 export const MSJ_FALTA_TIPO_BOMBA = "Falta el tipo de bomba. Elegí si es de arrastre o pluma."
 export const MSJ_BOMBA_UNIDADES = `Las bombas a cobrar van de 0 a ${BOMBA_MAX_UNIDADES} por pedido (1 = un día; 1,5 = arma y desarma en el día).`
 export const AYUDA_BOMBA_UNIDADES = "1 por día. 1,5 si arma y desarma en el día. 0 si ya la cobra otro pedido de la misma obra ese día."
+
+/** Las columnas del bombeo en `scheduled_dispatches` (no existen hasta aplicar la migración 202612021200). */
+export const COLUMNAS_BOMBEO_PEDIDO = ["bomba_tipo", "bomba_unidades", "bomba_m3"] as const
+
+/**
+ * ¿El error de guardar el pedido es porque la base todavía no tiene las columnas del bombeo? (42703 "column does not
+ * exist" o PGRST204 "Could not find the '…' column" de PostgREST, nombrando alguna de las tres). Entonces se vuelve a
+ * guardar sin ellas: el pedido nunca deja de guardarse por el bombeo.
+ */
+export function faltanColumnasBombeo(e: unknown): boolean {
+  const x = e as { code?: string; message?: string } | null
+  if (!x || (x.code !== "42703" && x.code !== "PGRST204")) return false
+  return /bomba_(tipo|unidades|m3)/.test(String(x.message || ""))
+}
+
+/** La fila del pedido sin las columnas del bombeo (para volver a guardar sin la migración). */
+export function sinColumnasBombeo<T extends Record<string, unknown>>(fila: T): T {
+  const out = { ...fila }
+  for (const k of COLUMNAS_BOMBEO_PEDIDO) delete (out as Record<string, unknown>)[k]
+  return out
+}
+
+/**
+ * Los m³ bombeados que se guardan en el pedido. Iguales a los m³ del pedido = null ("todos": así siguen al pedido si
+ * Despacho o el plantista le cambian los m³). Más que el pedido: si ya estaban guardados así (un pedido viejo al que le
+ * bajaron los m³), no frena: quedan todos los del pedido, con un aviso; si los escribió la persona, error.
+ */
+export function revisarBombaM3(texto: unknown, m3Pedido: number, guardado?: number | string | null): { error: string } | { valor: number | null; aviso: string | null } {
+  const x = numeroEscrito(texto)
+  const m3 = Number(m3Pedido) || 0
+  if (x === null || !(x > 0)) return { error: errorBombaM3(texto, m3)! }
+  if (m3 > 0 && x > m3 + 0.0005) {
+    const g = guardado === null || guardado === undefined || guardado === "" ? null : Number(guardado)
+    if (g !== null && Math.abs(g - x) < 0.0005) return { valor: null, aviso: `Los m³ bombeados guardados (${textoNum(x)}) eran más que los m³ del pedido (${textoNum(m3)}): quedan todos los m³ del pedido.` }
+    return { error: errorBombaM3(texto, m3)! }
+  }
+  if (m3 > 0 && x >= m3 - 0.0005) return { valor: null, aviso: null }
+  return { valor: r3(x), aviso: null }
+}
+
+/** Lo del formulario del pedido que hace falta para el bombeo (los números, como texto). */
+export type FormBombeo = { metodo_descarga: string; bomba_la_pone: string; bomba_tipo: string; bomba_unidades: string; bomba_m3: string }
+
+/**
+ * Qué se guarda del bombeo al guardar el pedido en Programación (6.1):
+ *   - `hayColumnas` false (la base no tiene la migración): nada, y no se pide el tipo (el pedido se guarda como siempre);
+ *   - con bomba + "Rebucret la contrata": el tipo es obligatorio; con arrastre, las bombas (0 a 3); los m³ bombeados con
+ *     `revisarBombaM3` (null = todos los del pedido);
+ *   - con descarga directa o "La trae el cliente": las tres en null.
+ * `datos`: solo las columnas que cambiaron contra `antes` (el pedido guardado; en el alta, las que tienen valor).
+ * `valores`: las tres como quedan (para Actividad).
+ */
+export function bombeoParaGuardar(f: FormBombeo, m3Pedido: number, antes: Record<string, unknown> | null, hayColumnas: boolean):
+  { error: string } | { datos: Record<string, unknown>; valores: { bomba_tipo: string | null; bomba_unidades: number | null; bomba_m3: number | null }; aviso: string | null } {
+  const nada = { bomba_tipo: null, bomba_unidades: null, bomba_m3: null }
+  if (!hayColumnas) return { datos: {}, valores: nada, aviso: null }
+  let valores: { bomba_tipo: string | null; bomba_unidades: number | null; bomba_m3: number | null } = nada
+  let aviso: string | null = null
+  if (f.metodo_descarga === "bomba" && f.bomba_la_pone === "rebucret") {
+    if (f.bomba_tipo !== "arrastre" && f.bomba_tipo !== "pluma") return { error: MSJ_FALTA_TIPO_BOMBA }
+    if (f.bomba_tipo === "arrastre") {
+      const eu = errorBombaUnidades(f.bomba_unidades)
+      if (eu) return { error: eu }
+    }
+    const m = revisarBombaM3(f.bomba_m3, m3Pedido, (antes?.bomba_m3 as number | string | null | undefined) ?? null)
+    if ("error" in m) return m
+    aviso = m.aviso
+    valores = { bomba_tipo: f.bomba_tipo, bomba_unidades: f.bomba_tipo === "arrastre" ? numeroEscrito(f.bomba_unidades) : null, bomba_m3: m.valor }
+  }
+  const mismo = (a: unknown, b: unknown) => (a ?? null) === (b ?? null) || (a !== null && a !== undefined && b !== null && typeof b === "number" && Math.abs(Number(a) - b) < 0.0005)
+  const datos = Object.fromEntries(Object.entries(valores).filter(([k, v]) => (antes ? !mismo(antes[k], v) : v !== null)))
+  return { datos, valores, aviso }
+}
 
 /** Las bombas a cobrar: de 0 a 3, hasta 2 decimales, escrito entero. Vacío no vale. null = está bien. */
 export function errorBombaUnidades(v: unknown): string | null {
@@ -160,7 +256,7 @@ export function textoBombas(u: number): string {
 export function textoBombeo(p: PedidoBombeo | null | undefined): string {
   if (!p || p.metodo_descarga !== "bomba" || p.bomba_la_pone !== "rebucret" || !p.bomba_tipo) return ""
   const u = num(p.bomba_unidades)
-  const m = num(p.bomba_m3)
+  const m = num(p.bomba_m3) ?? num(p.quantity_m3) // null = todos los m³ del pedido
   return [p.bomba_tipo, p.bomba_tipo === "arrastre" && u !== null ? `${textoNum(u)} ${u === 1 ? "bomba" : "bombas"}` : null, m !== null ? `${textoNum(m)} m³` : null].filter(Boolean).join(" · ")
 }
 
@@ -184,11 +280,14 @@ export const MSJ_NP_SIN_BOMBEO = "La NP de este pedido no tiene el bombeo: agreg
 /**
  * ¿Mostrar el aviso de la NP sin bombeo? Con la llave del bombeo de la planta, un pedido que lleva bombeo y NP suyas ya
  * en Zomatik sin ningún renglón de bombeo del sistema (NP con saldo, de antes de prender la llave o que no se pudo
- * editar). Si alguna NP del pedido tiene bombeo (el pedido repartido en dos NP), no avisa: lo controla el remito.
+ * editar). Si alguna NP del pedido tiene bombeo (el pedido repartido en dos NP), no avisa: lo controla el remito. Las NP
+ * traídas de Zomatik no cuentan (sus renglones no se conocen).
  */
-export function npSinBombeo(estado: { bombeo?: boolean; nps?: { estado: string; bombeo_m3?: number | null; bomba_unidades?: number | null }[] } | null | undefined, pedido: PedidoBombeo | null | undefined): boolean {
+export function npSinBombeo(estado: { bombeo?: boolean; nps?: { estado: string; traida?: boolean; bombeo_m3?: number | null; bomba_unidades?: number | null }[] } | null | undefined, pedido: PedidoBombeo | null | undefined): boolean {
   const b = bombeoDelPedido(pedido)
   if (!estado?.bombeo || !b || !(b.m3 > 0 || b.unidades > 0)) return false
-  const ok = (estado.nps || []).filter((x) => x.estado === "ok")
+  // Una NP traída de Zomatik puede tener el bombeo que cargó el vendedor (el sistema no lo sabe): no se avisa por ella;
+  // si le falta, lo avisa el remito
+  const ok = (estado.nps || []).filter((x) => x.estado === "ok" && !x.traida)
   return ok.length > 0 && !ok.some((x) => Number(x.bombeo_m3) > 0 || Number(x.bomba_unidades) > 0)
 }
