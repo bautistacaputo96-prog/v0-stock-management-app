@@ -831,7 +831,9 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
       if (e1) throw e1
       el = { tipo, proyecto_codigo: proy, tope_m3: tope, np_id: npSaldo }
     }
-    if (proy && ped.construction_site_id) await sb.from("construction_sites").update({ zomatik_proyecto_codigo: proy } as never).eq("id", ped.construction_site_id)
+    // El proyecto queda guardado en la obra solo si la obra no tenía uno: elegir otro proyecto para un pedido no pisa el de la
+    // obra (02/12: un pedido de Pavimento contra el proyecto de Plateas dejó la obra con Plateas y el siguiente salió igual)
+    if (proy && ped.construction_site_id) await sb.from("construction_sites").update({ zomatik_proyecto_codigo: proy } as never).eq("id", ped.construction_site_id).is("zomatik_proyecto_codigo", null)
   }
 
   // Precio por m³ de la NP nueva (zomatik_np_precio, solo servidor): antes de planificar, así el robot ya lo encuentra
