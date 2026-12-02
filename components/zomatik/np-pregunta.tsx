@@ -13,7 +13,7 @@ import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 import { coincideBusqueda } from "@/lib/buscar-texto"
 import { cargarNpSaldos, traerNpDeZomatik, type EleccionNp, type NpSaldo } from "@/lib/zomatik/np-cliente"
-import { MSJ_TRAER, fechaDelPedidoPorNp, fechaEntregaPasada, numeroCompleto, numeroNpTipeado } from "@/lib/zomatik/np"
+import { MSJ_TRAER, fechaDelPedidoPorNp, fechaEntregaPasada, numeroCompleto, numeroNpTipeado, textoCandidata, type CandidataFormula } from "@/lib/zomatik/np"
 
 export type ProyectoAlta = { codigo: number; numero: string; obra: string | null; client_id: string; cliente: string; construction_site_id: string | null; saldo_m3: number | null; estimado: boolean }
 
@@ -43,7 +43,7 @@ export function NpPregunta({ valor, nombrePlanta, onNueva, onProyecto, onSaldo }
   const [buscar, setBuscar] = useState("")
   // Traer NP de Zomatik: buscando, lo que pasó (sin montos) y, si hace falta, qué fórmula
   const [trayendo, setTrayendo] = useState(false)
-  const [traida, setTraida] = useState<{ color: "gris" | "ambar" | "verde"; texto: string; avisos?: string[]; formulas?: { id: string; code: string }[]; datos?: string[] } | null>(null)
+  const [traida, setTraida] = useState<{ color: "gris" | "ambar" | "verde"; texto: string; avisos?: string[]; formulas?: CandidataFormula[]; datos?: string[] } | null>(null)
 
   useEffect(() => {
     if (tipo !== "proyecto" || proyectos) return
@@ -132,7 +132,7 @@ export function NpPregunta({ valor, nombrePlanta, onNueva, onProyecto, onSaldo }
           {traida.datos?.map((d) => <span key={d} className="text-muted-foreground">{d}</span>)}
           {traida.avisos?.length ? <span className="text-muted-foreground">{traida.avisos.join(" · ")}</span> : null}
           {traida.formulas?.map((f) => (
-            <button key={f.id} type="button" disabled={trayendo} onClick={() => traer(f.id)} className="rounded border px-2 py-0.5 hover:bg-muted/50">{f.code}</button>
+            <button key={f.id} type="button" disabled={trayendo} onClick={() => traer(f.id)} className="rounded border px-2 py-0.5 hover:bg-muted/50">{textoCandidata(f)}</button>
           ))}
         </div>
       )}

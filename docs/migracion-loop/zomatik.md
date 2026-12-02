@@ -2202,5 +2202,10 @@ fórmula.
   la NP si no pasó. La lista de NP con saldo muestra todas las plantas.
 - **Abajo (bloque de la NP), con el cliente:** ya no pide la fórmula; si falta, toma planta y fórmula de la NP.
 - Con fórmula elegida y al editar, todo como en 28. Sin cambios de base.
+- **NP con más de un hormigón** (spec, sección 11): «¿Qué fórmula?» trae el artículo y los m³ de cada renglón; con
+  candidatas de más de un artículo pregunta «La NP tiene más de un hormigón: ¿cuál programás?». Si la fórmula elegida no
+  está en la NP leída de Zomatik pero otras de la planta sí: «La NP no tiene {fórmula}. ¿Programás alguno de estos?» con
+  botones que cambian la fórmula del pedido y vuelven a buscar. Una NP ya registrada en el sistema se sigue usando para
+  un solo hormigón (sin candidatas).
 - Descartado: deducir la planta en el cliente reintentando con la otra planta (dos lecturas de Zomatik, y la regla
   quedaría en la pantalla y no en el servidor); y que la planta por defecto mande (es la causa del problema).

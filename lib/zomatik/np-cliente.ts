@@ -4,7 +4,7 @@
  * Nunca habla con Zomatik: todo pasa por /api/zomatik/np (servidor, con la llave de la planta).
  */
 import { useCallback, useEffect, useRef, useState } from "react"
-import { MSJ_TRAER, type ControlDespacho, type EstadoNp, type ModoNp, type MotivoTraer, type TipoNp } from "@/lib/zomatik/np"
+import { MSJ_TRAER, type CandidataFormula, type ControlDespacho, type EstadoNp, type ModoNp, type MotivoTraer, type TipoNp } from "@/lib/zomatik/np"
 import type { EstadoCliente, EstadoFormula, HitArticuloVincular, HitClienteVincular } from "@/lib/zomatik/vincular-servidor"
 import type { NpPendienteZomatik } from "@/lib/zomatik/np-aviso-saldo"
 
@@ -105,7 +105,7 @@ async function json(r: Response) {
 /** Lo que contesta "Buscar" de Traer NP de Zomatik (sin montos). `motivo` = el código de 3.3 (o "sin_conexion"). */
 export type RespuestaTraer =
   | { ok: true; yaEstaba: boolean; np: NpSaldo; remito: "R" | "X"; avisos: string[] }
-  | { ok: false; motivo: MotivoTraer | "datos"; error: string; elegirFormula?: { id: string; code: string }[] }
+  | { ok: false; motivo: MotivoTraer | "datos"; error: string; elegirFormula?: CandidataFormula[] }
 
 /** "Buscar" la NP por su número en Zomatik (60 s como mucho). Lo que no responde: "Sin conexión". La planta, solo si ya
  *  hay fórmula (sin planta, el servidor la saca de la fórmula o del depósito de la NP). */

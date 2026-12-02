@@ -275,3 +275,36 @@ fórmula.
 - Descartado: deducir la planta en el cliente reintentando con la otra planta (dos lecturas de Zomatik, y la regla
   quedaría en la pantalla y no en el servidor); y que la planta por defecto mande (es la causa del problema).
 ```
+
+## 11. NP con más de un hormigón (agregado 02/12, pedido de Bautista)
+
+«Tiene que buscar la NP y si hay 2 artículos ver cuál programar la persona que está programando.» Caso: una NP de Canning
+con dos hormigones (por ejemplo 108 m³ de un H21 y 66 m³ de un H30), los m³ bombeados y la bomba. El artículo del H21
+tiene dos fórmulas vinculadas en Canning y el del H30, una. Quien programa había elegido una fórmula de otro artículo y le
+salía «Es de otro hormigón» sin salida.
+
+1. **«¿Qué hormigón?» con m³.** Cuando el servidor contesta `elegir_formula`, cada item de `elegirFormula` trae además
+   `articulo` y `m3` (los del renglón de la NP): `CandidataFormula = { id, code, articulo, m3 }` (`candidatasDeNp`, en
+   `lib/zomatik/np.ts`, ordenadas por código). Los renglones que no son de ninguna fórmula de la planta (bombeo, bomba)
+   no son candidatas (como antes). Texto (`msjElegirFormula`): «La NP tiene más de un hormigón: ¿cuál programás?» si las
+   candidatas son de más de un artículo; si son todas del mismo, «¿Qué fórmula?» (como antes). Los botones, arriba
+   (`np-pregunta.tsx`) y abajo (`np-bloque.tsx`), dicen la fórmula, el artículo si es otro texto y los m³
+   (`textoCandidata`): «H21-612-15 B · H21-620-15 B (CAN) · 108 m³». La fórmula va en el botón porque un artículo puede
+   tener dos fórmulas (si no, dos botones dirían lo mismo).
+2. **Fórmula elegida que no está en la NP.** Si `evaluarNpTraida` da `otro_articulo` con la NP **leída de Zomatik** y la NP
+   tiene renglones de otras fórmulas de la planta del pedido, el servidor contesta `otro_articulo` con `elegirFormula`
+   (las mismas candidatas, sin la elegida) y el texto `MSJ_TRAER.no_tiene_formula(código de la fórmula)`: «La NP no tiene
+   {fórmula}. ¿Programás alguno de estos?». Sin candidatas, el texto de siempre («Es de otro hormigón: …»).
+   - En el bloque (alta y edición), el botón cambia la fórmula del pedido (prop `onCambiarFormula`; acá sí pisa la
+     fórmula, porque la eligió quien programa con el botón) y vuelve a buscar con esa fórmula. Las candidatas son de la
+     planta del pedido, así que la planta no cambia. La línea de la búsqueda no se borra por ese cambio.
+   - No se registra nada en `zomatik_np` hasta la búsqueda con la fórmula final (como antes).
+   - El orden de los controles no cambia: `otro_articulo` se evalúa antes que el depósito. Con una fórmula de Hudson y
+     una NP de Canning, las candidatas serían fórmulas de Hudson con artículos de Canning (normalmente ninguna): queda el
+     texto de siempre.
+3. **Límite: NP ya registrada en el sistema.** Si la NP ya está en `zomatik_np` con otra fórmula (`usarExistente` →
+   `npUsable` → `otro_articulo`), no cambia nada: una NP registrada se usa para un solo hormigón y no se ofrecen
+   candidatas (no se lee Zomatik).
+4. **Pruebas** (`zomatik-np-traer.test.mjs`): `candidatasDeNp`, `msjElegirFormula`, `textoCandidata`; `traerNp` con dos
+   hormigones (pregunta, m³, sin bombeo ni bomba, elegida se registra con sus m³), `otro_articulo` con candidatas,
+   `otro_articulo` sin candidatas (de otra planta, o solo bombeo y bomba) y la NP ya registrada con otra fórmula.

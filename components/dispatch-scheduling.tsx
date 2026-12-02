@@ -1929,6 +1929,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                 // mientras buscaba ya eligieron fórmula, no pisa nada (con el estado de ese momento)
                 onTraida={editingDispatch ? undefined : (x, r) => setForm((f) => completarConNpTraida(f, x, r))}
                 nombrePlanta={(id) => (id && plantNameById[id]) || "-"}
+                // «La NP no tiene … ¿Programás alguno de estos?»: el botón cambia la fórmula (alta y edición), como a mano
+                onCambiarFormula={(id) => setForm((f) => ({ ...f, formula_id: id }))}
                 pedidoId={editingDispatch?.id || null}
                 plantId={form.plant_id}
                 despachado={editingDispatch?.dispatched_m3 ?? null}

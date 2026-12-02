@@ -1220,6 +1220,10 @@ export const MSJ_TRAER = {
   otro_articulo: (articulo: string) => `Es de otro hormigón: ${articulo}.`,
   sin_formula: (planta: string, articulo: string) => `Ninguna fórmula de ${planta} está vinculada con ${articulo}.`,
   elegir_formula: "¿Qué fórmula?",
+  /** Las candidatas son de más de un artículo de la NP (02/12): quien programa elige cuál programa. */
+  elegir_hormigon: "La NP tiene más de un hormigón: ¿cuál programás?",
+  /** La fórmula elegida no está en la NP, pero la NP tiene renglones de otras fórmulas de la planta (02/12). */
+  no_tiene_formula: (formula: string) => `La NP no tiene ${formula}. ¿Programás alguno de estos?`,
   renglon_doble: (articulo: string) => `Tiene dos renglones de ${articulo}: no se puede traer.`,
   anulada: "Está anulada en Zomatik.",
   inactiva: "No está activa en Zomatik.",
@@ -1264,6 +1268,38 @@ export function plantaDelDepositoNp<P extends { id: string; name: string; zomati
   if (!Number.isFinite(n)) return null
   const de = plantas.filter((p) => p.zomatik_deposito !== null && p.zomatik_deposito !== undefined && Number(p.zomatik_deposito) === n)
   return de.length === 1 ? de[0] : null
+}
+
+/** Una fórmula que se puede programar con la NP: el artículo y los m³ de su renglón (sin montos). */
+export type CandidataFormula = { id: string; code: string; articulo: string; m3: number | null }
+
+/**
+ * Las fórmulas de la planta que tienen un renglón en la NP (02/12): cada una con el artículo y los m³ de ese renglón,
+ * por código. Los renglones que no son de ninguna fórmula (bombeo, bomba) no dan candidatas. `excepto`: la fórmula ya
+ * elegida (no se ofrece de nuevo).
+ */
+export function candidatasDeNp(
+  formulas: { id: string; code: string; zomatik_articulo_codigo: number | null }[],
+  renglones: { codigoArticulo: string; nombreArticulo: string; cantidad: number | null }[],
+  excepto: string | null = null,
+): CandidataFormula[] {
+  const out: CandidataFormula[] = []
+  for (const f of formulas) {
+    if (!f.zomatik_articulo_codigo || f.id === excepto) continue
+    const r = renglones.find((x) => esRenglonDe({ codigoArticulo: x.codigoArticulo, nombreArticulo: "" } as Renglon, { codigo: f.zomatik_articulo_codigo }))
+    if (r) out.push({ id: f.id, code: f.code, articulo: r.nombreArticulo || r.codigoArticulo, m3: r.cantidad ?? null })
+  }
+  return out.sort((a, b) => a.code.localeCompare(b.code))
+}
+
+/** La pregunta de las candidatas: de más de un artículo, «¿cuál programás?»; todas del mismo, «¿Qué fórmula?». */
+export function msjElegirFormula(c: CandidataFormula[]): string {
+  return new Set(c.map((x) => x.articulo)).size > 1 ? MSJ_TRAER.elegir_hormigon : MSJ_TRAER.elegir_formula
+}
+
+/** El texto del botón de una candidata: la fórmula, el artículo (si dice otra cosa) y los m³ del renglón. */
+export function textoCandidata(c: { code: string; articulo?: string | null; m3?: number | null }): string {
+  return [c.code, c.articulo && c.articulo !== c.code ? c.articulo : null, typeof c.m3 === "number" ? `${m3Txt(c.m3)} m³` : null].filter(Boolean).join(" · ")
 }
 
 /** La fecha de la NP como `yyyy-mm-dd` si es una fecha válida; si no, null. */

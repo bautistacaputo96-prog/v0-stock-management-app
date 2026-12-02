@@ -28,7 +28,7 @@ import { actualizarCopiaZomatik, cargarNpSaldos, leerPrecioNp, traerNpDeZomatik,
 import { NpChip } from "@/components/zomatik/np-chip"
 import { usePermisos } from "@/lib/current-user"
 import { puedeCon, puedeVincularDesdePedido } from "@/lib/permisos"
-import { MSJ_LISTA_SIN_REMITO, MSJ_PRECIO_INVALIDO, MSJ_TRAER, diferenciaConLista, esFaltaDeVinculo, precioDeTexto, precioValido, textoPrecio, type PrecioNpForm } from "@/lib/zomatik/np"
+import { MSJ_LISTA_SIN_REMITO, MSJ_PRECIO_INVALIDO, MSJ_TRAER, diferenciaConLista, esFaltaDeVinculo, precioDeTexto, precioValido, textoCandidata, textoPrecio, type CandidataFormula, type PrecioNpForm } from "@/lib/zomatik/np"
 import { fibraValida, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
 import { FibraNpAviso } from "@/components/despacho/fibra-np-aviso"
 import { NpAvisoSaldo } from "@/components/zomatik/np-aviso-saldo"
@@ -56,11 +56,11 @@ const OPCIONES = [
 ] as const
 
 /** Lo que pasó con el último "Buscar" (una línea): gris informativo, ámbar no se pudo, verde listo. Sin montos. */
-type EstadoBusqueda = { color: "gris" | "ambar" | "verde"; texto: string; avisos?: string[]; motivo?: string; formulas?: { id: string; code: string }[]; datos?: string[] }
+type EstadoBusqueda = { color: "gris" | "ambar" | "verde"; texto: string; avisos?: string[]; motivo?: string; formulas?: CandidataFormula[]; datos?: string[] }
 
 export function NpBloque({
   planta, clientId, siteId, formulaId, m3, valor, onCambio, onM3, soloLectura, estado, proponer, lista, fallo, fechaCambiada, moverFecha, onMoverFecha, faltan, onVincular,
-  precio, onPrecio, remito, onRemito, onFormula, pedidoId, plantId, despachado, fibraKgM3, onTraida, nombrePlanta,
+  precio, onPrecio, remito, onRemito, onFormula, pedidoId, plantId, despachado, fibraKgM3, onTraida, nombrePlanta, onCambiarFormula,
 }: {
   planta: PlantaNpResumen | undefined
   clientId: string
@@ -107,6 +107,9 @@ export function NpBloque({
   onTraida?: (np: NpSaldo, remito: "R" | "X") => void
   /** Nombre de una planta (para «Planta: …» cuando la NP traída cambia la planta del pedido). */
   nombrePlanta?: (id: string | null) => string
+  /** «La NP no tiene … ¿Programás alguno de estos?»: el botón tocado cambia la fórmula del pedido (alta y edición), como
+   *  si la cambiara a mano, y se vuelve a buscar con esa. */
+  onCambiarFormula?: (formulaId: string) => void
 }) {
   const { usuario } = usePermisos()
   const puedeVincular = puedeVincularDesdePedido(usuario) && !!onVincular
@@ -273,6 +276,17 @@ export function NpBloque({
     return null
   }
 
+  /** Un botón de las fórmulas que ofrece la búsqueda. `elegir_formula` (sin fórmula en el pedido): se busca con esa y,
+   *  si sale, `onTraida` la pone. `otro_articulo` (la fórmula del pedido no está en la NP): la fórmula del pedido pasa a
+   *  ser esa (la eligió quien programa) y se busca de nuevo; la línea de la búsqueda no se borra por ese cambio. */
+  function elegirCandidata(f: CandidataFormula) {
+    if (busqueda?.motivo === "otro_articulo" && onCambiarFormula) {
+      despuesDeTraer.current = { clientId, formulaId: f.id, plantId: plantId || "" }
+      onCambiarFormula(f.id)
+    }
+    buscarNp(undefined, f.id)
+  }
+
   /** «Usar esta NP» del aviso, una NP con saldo del sistema: se elige directo (sin fórmula en el pedido, la de la NP). */
   function usarDelAviso(c: CandidatoAvisoNp) {
     if (!c.np_id || deshabilitado) return
@@ -434,7 +448,7 @@ export function NpBloque({
               {busqueda.avisos?.length ? <span className="text-muted-foreground">{busqueda.avisos.join(" · ")}</span> : null}
               {(busqueda.motivo === "cliente_sin_vinculo" || busqueda.motivo === "formula_sin_vinculo") && botonVincular}
               {busqueda.formulas?.map((f) => (
-                <button key={f.id} type="button" disabled={buscando || deshabilitado} onClick={() => buscarNp(undefined, f.id)} className="rounded border px-2 py-0.5 hover:bg-muted/50">{f.code}</button>
+                <button key={f.id} type="button" disabled={buscando || deshabilitado} onClick={() => elegirCandidata(f)} className="rounded border px-2 py-0.5 hover:bg-muted/50">{textoCandidata(f)}</button>
               ))}
             </p>
           )}
