@@ -30,8 +30,10 @@ export type CandidatoAvisoNp = {
   formula: string | null
   /** m³ libres (null = no se sabe: las de Zomatik) */
   libre: number | null
-  /** true = mismo artículo que el pedido; null = no se sabe */
+  /** true = mismo artículo que el pedido; false = otro hormigón (solo se avisa); null = no se sabe */
   mismoArticulo: boolean | null
+  /** Lo que queda ya está facturado (01/12/2026: una NP pagada por adelantado con m³ sin remitir). */
+  facturada: boolean
   remito: "R" | "X" | null
 }
 
@@ -70,21 +72,28 @@ const soloDia = (s: string | null | undefined) => {
   return m ? m[1] : null
 }
 
+/** ¿La NP quedó con saldo y factura? Sale del mensaje del saldo ("Con factura F2 0001-…: se despacharon…"). */
+export const saldoFacturado = (mensaje: string | null | undefined) => /^con factura\b/i.test(String(mensaje ?? "").trim())
+
 /**
  * Las candidatas del aviso, ordenadas: primero las del mismo artículo (cuando se sabe), después las que no se sabe; dentro
  * de cada grupo, la más vieja primero. Con `formulaId`, `sistema` viene ya filtrada por artículo (como la pide el bloque
- * de la NP): son del mismo artículo. Una de Zomatik que ya está en `sistema` no se repite. Máximo `max`.
+ * de la NP): son del mismo artículo. `otras` = las demás NP con saldo del cliente en la planta (de cualquier hormigón): las
+ * que no están en `sistema` son de otro hormigón, van al final y solo se avisan. Una de Zomatik que ya está en el sistema
+ * no se repite. Máximo `max`.
  */
-export function candidatosAvisoNp(o: { sistema: NpSaldo[]; zomatik: NpPendienteZomatik[]; formulaId?: string | null; max?: number }): { lista: CandidatoAvisoNp[]; resto: number } {
+export function candidatosAvisoNp(o: { sistema: NpSaldo[]; otras?: NpSaldo[]; zomatik: NpPendienteZomatik[]; formulaId?: string | null; max?: number }): { lista: CandidatoAvisoNp[]; resto: number } {
   const todos: CandidatoAvisoNp[] = []
   const claves = new Set<string>()
-  for (const x of o.sistema) {
+  const delArticulo = new Set(o.sistema.map((x) => x.id))
+  const otras = o.formulaId ? (o.otras ?? []).filter((x) => !delArticulo.has(x.id)) : []
+  for (const x of [...o.sistema, ...otras]) {
     if (!(Number(x.libre) > 0.001) || x.saldo_decision === "devolver" || x.saldo_decision === "cerrada") continue
     const clave = claveNp(x.numero)
     if (clave) claves.add(clave)
     todos.push({
       origen: "sistema", numero: x.numero || "NP", fecha: soloDia(x.fecha_zomatik) || soloDia(x.fecha), np_id: x.id, formula_id: x.formula_id, formula: x.formula,
-      libre: Number(x.libre), mismoArticulo: o.formulaId ? true : null, remito: x.remito ?? null,
+      libre: Number(x.libre), mismoArticulo: o.formulaId ? delArticulo.has(x.id) : null, remito: x.remito ?? null, facturada: saldoFacturado(x.saldo_mensaje),
     })
   }
   for (const p of o.zomatik) {
@@ -92,7 +101,7 @@ export function candidatosAvisoNp(o: { sistema: NpSaldo[]; zomatik: NpPendienteZ
     if (!clave || claves.has(clave)) continue
     claves.add(clave)
     const c = comprobanteDeNumero(p.numero)
-    todos.push({ origen: "zomatik", numero: p.numero, fecha: soloDia(p.fecha), np_id: null, formula_id: null, formula: null, libre: null, mismoArticulo: null, remito: c === "16" ? "X" : c === "15" ? "R" : null })
+    todos.push({ origen: "zomatik", numero: p.numero, fecha: soloDia(p.fecha), np_id: null, formula_id: null, formula: null, libre: null, mismoArticulo: null, facturada: false, remito: c === "16" ? "X" : c === "15" ? "R" : null })
   }
   const rango = (c: CandidatoAvisoNp) => (c.mismoArticulo === true ? 0 : c.mismoArticulo === null ? 1 : 2)
   todos.sort((a, b) => rango(a) - rango(b) || (a.fecha ?? "9999").localeCompare(b.fecha ?? "9999") || a.numero.localeCompare(b.numero))
@@ -117,6 +126,6 @@ export const diaMes = (s: string | null | undefined) => {
 /** "NP2 0001-00001830 (10/02, H30-620-15 B (HUD), 46 m³ libres)" o "NP2 0001-00001830 del 10/02, pendiente en Zomatik". */
 export function textoCandidato(c: CandidatoAvisoNp): string {
   if (c.origen === "zomatik") return `${c.numero}${c.fecha ? ` del ${diaMes(c.fecha)}` : ""}, pendiente en Zomatik`
-  const partes = [diaMes(c.fecha), c.formula, c.libre !== null ? `${m3t(c.libre)} m³ libres` : ""].filter(Boolean)
+  const partes = [diaMes(c.fecha), c.formula, c.libre !== null ? `${m3t(c.libre)} m³ libres${c.facturada ? " ya facturados" : ""}` : ""].filter(Boolean)
   return `${c.numero}${partes.length ? ` (${partes.join(", ")})` : ""}`
 }
