@@ -102,21 +102,32 @@ export function bombeoDelRemito(o: { pedido: Bombeo | null; m3Remito: number; ya
  *   `contado`: el remito está grabado en Zomatik (remito ok o paso de remito grabado, como `remitidoNp`);
  *   `aMano`: el remito lo hizo una persona (`remito_estado = 'a_mano'`).
  */
-export function bombeoYaRemitido(filas: { m3: number | string | null; bombeo_m3: number | string | null; bomba_unidades: number | string | null; contado: boolean; aMano: boolean }[]): Bombeo {
+export function bombeoYaRemitido(filas: { m3: number | string | null; bombeo_m3: number | string | null; bomba_unidades: number | string | null; contado: boolean; aMano: boolean }[]): Bombeo & { sinDato: boolean; unidadesConocidas: number } {
   let m3 = 0
-  let unidades = 0
+  let conocidas = 0
+  let sinDato = false
   for (const f of filas) {
     if (!f.contado && !f.aMano) continue
     if (f.bombeo_m3 === null || f.bombeo_m3 === undefined) {
       m3 += Math.max(0, Number(f.m3) || 0)
-      unidades = Number.POSITIVE_INFINITY // no se sabe si llevó la bomba: no se vuelve a mandar
+      sinDato = true // no se sabe si llevó la bomba: no se vuelve a mandar
       continue
     }
     m3 += Math.max(0, Number(f.bombeo_m3) || 0)
-    unidades += Math.max(0, Number(f.bomba_unidades) || 0)
+    conocidas += Math.max(0, Number(f.bomba_unidades) || 0)
   }
-  return { m3: r3(m3), unidades: Number.isFinite(unidades) ? r2(unidades) : unidades }
+  return { m3: r3(m3), unidades: sinDato ? Number.POSITIVE_INFINITY : r2(conocidas), sinDato, unidadesConocidas: r2(conocidas) }
 }
+
+/**
+ * ¿El conteo conservador dejó afuera la bomba? (un remito anterior sin el dato del bombeo y, con lo que sí se sabe, la
+ * bomba del pedido todavía no se remitió). Entonces se avisa: hay que revisarlo a mano.
+ */
+export function bombaSinDato(pedido: Bombeo | null, ya: { sinDato: boolean; unidadesConocidas: number }): boolean {
+  return !!pedido && ya.sinDato && pedido.unidades - ya.unidadesConocidas > 0.001
+}
+
+export const MSJ_BOMBA_SIN_DATO = "La bomba no se remitió: un remito anterior no tiene el dato del bombeo. Revisalo a mano."
 
 /** ¿Cambia el bombeo? (con la tolerancia de las cantidades de Zomatik). */
 export function bombeoDistinto(a: Partial<Bombeo> | null | undefined, b: Partial<Bombeo> | null | undefined, tol = 0.001): boolean {
