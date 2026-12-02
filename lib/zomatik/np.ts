@@ -1200,6 +1200,7 @@ export type MotivoTraer =
   | "formula_sin_vinculo" | "otro_articulo" | "sin_formula" | "elegir_formula" | "renglon_doble" | "anulada" | "inactiva" | "sin_autorizar"
   | "otro_deposito" | "otro_remito" | "con_remitos" | "sin_m3" | "usada" | "otra_planta" | "cerrada" | "revisar" | "anulada_sistema"
   | "ajustandose" | "ocupado" | "zomatik" | "no_se_entiende" | "comprobantes_ilegibles" | "apagada" | "sin_conexion"
+  | "deposito_sin_planta"
 
 const m3Txt = (n: number) => String(Math.round(Number(n) * 1000) / 1000).replace(".", ",")
 
@@ -1214,16 +1215,26 @@ export const MSJ_TRAER = {
   ambigua: "Hay una NP y una NP2 con ese número: escribí NP o NP2 adelante.",
   otro_cliente: (razonSocial: string) => `Es de otro cliente: ${razonSocial.replace(/\.\s*$/, "")}.`,
   cliente_sin_vinculo: "El cliente no está vinculado con Zomatik.",
-  cliente_no_esta: (razonSocial: string) => `El cliente de la NP (${razonSocial}) no está en el sistema. Agregalo con «Traer de Zomatik».`,
+  cliente_no_esta: (razonSocial: string) => `El cliente de la NP (${razonSocial}) no está en el sistema: buscalo en «Cliente» y elegilo de Zomatik. Después buscá la NP de nuevo.`,
   formula_sin_vinculo: "La fórmula no está vinculada con un artículo de Zomatik.",
   otro_articulo: (articulo: string) => `Es de otro hormigón: ${articulo}.`,
   sin_formula: (planta: string, articulo: string) => `Ninguna fórmula de ${planta} está vinculada con ${articulo}.`,
   elegir_formula: "¿Qué fórmula?",
+  /** Segundo paso: el artículo elegido de la NP tiene más de una fórmula vinculada. */
+  con_que_formula: "¿Con qué fórmula?",
+  /** Las candidatas son de más de un artículo de la NP (02/12): quien programa elige cuál programa. */
+  elegir_hormigon: "La NP tiene más de un hormigón: ¿cuál programás?",
+  /** La fórmula elegida no está en la NP, pero la NP tiene renglones de otras fórmulas de la planta (02/12). */
+  no_tiene_formula: (formula: string) => `La NP no tiene ${formula}. ¿Programás alguno de estos?`,
   renglon_doble: (articulo: string) => `Tiene dos renglones de ${articulo}: no se puede traer.`,
   anulada: "Está anulada en Zomatik.",
   inactiva: "No está activa en Zomatik.",
   sin_autorizar: "Está sin autorizar en Zomatik: que la autorice un gerencial y buscala de nuevo.",
   otro_deposito: (deposito: string, planta: string) => `Es del depósito ${deposito} y el pedido es de ${planta}: corregilo en Zomatik.`,
+  /** El depósito de la NP es de otra planta (traer NP primero, 02/12). */
+  otro_deposito_planta: (deLaNp: string, delPedido: string) => `La NP es de ${deLaNp} y el pedido de ${delPedido}: cambiá la planta y la fórmula, o corregí la NP en Zomatik.`,
+  /** El depósito de la NP no es de ninguna planta (sin planta elegida, 02/12). */
+  deposito_sin_planta: (deposito: string) => `Es del depósito ${deposito}, que no es de ninguna planta: corregilo en Zomatik.`,
   otro_remito: (deLaNp: "R" | "X") => (deLaNp === "X" ? "Es NP2 (remito X) y el pedido dice R." : "Es NP (remito R) y el pedido dice X."),
   con_remitos: (remitos: string[]) => `Ya tiene remitos en Zomatik (${remitos.join(", ")}): por ahora no se puede traer.`,
   sin_m3: "No le quedan m³ en Zomatik.",
@@ -1242,8 +1253,157 @@ export const MSJ_TRAER = {
   no_se_entiende: "Zomatik mostró la NP de una forma que no se entiende. Avisale a Bautista.",
   comprobantes_ilegibles: "No se pudo saber si tiene remitos. Probá en un rato.",
   apagada: "NP: se carga a mano en Zomatik.",
+  /** Motivo `apagada` cuando la planta salió de la NP (su depósito o la fila del sistema) y tiene la llave apagada. */
+  apagada_planta: (planta: string) => `La NP es de ${planta}: ahí las NP se cargan a mano en Zomatik.`,
   sin_conexion: "Sin conexión.",
 } as const
+
+/**
+ * La planta de una NP por su depósito de Zomatik (`zomatik_np_config.deposito`: 113 Hudson, 116 Canning). Traer NP
+ * primero (02/12): sin fórmula elegida, la planta del pedido sale de acá. La ÚNICA planta con ese depósito; si no hay
+ * ninguna, el depósito viene vacío o hay más de una, null.
+ */
+export function plantaDelDepositoNp<P extends { id: string; name: string; zomatik_deposito: number | null }>(plantas: P[], deposito: unknown): P | null {
+  const d = String(deposito ?? "").trim()
+  if (!d) return null
+  const n = Number(d)
+  if (!Number.isFinite(n)) return null
+  const de = plantas.filter((p) => p.zomatik_deposito !== null && p.zomatik_deposito !== undefined && Number(p.zomatik_deposito) === n)
+  return de.length === 1 ? de[0] : null
+}
+
+/** Una fórmula que se puede programar con la NP: el artículo y los m³ de su renglón (sin montos). */
+export type CandidataFormula = { id: string; code: string; articulo: string; m3: number | null; articuloCodigo: string }
+
+/**
+ * Las fórmulas de la planta que tienen un renglón en la NP (02/12): cada una con el artículo y los m³ de ese renglón,
+ * por código. Los renglones que no son de ninguna fórmula (bombeo, bomba) no dan candidatas. `excepto`: la fórmula ya
+ * elegida (no se ofrece de nuevo).
+ */
+export function candidatasDeNp(
+  formulas: { id: string; code: string; zomatik_articulo_codigo: number | null }[],
+  renglones: { codigoArticulo: string; nombreArticulo: string; cantidad: number | null }[],
+  excepto: string | null = null,
+): CandidataFormula[] {
+  const out: CandidataFormula[] = []
+  for (const f of formulas) {
+    if (!f.zomatik_articulo_codigo || f.id === excepto) continue
+    const r = renglones.find((x) => esRenglonDe({ codigoArticulo: x.codigoArticulo, nombreArticulo: "" } as Renglon, { codigo: f.zomatik_articulo_codigo }))
+    if (r) out.push({ id: f.id, code: f.code, articulo: r.nombreArticulo || r.codigoArticulo, m3: r.cantidad ?? null, articuloCodigo: String(r.codigoArticulo ?? "").trim() })
+  }
+  return out.sort((a, b) => a.code.localeCompare(b.code))
+}
+
+/** ¿Puede correr «Buscar» del bloque? Con número, sin otra búsqueda en curso, editable y, si el pedido tiene fórmula,
+ *  con planta (la regla de la planta). Antes de cambiar la fórmula con un botón se mira esto: si no corre, no se cambia. */
+export function puedeBuscarNp(o: { numero: string; buscando: boolean; soloLectura?: boolean; formulaId?: string | null; plantId?: string | null }): boolean {
+  return !!o.numero.trim() && !o.buscando && !o.soloLectura && !(o.formulaId && !o.plantId)
+}
+
+/** El rechazo trae fórmulas para elegir: la pregunta va con sus botones (desde «Usar esta NP» del aviso, a la línea de la
+ *  búsqueda del bloque); nunca la pregunta sola. null si no trae. */
+export function candidatasParaElegir(r: { ok: boolean; elegirFormula?: CandidataFormula[] }): CandidataFormula[] | null {
+  return !r.ok && r.elegirFormula?.length ? r.elegirFormula : null
+}
+
+/** La pregunta de las candidatas: de más de un artículo, «¿cuál programás?»; todas del mismo, «¿Qué fórmula?». */
+export function msjElegirFormula(c: CandidataFormula[]): string {
+  return new Set(c.map((x) => x.articulo)).size > 1 ? MSJ_TRAER.elegir_hormigon : MSJ_TRAER.elegir_formula
+}
+
+/** Un artículo (hormigón) de la NP con las fórmulas candidatas vinculadas a él. */
+export type GrupoArticulo = { codigo: string; articulo: string; m3: number | null; formulas: CandidataFormula[] }
+
+/** Las candidatas agrupadas por artículo de la NP (por su código de Zomatik), ordenadas por código. */
+export function agruparPorArticulo(c: CandidataFormula[]): GrupoArticulo[] {
+  const grupos = new Map<string, GrupoArticulo>()
+  for (const x of c) {
+    const k = x.articuloCodigo || x.articulo
+    const g = grupos.get(k)
+    if (g) g.formulas.push(x)
+    else grupos.set(k, { codigo: x.articuloCodigo, articulo: x.articulo, m3: x.m3, formulas: [x] })
+  }
+  return [...grupos.values()].sort((a, b) => a.codigo.localeCompare(b.codigo) || a.articulo.localeCompare(b.articulo))
+}
+
+/** La clave con que se elige un artículo en `pasoElegir` (su código; sin código, el nombre). */
+export const claveArticulo = (g: { codigo: string; articulo: string }) => g.codigo || g.articulo
+
+/** El botón de un artículo: código de Zomatik, nombre y m³ del renglón («10090021 · H21-620-15 B (CAN) · 108 m³»). */
+export function textoArticuloNp(g: { codigo: string; articulo: string; m3: number | null }): string {
+  return [g.codigo || null, g.articulo !== g.codigo ? g.articulo : null, typeof g.m3 === "number" ? `${m3Txt(g.m3)} m³` : null].filter(Boolean).join(" · ")
+}
+
+/**
+ * La pregunta de las candidatas, en dos pasos (02/12): primero el artículo (hormigón) de la NP, después la fórmula si ese
+ * artículo tiene más de una. `articulo`: el código del artículo ya elegido (o null). Devuelve el texto y los botones:
+ *   - artículo elegido con una sola fórmula → `directa` (se usa esa, sin preguntar);
+ *   - artículo elegido con varias → «¿Con qué fórmula?» y sus fórmulas;
+ *   - sin elegir, un solo artículo con varias fórmulas → directo a las fórmulas («¿Con qué fórmula?», o el texto del
+ *     servidor si la fórmula del pedido no estaba en la NP);
+ *   - si no, un botón por artículo, con el texto del servidor.
+ */
+export function pasoElegir(o: { candidatas: CandidataFormula[]; articulo: string | null; texto: string; motivo?: string | null }):
+  { texto: string; articulos?: GrupoArticulo[]; formulas?: CandidataFormula[]; directa?: CandidataFormula } {
+  const grupos = agruparPorArticulo(o.candidatas)
+  const elegido = o.articulo !== null ? grupos.find((g) => claveArticulo(g) === o.articulo) : undefined
+  if (elegido) return elegido.formulas.length === 1 ? { texto: o.texto, directa: elegido.formulas[0] } : { texto: MSJ_TRAER.con_que_formula, formulas: elegido.formulas }
+  if (grupos.length === 1 && grupos[0].formulas.length > 1) return { texto: o.motivo === "otro_articulo" ? o.texto : MSJ_TRAER.con_que_formula, formulas: grupos[0].formulas }
+  return { texto: o.texto, articulos: grupos }
+}
+
+/** La fecha de la NP como `yyyy-mm-dd` si es una fecha válida; si no, null. */
+function fechaNpValida(fechaZomatik: string | null | undefined): string | null {
+  const m = String(fechaZomatik ?? "").trim().match(/^(\d{4})-(\d{2})-(\d{2})/)
+  if (!m) return null
+  const f = `${m[1]}-${m[2]}-${m[3]}`
+  const d = new Date(`${f}T12:00:00Z`)
+  return Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== f ? null : f
+}
+
+/** La fecha de entrega de la NP (`yyyy-mm-dd`) si es válida y no pasó (`>= hoy`); si no, null (queda la del pedido). */
+export function fechaEntregaDeNp(fechaZomatik: string | null | undefined, hoy: string): string | null {
+  const f = fechaNpValida(fechaZomatik)
+  return f && f >= hoy ? f : null
+}
+
+/** La fecha de entrega de la NP (`yyyy-mm-dd`) si es válida y ya pasó (`< hoy`), para avisar que quedó la del pedido. */
+export function fechaEntregaPasada(fechaZomatik: string | null | undefined, hoy: string): string | null {
+  const f = fechaNpValida(fechaZomatik)
+  return f && f < hoy ? f : null
+}
+
+/**
+ * La fecha que el alta toma de la NP: solo la de una NP traída recién con «Buscar» (`deBuscar`), traída de Zomatik
+ * (no una del sistema) y que no pasó. Elegir una NP de la lista de NP con saldo no cambia la fecha del pedido.
+ */
+export function fechaDelPedidoPorNp(np: { traida?: boolean | null; fecha_zomatik?: string | null }, deBuscar: boolean, hoy: string): string | null {
+  return deBuscar && np.traida ? fechaEntregaDeNp(np.fecha_zomatik, hoy) : null
+}
+
+/**
+ * Bloque de la NP en el alta, al llegar la NP traída sin fórmula: planta y fórmula de la NP, SOLO si la fórmula del
+ * pedido sigue vacía (con el estado de ese momento). Si mientras buscaba ya eligieron una fórmula, no se pisa nada (el
+ * aviso de NP que no coincide lo marca). El R/X, el de la NP si el pedido no tiene.
+ */
+export function completarConNpTraida<F extends { plant_id: string; formula_id: string; remito_tipo: "" | "R" | "X" }>(
+  f: F,
+  np: { plant_id: string | null; formula_id: string | null },
+  remito: "R" | "X",
+): F {
+  if (f.formula_id) return f
+  return { ...f, plant_id: np.plant_id || f.plant_id, formula_id: np.formula_id || "", remito_tipo: f.remito_tipo || remito }
+}
+
+/**
+ * Texto del rechazo `otro_deposito` cuando el depósito de la NP es de OTRA planta: con la llave prendida, «cambiá la
+ * planta y la fórmula…»; con la llave apagada, que ahí las NP se cargan a mano (no se sugiere cambiar a esa planta).
+ * null si el depósito no es de otra planta (queda el texto de siempre).
+ */
+export function msjOtroDepositoPlanta(deLaNp: { id: string; name: string; activo: boolean } | null, pedido: { id: string; name: string }): string | null {
+  if (!deLaNp || deLaNp.id === pedido.id) return null
+  return deLaNp.activo ? MSJ_TRAER.otro_deposito_planta(deLaNp.name, pedido.name) : MSJ_TRAER.apagada_planta(deLaNp.name)
+}
 
 /** ¿Las observaciones de la NP traen la marca de una NP del sistema ("Sistema Rebucret - pedido …", también la vieja
  *  con "·")? Esa NP no se trae: es del sistema. */

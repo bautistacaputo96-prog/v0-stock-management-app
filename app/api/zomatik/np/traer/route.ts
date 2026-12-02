@@ -1,10 +1,12 @@
 /**
  * Zomatik · Traer NP de Zomatik (docs/specs/2026-11-17-traer-np-de-zomatik.md, sección 5).
  *
- *   POST /api/zomatik/np/traer { numero, plant_id, client_id?, formula_id?, remito? }
+ *   POST /api/zomatik/np/traer { numero, plant_id?, client_id?, formula_id?, remito? }
  *        Busca la NP por su número: si ya está en el sistema, la devuelve sin leer Zomatik; si no, la lee en Zomatik (solo
  *        lectura, con el turno del robot), la controla y la registra en `zomatik_np` sin pedido. Después el pedido la usa
  *        como "NP con saldo" (`sincronizar`). Con programacion.cargar (el mismo permiso con que se elige la NP del pedido).
+ *        `plant_id` solo si ya hay fórmula (docs/specs/2026-12-02-traer-np-primero.md): sin planta, el servidor la saca de
+ *        la fórmula o, sin fórmula, del depósito de la NP.
  *   200 { ok: true, yaEstaba, np, remito, avisos } · 422 { ok: false, motivo, error, elegirFormula? } (no se puede traer)
  *   503 ocupado / zomatik · 409 apagada · 400 datos mal formados · 403 sin permiso. Sin montos en la respuesta.
  */
@@ -38,7 +40,7 @@ export async function POST(req: Request) {
     const clientId = uuidOpcional(body?.client_id)
     const formulaId = uuidOpcional(body?.formula_id)
     const remito = body?.remito === "R" || body?.remito === "X" ? body.remito : body?.remito === undefined || body?.remito === null || body?.remito === "" ? null : "mal"
-    if (!numero || numero.length > 30 || !plantId || plantId === "mal" || clientId === "mal" || formulaId === "mal" || remito === "mal")
+    if (!numero || numero.length > 30 || plantId === "mal" || clientId === "mal" || formulaId === "mal" || remito === "mal")
       return NextResponse.json({ ok: false, error: "Faltan datos" }, { status: 400 })
     traerDe = { numero, usuario: u.name }
     let out
