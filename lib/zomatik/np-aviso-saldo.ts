@@ -9,6 +9,10 @@
  *      cliente vinculado) que todavía no están en `zomatik_np`. De estas no se sabe artículo ni m³.
  * Funciones puras (sin base ni red): quién entra, el orden y los textos. Máximo 3, la más vieja primero y, cuando se sabe,
  * las del mismo artículo primero.
+ *
+ * Con «NP de un proyecto» (02/12/2026, docs/specs/2026-12-02-aviso-np-proyecto.md): también avisa, pero solo con las NP
+ * con saldo de nuestra base de ESE proyecto (para no generar otra NP del proyecto teniendo una con m³ libres). Las
+ * pendientes de Zomatik no se muestran: la copia no dice de qué proyecto son.
  */
 import { nombreNormalizado } from "@/lib/zomatik/parseo"
 import { comprobanteDeNumero, esSerieRebucret, numeroNormalizado } from "@/lib/zomatik/np"
@@ -30,8 +34,10 @@ export type CandidatoAvisoNp = {
   formula: string | null
   /** m³ libres (null = no se sabe: las de Zomatik) */
   libre: number | null
-  /** true = mismo artículo que el pedido; null = no se sabe */
+  /** true = mismo artículo que el pedido; false = otro hormigón (solo se avisa); null = no se sabe */
   mismoArticulo: boolean | null
+  /** Lo que queda ya está facturado (01/12/2026: una NP pagada por adelantado con m³ sin remitir). */
+  facturada: boolean
   remito: "R" | "X" | null
 }
 
@@ -70,29 +76,39 @@ const soloDia = (s: string | null | undefined) => {
   return m ? m[1] : null
 }
 
+/** ¿La NP quedó con saldo y factura? Sale del mensaje del saldo ("Con factura F2 0001-…: se despacharon…"). */
+export const saldoFacturado = (mensaje: string | null | undefined) => /^con factura\b/i.test(String(mensaje ?? "").trim())
+
 /**
  * Las candidatas del aviso, ordenadas: primero las del mismo artículo (cuando se sabe), después las que no se sabe; dentro
  * de cada grupo, la más vieja primero. Con `formulaId`, `sistema` viene ya filtrada por artículo (como la pide el bloque
- * de la NP): son del mismo artículo. Una de Zomatik que ya está en `sistema` no se repite. Máximo `max`.
+ * de la NP): son del mismo artículo. `otras` = las demás NP con saldo del cliente en la planta (de cualquier hormigón): las
+ * que no están en `sistema` son de otro hormigón, van al final y solo se avisan. Una de Zomatik que ya está en el sistema
+ * no se repite. Máximo `max`.
  */
-export function candidatosAvisoNp(o: { sistema: NpSaldo[]; zomatik: NpPendienteZomatik[]; formulaId?: string | null; max?: number }): { lista: CandidatoAvisoNp[]; resto: number } {
+export function candidatosAvisoNp(o: { sistema: NpSaldo[]; otras?: NpSaldo[]; zomatik: NpPendienteZomatik[]; formulaId?: string | null; proyectoCodigo?: number | null; max?: number }): { lista: CandidatoAvisoNp[]; resto: number } {
   const todos: CandidatoAvisoNp[] = []
   const claves = new Set<string>()
-  for (const x of o.sistema) {
+  // Con proyecto: solo las de ese proyecto (del mismo hormigón), y nada de Zomatik (no se sabe de qué proyecto son)
+  const conProyecto = !!o.proyectoCodigo
+  const delArticulo = new Set(o.sistema.map((x) => x.id))
+  const otras = o.formulaId && !conProyecto ? (o.otras ?? []).filter((x) => !delArticulo.has(x.id)) : []
+  for (const x of [...o.sistema, ...otras]) {
     if (!(Number(x.libre) > 0.001) || x.saldo_decision === "devolver" || x.saldo_decision === "cerrada") continue
+    if (conProyecto && x.proyecto_codigo !== o.proyectoCodigo) continue
     const clave = claveNp(x.numero)
     if (clave) claves.add(clave)
     todos.push({
       origen: "sistema", numero: x.numero || "NP", fecha: soloDia(x.fecha_zomatik) || soloDia(x.fecha), np_id: x.id, formula_id: x.formula_id, formula: x.formula,
-      libre: Number(x.libre), mismoArticulo: o.formulaId ? true : null, remito: x.remito ?? null,
+      libre: Number(x.libre), mismoArticulo: o.formulaId ? delArticulo.has(x.id) : null, remito: x.remito ?? null, facturada: saldoFacturado(x.saldo_mensaje),
     })
   }
-  for (const p of o.zomatik) {
+  for (const p of conProyecto ? [] : o.zomatik) {
     const clave = claveNp(p.numero)
     if (!clave || claves.has(clave)) continue
     claves.add(clave)
     const c = comprobanteDeNumero(p.numero)
-    todos.push({ origen: "zomatik", numero: p.numero, fecha: soloDia(p.fecha), np_id: null, formula_id: null, formula: null, libre: null, mismoArticulo: null, remito: c === "16" ? "X" : c === "15" ? "R" : null })
+    todos.push({ origen: "zomatik", numero: p.numero, fecha: soloDia(p.fecha), np_id: null, formula_id: null, formula: null, libre: null, mismoArticulo: null, facturada: false, remito: c === "16" ? "X" : c === "15" ? "R" : null })
   }
   const rango = (c: CandidatoAvisoNp) => (c.mismoArticulo === true ? 0 : c.mismoArticulo === null ? 1 : 2)
   todos.sort((a, b) => rango(a) - rango(b) || (a.fecha ?? "9999").localeCompare(b.fecha ?? "9999") || a.numero.localeCompare(b.numero))
@@ -100,10 +116,15 @@ export function candidatosAvisoNp(o: { sistema: NpSaldo[]; zomatik: NpPendienteZ
   return { lista: todos.slice(0, max), resto: Math.max(0, todos.length - max) }
 }
 
-/** ¿Se muestra el aviso? Solo con la llave de la planta, «NP nueva», el cliente elegido y el pedido sin NP propia. */
+/**
+ * ¿Se muestra el aviso? Solo con la llave de la planta, el cliente elegido, el pedido sin NP propia y «NP nueva» (sin
+ * proyecto) o «NP de un proyecto» con el proyecto elegido (ahí, solo las NP de ese proyecto: `candidatosAvisoNp`).
+ */
 export function debeAvisarNpConSaldo(o: { activo: boolean; lista: boolean; soloLectura?: boolean; clientId: string | null | undefined; tipo: string; npId?: string | null; proyectoCodigo?: number | null; yaTieneNp: boolean; fueraDeNp?: boolean }): boolean {
-  if (!o.activo || !o.lista || o.soloLectura || !o.clientId) return false
-  if (o.tipo !== "nueva" || o.npId || o.proyectoCodigo) return false
+  if (!o.activo || !o.lista || o.soloLectura || !o.clientId || o.npId) return false
+  const nueva = o.tipo === "nueva" && !o.proyectoCodigo
+  const deProyecto = o.tipo === "proyecto" && !!o.proyectoCodigo
+  if (!nueva && !deProyecto) return false
   return !o.yaTieneNp && !o.fueraDeNp
 }
 
@@ -117,6 +138,6 @@ export const diaMes = (s: string | null | undefined) => {
 /** "NP2 0001-00001830 (10/02, H30-620-15 B (HUD), 46 m³ libres)" o "NP2 0001-00001830 del 10/02, pendiente en Zomatik". */
 export function textoCandidato(c: CandidatoAvisoNp): string {
   if (c.origen === "zomatik") return `${c.numero}${c.fecha ? ` del ${diaMes(c.fecha)}` : ""}, pendiente en Zomatik`
-  const partes = [diaMes(c.fecha), c.formula, c.libre !== null ? `${m3t(c.libre)} m³ libres` : ""].filter(Boolean)
+  const partes = [diaMes(c.fecha), c.formula, c.libre !== null ? `${m3t(c.libre)} m³ libres${c.facturada ? " ya facturados" : ""}` : ""].filter(Boolean)
   return `${c.numero}${partes.length ? ` (${partes.join(", ")})` : ""}`
 }

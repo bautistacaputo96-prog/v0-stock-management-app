@@ -49,7 +49,7 @@ import { NpPregunta, type ProyectoAlta } from "@/components/zomatik/np-pregunta"
 import { NpCancelarPregunta, npDespuesDeCancelar, npsEnZomatik, type DecisionNpCancelar } from "@/components/zomatik/np-cancelar"
 import { avisarNp, edicionesTrabadas, estadoNpDePedido, generarNpAhora, resolverEdicionNp, tieneEdicionPorHacer, useNp, usePasadaNp, type EdicionNp, type EleccionNp, type EstadoPedidoNp, type NpFila, type NpSaldo } from "@/lib/zomatik/np-cliente"
 import { VincularCartel } from "@/components/zomatik/vincular-cartel"
-import { PRECIO_NP_VACIO, esFaltaDeVinculo, precioParaEnviar, type PrecioNpForm } from "@/lib/zomatik/np"
+import { PRECIO_NP_VACIO, completarConNpTraida, esFaltaDeVinculo, fechaDelPedidoPorNp, precioParaEnviar, type PrecioNpForm } from "@/lib/zomatik/np"
 import { puedeVincularDesdePedido } from "@/lib/permisos"
 import { normalizarLocalidad } from "@/lib/geo-direccion"
 import { BOLSITA_FIBRA_KG, errorFibraKgM3, fibraKgM3, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
@@ -1556,21 +1556,26 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
               <SeccionPedido titulo="¿Qué NP?">
                 <NpPregunta
                   valor={npEleccion}
-                  plantId={form.plant_id}
+                  nombrePlanta={(id) => (id && plantNameById[id]) || "-"}
                   onNueva={() => { setNpPreguntada(true); setNpEleccion(NP_NUEVA) }}
                   onProyecto={(p: ProyectoAlta) => {
                     setNpPreguntada(true)
                     setForm({ ...form, client_id: p.client_id, construction_site_id: p.construction_site_id || "" })
                     setNpEleccion({ tipo: "proyecto", proyecto_codigo: p.codigo, tope_m3: null, np_id: null })
                   }}
-                  onSaldo={(x: NpSaldo, remito?: "R" | "X") => {
+                  onSaldo={(x: NpSaldo, remito?: "R" | "X", deBuscar?: boolean) => {
                     setNpPreguntada(true)
-                    setForm({
-                      ...form, ...(x.plant_id ? { plant_id: x.plant_id } : {}), client_id: x.client_id || "", construction_site_id: x.construction_site_id || "",
+                    // NP traída recién con «Buscar»: la fecha de entrega de la NP si no pasó (editable). Elegida de la
+                    // lista de NP con saldo, o una del sistema, no cambia la fecha
+                    const hoyAR = new Date().toLocaleDateString("en-CA", { timeZone: "America/Argentina/Buenos_Aires" })
+                    const entrega = fechaDelPedidoPorNp(x, !!deBuscar, hoyAR)
+                    setForm((f) => ({
+                      ...f, ...(x.plant_id ? { plant_id: x.plant_id } : {}), client_id: x.client_id || "", construction_site_id: x.construction_site_id || "",
                       formula_id: x.formula_id || "", quantity_m3: String(x.libre),
                       // NP traída de Zomatik: si el formulario no tiene R/X, el de la NP (NP → R, NP2 → X)
-                      ...(remito && !form.remito_tipo ? { remito_tipo: remito } : {}),
-                    })
+                      ...(remito && !f.remito_tipo ? { remito_tipo: remito } : {}),
+                      ...(entrega ? { arrival_date: entrega } : {}),
+                    }))
                     setNpEleccion({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: x.id })
                   }}
                 />
@@ -2009,6 +2014,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
               <NpBloque
                 planta={np.plantas[form.plant_id]}
                 clientId={form.client_id}
+                clienteNombre={selectedClient?.name || null}
                 siteId={form.construction_site_id}
                 formulaId={form.formula_id}
                 lista={npEleccionLista}
@@ -2017,12 +2023,17 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                 onMoverFecha={setNpMoverFecha}
                 m3={parseFloat(form.quantity_m3) || 0}
                 valor={npEleccion}
-                onCambio={setNpEleccion}
+                onCambio={(v, auto) => {
+                  setNpEleccion(v)
+                  // Alta: lo que elige la persona en el bloque cuenta como contestado (ya no se propone solo el proyecto de la obra)
+                  if (!auto && !editingDispatch) setNpPreguntada(true)
+                }}
                 onM3={(v) => setForm({ ...form, quantity_m3: String(v), bomba_m3: form.bomba_tipo ? m3BombeadosAlCambiar(form.bomba_m3, form.quantity_m3, String(v)) : form.bomba_m3 })}
                 soloLectura={soloLectura}
                 estado={editingDispatch ? npDialogo : null}
                 fallo={npLectura === "fallo"}
                 proponer={!editingDispatch ? !npPreguntada : npEleccionLista && npLectura === "ok" && !npDialogo?.eleccion}
+                alta={!editingDispatch}
                 faltan={npFaltan}
                 onVincular={puedeVincular ? () => setVincular({ modo: "form" }) : undefined}
                 precio={npPrecio}
@@ -2030,6 +2041,12 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                 remito={form.remito_tipo || selectedSite?.remito_tipo || selectedClient?.remito_tipo || null}
                 onRemito={(r) => setForm((f) => ({ ...f, remito_tipo: r }))}
                 onFormula={(id) => setForm((f) => (f.formula_id ? f : { ...f, formula_id: id }))}
+                // Solo en el alta: la NP traída sin fórmula pone la planta y la fórmula (no toca cliente, m³ ni fecha). Si
+                // mientras buscaba ya eligieron fórmula, no pisa nada (con el estado de ese momento)
+                onTraida={editingDispatch ? undefined : (x, r) => setForm((f) => completarConNpTraida(f, x, r))}
+                nombrePlanta={(id) => (id && plantNameById[id]) || "-"}
+                // «La NP no tiene … ¿Programás alguno de estos?»: el botón cambia la fórmula (alta y edición), como a mano
+                onCambiarFormula={(id) => setForm((f) => ({ ...f, formula_id: id }))}
                 pedidoId={editingDispatch?.id || null}
                 plantId={form.plant_id}
                 despachado={editingDispatch?.dispatched_m3 ?? null}

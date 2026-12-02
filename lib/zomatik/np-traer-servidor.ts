@@ -6,7 +6,9 @@
  * (`sincronizar` → `validarSaldo` → `zomatik_np_reservar`), se remite y se ajusta como cualquier otra.
  *
  *   1. El número (sin red): `numeroNpTipeado` y la serie de REBUCRET.
- *   2. La planta y su llave (apagada: "NP: se carga a mano").
+ *   2. La planta y su llave (apagada: "NP: se carga a mano"). Traer NP primero (docs/specs/2026-12-02-traer-np-primero.md):
+ *      la planta se manda solo si ya hay fórmula. Sin planta, sale de la fórmula (si vino) o queda sin decidir hasta leer
+ *      la NP: la de la fila del sistema (paso 4) o la del depósito de la NP (`zomatik_np_config.deposito`, paso 6).
  *   3. El cliente y la fórmula del pedido, si vinieron (vinculados con Zomatik; la fórmula, de la planta).
  *   4. ¿Ya está en el sistema? Se usa esa, sin leer Zomatik.
  *   5. El turno del robot (una sola sesión en Zomatik a la vez): hasta 15 s; si no, "ocupado".
@@ -25,11 +27,11 @@ import { sbServicio } from "@/lib/auth/servidor"
 import { navegadorLectura, navegadorLecturaNp } from "@/lib/zomatik/cliente"
 import { buscarNpPorNumero, leerNpParaTraer, type FilaTraer, type NavegadorNp } from "@/lib/zomatik/np-robot"
 import {
-  COLUMNAS_NP, PASO_AUTORIZADA, actividadNp, esFallaDeAcceso, llaveDe, npUsable, npsConSaldo, plantasNp, type FilaNpDB, type NpSaldo,
+  COLUMNAS_NP, PASO_AUTORIZADA, actividadNp, esFallaDeAcceso, llaveDe, npUsable, npsConSaldo, plantasNp, type FilaNpDB, type NpSaldo, type PlantaNpDB,
 } from "@/lib/zomatik/np-servidor"
 import {
-  MSJ_TRAER, SUCURSAL_REBUCRET, comprobanteDeNumero, esRenglonDe, esSerieRebucret, evaluarNpTraida, marcaTraida, numeroCompleto, numeroNpTipeado,
-  type MotivoTraer, type NpLeidaTraer, type PedidoTraer, type Renglon,
+  MSJ_TRAER, SUCURSAL_REBUCRET, comprobanteDeNumero, esSerieRebucret, evaluarNpTraida, marcaTraida, numeroCompleto, numeroNpTipeado,
+  candidatasDeNp, msjElegirFormula, msjOtroDepositoPlanta, plantaDelDepositoNp, type CandidataFormula, type EvaluacionTraida, type MotivoTraer, type NpLeidaTraer, type PedidoTraer,
 } from "@/lib/zomatik/np"
 import { MSJ_NP_AJUSTANDOSE } from "@/lib/zomatik/ajuste"
 
@@ -88,8 +90,10 @@ export async function conLimite<T>(p: Promise<T>, ms: number): Promise<T> {
 
 export type ResultadoTraer =
   | { ok: true; yaEstaba: boolean; np: NpSaldo; remito: "R" | "X"; avisos: string[] }
-  /** `datos`: lo que mandó la pantalla no sirve (400). `elegirFormula`: en el alta, más de una fórmula de la planta con ese artículo. */
-  | { ok: false; motivo: MotivoTraer | "datos"; error: string; elegirFormula?: { id: string; code: string }[] }
+  /** `datos`: lo que mandó la pantalla no sirve (400). `elegirFormula`: más de una fórmula de la planta con un renglón en
+   *  la NP (alta, `elegir_formula`), o la fórmula elegida no está en la NP pero otras de la planta sí (`otro_articulo`).
+   *  Cada una con el artículo y los m³ de su renglón. */
+  | { ok: false; motivo: MotivoTraer | "datos"; error: string; elegirFormula?: CandidataFormula[] }
 
 /** Cuánto se espera el turno del robot antes de decir "ocupado" (el botón espera la respuesta). */
 const ESPERA_TURNO_MS = 15_000
@@ -99,11 +103,16 @@ const RENOVAR_MS = 10_000
 type ClienteDB = { id: string; name: string; zomatik_codigo: number | null }
 type FormulaDB = { id: string; code: string; plant_id: string | null; zomatik_articulo_codigo: number | null; zomatik_articulo_nombre: string | null }
 
-const no = (motivo: MotivoTraer | "datos", error: string, extra: { elegirFormula?: { id: string; code: string }[] } = {}): ResultadoTraer => ({ ok: false, motivo, error, ...extra })
+const no = (motivo: MotivoTraer | "datos", error: string, extra: { elegirFormula?: CandidataFormula[] } = {}): ResultadoTraer => ({ ok: false, motivo, error, ...extra })
+
+/** La planta del pedido como la usa la lectura: id, nombre y depósito de Zomatik. */
+type PlantaTraer = { id: string; name: string; deposito: number | null }
+const plantaTraer = (p: PlantaNpDB): PlantaTraer => ({ id: p.id, name: p.name, deposito: p.zomatik_deposito ?? null })
 
 export async function traerNp(o: {
   numero: string
-  plantId: string
+  /** Solo si ya hay fórmula (la fórmula es de una planta). Sin planta: la de la fórmula o la del depósito de la NP. */
+  plantId?: string | null
   clientId?: string | null
   formulaId?: string | null
   remito?: "R" | "X" | null
@@ -122,11 +131,27 @@ export async function traerNp(o: {
   if (!t) return no("formato", MSJ_TRAER.formato)
   if (!esSerieRebucret(t.numero)) return no("otra_serie", MSJ_TRAER.otra_serie)
 
-  // 2. La planta y su llave
+  // 2. La planta y su llave. Sin planta: la de la fórmula (si vino); si tampoco, queda sin decidir hasta leer la NP
   const plantas = await plantasNp(sb)
-  const planta = plantas[o.plantId]
-  if (!planta) return no("datos", "La planta no existe.")
-  if (!llaveDe(planta)) return no("apagada", MSJ_TRAER.apagada)
+  const leerFormula = async (id: string) => {
+    const { data } = await sb.from("formulas").select("id, code, plant_id, zomatik_articulo_codigo, zomatik_articulo_nombre").eq("id", id).maybeSingle()
+    return (data as FormulaDB | null) ?? null
+  }
+  let formula: FormulaDB | null = null
+  let planta: PlantaNpDB | null = null
+  if (o.plantId) {
+    planta = plantas[o.plantId] ?? null
+    if (!planta) return no("datos", "La planta no existe.")
+    if (!llaveDe(planta)) return no("apagada", MSJ_TRAER.apagada)
+  } else if (o.formulaId) {
+    formula = await leerFormula(o.formulaId)
+    if (!formula || !formula.plant_id) return no("datos", "La fórmula no existe o no tiene planta.")
+    planta = plantas[formula.plant_id] ?? null
+    if (!planta) return no("datos", "La planta no existe.")
+    if (!llaveDe(planta)) return no("apagada", MSJ_TRAER.apagada)
+  } else if (!Object.values(plantas).some((p) => llaveDe(p))) {
+    return no("apagada", MSJ_TRAER.apagada)
+  }
 
   // 3. El cliente y la fórmula del pedido (si vinieron)
   let cliente: ClienteDB | null = null
@@ -136,11 +161,9 @@ export async function traerNp(o: {
     if (!cliente) return no("datos", "El cliente no existe.")
     if (!cliente.zomatik_codigo) return no("cliente_sin_vinculo", MSJ_TRAER.cliente_sin_vinculo)
   }
-  let formula: FormulaDB | null = null
   if (o.formulaId) {
-    const { data } = await sb.from("formulas").select("id, code, plant_id, zomatik_articulo_codigo, zomatik_articulo_nombre").eq("id", o.formulaId).maybeSingle()
-    formula = (data as FormulaDB | null) ?? null
-    if (!formula || formula.plant_id !== o.plantId) return no("datos", "La fórmula no es de esa planta.")
+    formula = formula ?? (await leerFormula(o.formulaId))
+    if (!formula || !planta || formula.plant_id !== planta.id) return no("datos", "La fórmula no es de esa planta.")
     if (!formula.zomatik_articulo_codigo) return no("formula_sin_vinculo", MSJ_TRAER.formula_sin_vinculo)
   }
 
@@ -152,7 +175,14 @@ export async function traerNp(o: {
   if (new Set(enSistema.map((x) => x.numero)).size > 1) return no("ambigua", MSJ_TRAER.ambigua)
   if (enSistema.length) {
     const fila = enSistema.find((x) => x.estado === "ok") || enSistema[0]
-    return usarExistente(sb, fila, { cliente, formula, plantId: o.plantId, remito: o.remito ?? null })
+    // Planta sin decidir: la de la fila
+    let plantaFila = planta
+    if (!plantaFila) {
+      plantaFila = fila.plant_id ? plantas[fila.plant_id] ?? null : null
+      if (!plantaFila) return no("revisar", MSJ_TRAER.revisar)
+      if (!llaveDe(plantaFila)) return no("apagada", MSJ_TRAER.apagada_planta(plantaFila.name))
+    }
+    return usarExistente(sb, fila, { cliente, formula, plantId: plantaFila.id, remito: o.remito ?? null })
   }
 
   // 5. El turno del robot (el mismo que la lectura nocturna y el robot de las NP)
@@ -172,7 +202,7 @@ export async function traerNp(o: {
   }, RENOVAR_MS)
   ;(latido as { unref?: () => void }).unref?.()
   try {
-    return await leerYRegistrar(sb, dep, { ...o, t, planta: { id: planta.id, name: planta.name, deposito: planta.zomatik_deposito ?? null }, cliente, formula, quedan: () => limite - ahora() })
+    return await leerYRegistrar(sb, dep, { usuario: o.usuario, remito: o.remito, t, plantas, planta: planta ? plantaTraer(planta) : null, cliente, formula, quedan: () => limite - ahora() })
   } finally {
     clearInterval(latido)
     await sb.rpc("zomatik_robot_soltar", { p_quien: quien }).then(() => {}, () => {})
@@ -182,7 +212,7 @@ export async function traerNp(o: {
 /** Una falla al leer Zomatik: de entrada, red o sin tiempo → "zomatik"; lo que no se entiende → "no_se_entiende" (en
  *  Actividad, solo el paso y el largo de la respuesta: nunca el HTML, que tiene montos). Lo demás (por ejemplo, una ruta
  *  fuera de la lista cerrada) es nuestro: se tira (500). */
-async function fallaZomatik(sb: SB, e: unknown, o: { usuario: string; plantId: string; ref: string }): Promise<ResultadoTraer> {
+async function fallaZomatik(sb: SB, e: unknown, o: { usuario: string; plantId: string | null; ref: string }): Promise<ResultadoTraer> {
   const x = (e ?? {}) as { codigo?: unknown; paso?: unknown; largo?: unknown; message?: string; name?: string }
   if (esFallaDeAcceso(e) || x.name === "AbortError") return no("zomatik", MSJ_TRAER.zomatik)
   if (x.codigo === "formato") {
@@ -201,7 +231,11 @@ async function leerYRegistrar(
   sb: SB,
   dep: DependenciasTraer,
   o: {
-    usuario: string; plantId: string; remito?: "R" | "X" | null; t: { numero: string; comprobante: "15" | "16" | null }; planta: { id: string; name: string; deposito: number | null }
+    usuario: string; remito?: "R" | "X" | null; t: { numero: string; comprobante: "15" | "16" | null }
+    /** Todas las plantas con su llave y su depósito (`plantasNp`). */
+    plantas: Record<string, PlantaNpDB>
+    /** null = sin decidir (sin planta ni fórmula): sale del depósito de la NP, recién leída */
+    planta: PlantaTraer | null
     cliente: ClienteDB | null; formula: FormulaDB | null
     /** ms que quedan del presupuesto */
     quedan: () => number
@@ -232,10 +266,20 @@ async function leerYRegistrar(
     if ("ok" in r) return r
     ;({ filaZ, leida } = r)
   } catch (e) {
-    return fallaZomatik(sb, e, { usuario: o.usuario, plantId: o.plantId, ref })
+    return fallaZomatik(sb, e, { usuario: o.usuario, plantId: o.planta?.id ?? null, ref })
+  }
+  // Recién leída la NP, si la planta está sin decidir: la del depósito de la NP
+  const listaPlantas = Object.values(o.plantas)
+  let planta: PlantaTraer
+  if (o.planta) planta = o.planta
+  else {
+    const p = plantaDelDepositoNp(listaPlantas, leida.campos.deposito)
+    if (!p) return no("deposito_sin_planta", MSJ_TRAER.deposito_sin_planta(leida.campos.depositoNombre || leida.campos.deposito || "sin depósito"))
+    if (!llaveDe(p)) return no("apagada", MSJ_TRAER.apagada_planta(p.name))
+    planta = plantaTraer(p)
   }
   const comprobante = comprobanteDeNumero(filaZ.numero)
-  if (!comprobante) return fallaZomatik(sb, formatoEn("listado", "la fila del listado no dice NP ni NP2"), { usuario: o.usuario, plantId: o.plantId, ref })
+  if (!comprobante) return fallaZomatik(sb, formatoEn("listado", "la fila del listado no dice NP ni NP2"), { usuario: o.usuario, plantId: planta.id, ref })
 
   // ¿Ya está en el sistema, por su código de Zomatik o por su número? (una NP del sistema, o una traída en el medio)
   const numeroNp = numeroCompleto(comprobante, o.t.numero)
@@ -249,7 +293,7 @@ async function leerYRegistrar(
   if (yaEstan.length) {
     const fila = yaEstan.find((x) => x.estado === "ok") || yaEstan[0]
     if (fila.estado !== "ok" && !["anulada", "vaciada", "vaciar", "vaciando"].includes(fila.estado)) return no("revisar", MSJ_TRAER.revisar_sistema)
-    return usarExistente(sb, fila, { cliente: o.cliente, formula: o.formula, plantId: o.plantId, remito: o.remito ?? null })
+    return usarExistente(sb, fila, { cliente: o.cliente, formula: o.formula, plantId: planta.id, remito: o.remito ?? null })
   }
 
   // 7. Los controles. En el alta (sin cliente o sin fórmula) se controla primero lo que no depende de ellos
@@ -258,31 +302,83 @@ async function leerYRegistrar(
     return { codigo: f.zomatik_articulo_codigo, nombre: (a as { nombre?: string } | null)?.nombre || f.zomatik_articulo_nombre || f.code }
   }
   const pedido = (cliente: ClienteDB | null, articulo: PedidoTraer["articulo"]): PedidoTraer => ({
-    clienteCodigo: cliente ? Number(cliente.zomatik_codigo) : null, articulo, depositoPlanta: o.planta.deposito, nombrePlanta: o.planta.name, remito: o.remito ?? null,
+    clienteCodigo: cliente ? Number(cliente.zomatik_codigo) : null, articulo, depositoPlanta: planta.deposito, nombrePlanta: planta.name, remito: o.remito ?? null,
   })
+  // Otro depósito que es de otra planta: se dice cuál es la planta de la NP, o que ahí las NP van a mano si esa planta
+  // tiene la llave apagada (el texto de siempre si no es de ninguna)
+  // Las fórmulas de la planta con un renglón en la NP leída (con el artículo y los m³ de ese renglón)
+  let formulasPlanta: FormulaDB[] | null = null
+  const deLaPlanta = async () => {
+    if (!formulasPlanta) {
+      const { data } = await sb.from("formulas").select("id, code, plant_id, zomatik_articulo_codigo, zomatik_articulo_nombre").eq("plant_id", planta.id)
+      formulasPlanta = (data as FormulaDB[] | null) || []
+    }
+    return formulasPlanta
+  }
+  const rechazoDe = (ev: Extract<EvaluacionTraida, { ok: false }>): ResultadoTraer => {
+    if (ev.motivo === "otro_deposito") {
+      const deLaNp = plantaDelDepositoNp(listaPlantas, leida.campos.deposito)
+      const texto = msjOtroDepositoPlanta(deLaNp ? { id: deLaNp.id, name: deLaNp.name, activo: !!llaveDe(deLaNp) } : null, planta)
+      if (texto) return no("otro_deposito", texto)
+    }
+    return no(ev.motivo, ev.error)
+  }
+  /** Solo las candidatas que pasarían los controles con su artículo (depósito, R/X, remitos, m³, renglón doble): un botón
+   *  nunca cambia la fórmula para nada. Si ninguna pasa, el error real de la NP (el de la primera). */
+  const quePasan = async (c: CandidataFormula[], cli: ClienteDB | null): Promise<{ pasan: CandidataFormula[]; error: ResultadoTraer | null }> => {
+    const todas = await deLaPlanta()
+    const pasan: CandidataFormula[] = []
+    let error: ResultadoTraer | null = null
+    for (const x of c) {
+      const f = todas.find((y) => y.id === x.id)
+      if (!f) continue
+      const e = evaluarNpTraida({ fila: filaZ, ...leida, pedido: pedido(cli, await articuloDe(f)) })
+      if (e.ok) pasan.push(x)
+      else error ??= rechazoDe(e)
+    }
+    return { pasan, error }
+  }
+  const rechazo = async (ev: Extract<EvaluacionTraida, { ok: false }>, cli: ClienteDB | null): Promise<ResultadoTraer> => {
+    // La fórmula elegida no está en la NP: si la NP tiene renglones de otras fórmulas de la planta que sirven, se ofrecen
+    // (quien programa elige; nada se registra hasta buscar con la fórmula final). Si hay pero ninguna sirve, el error
+    // real de la NP; si no hay, el texto de siempre
+    if (ev.motivo === "otro_articulo" && o.formula) {
+      const c = candidatasDeNp(await deLaPlanta(), leida.renglones, o.formula.id)
+      if (c.length) {
+        const { pasan, error } = await quePasan(c, cli)
+        if (pasan.length) return no("otro_articulo", MSJ_TRAER.no_tiene_formula(o.formula.code), { elegirFormula: pasan })
+        if (error) return error
+      }
+    }
+    return rechazoDe(ev)
+  }
   let cliente = o.cliente
   let formula = o.formula
   let articulo = formula ? await articuloDe(formula) : null
   let ev = evaluarNpTraida({ fila: filaZ, ...leida, pedido: pedido(cliente, articulo) })
-  if (!ev.ok) return no(ev.motivo, ev.error)
+  if (!ev.ok) return rechazo(ev, cliente)
   if (!cliente) {
     const { data } = await sb.from("clients").select("id, name, zomatik_codigo").eq("zomatik_codigo", Number(leida.campos.idcliente) || -1).maybeSingle()
     cliente = (data as ClienteDB | null) ?? null
     if (!cliente) return no("cliente_no_esta", MSJ_TRAER.cliente_no_esta(filaZ.cliente || `código ${leida.campos.idcliente}`))
   }
   if (!formula) {
-    const { data } = await sb.from("formulas").select("id, code, plant_id, zomatik_articulo_codigo, zomatik_articulo_nombre").eq("plant_id", o.plantId)
-    const candidatas = ((data as FormulaDB[] | null) || []).filter((f) => f.zomatik_articulo_codigo && leida.renglones.some((r) => esRenglonDe({ codigoArticulo: r.codigoArticulo, nombreArticulo: "" } as Renglon, { codigo: f.zomatik_articulo_codigo })))
-    if (!candidatas.length) return no("sin_formula", MSJ_TRAER.sin_formula(o.planta.name, leida.renglones.map((r) => r.nombreArticulo || r.codigoArticulo).join(", ") || "el artículo de la NP"))
-    if (candidatas.length > 1) return no("elegir_formula", MSJ_TRAER.elegir_formula, { elegirFormula: candidatas.map((f) => ({ id: f.id, code: f.code })).sort((a, b) => a.code.localeCompare(b.code)) })
-    formula = candidatas[0]
+    const todas = await deLaPlanta()
+    const todasLasCandidatas = candidatasDeNp(todas, leida.renglones)
+    if (!todasLasCandidatas.length) return no("sin_formula", MSJ_TRAER.sin_formula(planta.name, leida.renglones.map((r) => r.nombreArticulo || r.codigoArticulo).join(", ") || "el artículo de la NP"))
+    // Solo las que pasan los controles con su artículo; ninguna → el error real de la NP
+    const { pasan: candidatas, error } = await quePasan(todasLasCandidatas, cliente)
+    if (!candidatas.length) return error ?? no("otro_articulo", MSJ_TRAER.otro_articulo(todasLasCandidatas[0].articulo))
+    // Más de una (del mismo artículo o de varios hormigones de la NP): elige quien programa, con los m³ de cada renglón
+    if (candidatas.length > 1) return no("elegir_formula", msjElegirFormula(candidatas), { elegirFormula: candidatas })
+    formula = todas.find((f) => f.id === candidatas[0].id)!
     articulo = await articuloDe(formula)
   }
   ev = evaluarNpTraida({ fila: filaZ, ...leida, pedido: pedido(cliente, articulo) })
-  if (!ev.ok) return no(ev.motivo, ev.error)
+  if (!ev.ok) return rechazo(ev, cliente)
   const m3 = ev.m3
   const fecha = leida.campos.fecha_entrega
-  if (m3 === null || !fecha) return fallaZomatik(sb, formatoEn(m3 === null ? "detalle" : "abrir_np", m3 === null ? "no se leyó la cantidad" : "no se leyó la fecha de entrega"), { usuario: o.usuario, plantId: o.plantId, ref })
+  if (m3 === null || !fecha) return fallaZomatik(sb, formatoEn(m3 === null ? "detalle" : "abrir_np", m3 === null ? "no se leyó la cantidad" : "no se leyó la fecha de entrega"), { usuario: o.usuario, plantId: planta.id, ref })
 
   // 8. Registrar: una sola fila (atómico). Si otro la trajo en el mismo momento, choca con la marca y se usa esa
   const numero = numeroNp
@@ -290,7 +386,7 @@ async function leerYRegistrar(
   const ahora = new Date().toISOString()
   const fila = {
     scheduled_dispatch_id: null, n: 1, marca, tipo: ev.proyecto ? "proyecto" : "nueva", proyecto_codigo: ev.proyecto ?? null, es_adicional: false,
-    plant_id: o.plantId, client_id: cliente.id, formula_id: formula.id, fecha, fecha_zomatik: fecha, m3,
+    plant_id: planta.id, client_id: cliente.id, formula_id: formula.id, fecha, fecha_zomatik: fecha, m3,
     estado: "ok", paso: PASO_AUTORIZADA, numero, zomatik_codigo: filaZ.codigo, sucursal: SUCURSAL_REBUCRET, ok_at: ahora, saldo_desde: ahora,
     created_by: o.usuario, intentos: 0, proximo_intento: null, mensaje: null, vendedor_usuario_id: null,
   }
@@ -299,13 +395,13 @@ async function leerYRegistrar(
     if ((eA as { code?: string }).code !== "23505") throw eA
     const { data: otra } = await sb.from("zomatik_np").select(COLUMNAS_NP).eq("marca", marca).maybeSingle()
     if (!otra) throw eA
-    return usarExistente(sb, otra as unknown as FilaNpDB, { cliente, formula, plantId: o.plantId, remito: o.remito ?? null })
+    return usarExistente(sb, otra as unknown as FilaNpDB, { cliente, formula, plantId: planta.id, remito: o.remito ?? null })
   }
   const id = ((alta as { id: string }[] | null) || [])[0]?.id
   if (!id) throw new Error("No se pudo registrar la NP traída")
   await actividadNp(sb, {
-    usuario: o.usuario, action: "crear", pedidoId: null, plantId: o.plantId, referencia: numero,
-    detalle: { "Qué pasó": "NP traída de Zomatik", NP: numero, Cliente: cliente.name, Hormigón: articulo?.nombre || formula.code, "m³": m3, Entrega: fecha, Planta: o.planta.name, Marca: marca },
+    usuario: o.usuario, action: "crear", pedidoId: null, plantId: planta.id, referencia: numero,
+    detalle: { "Qué pasó": "NP traída de Zomatik", NP: numero, Cliente: cliente.name, Hormigón: articulo?.nombre || formula.code, "m³": m3, Entrega: fecha, Planta: planta.name, Marca: marca },
   })
   const np = await comoNpSaldo(sb, id, cliente.id)
   return { ok: true, yaEstaba: false, np, remito: ev.remito, avisos: ev.avisos }

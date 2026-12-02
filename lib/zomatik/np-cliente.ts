@@ -4,7 +4,7 @@
  * Nunca habla con Zomatik: todo pasa por /api/zomatik/np (servidor, con la llave de la planta).
  */
 import { useCallback, useEffect, useRef, useState } from "react"
-import { MSJ_TRAER, type ControlDespacho, type EstadoNp, type ModoNp, type MotivoTraer, type TipoNp } from "@/lib/zomatik/np"
+import { MSJ_TRAER, type CandidataFormula, type ControlDespacho, type EstadoNp, type ModoNp, type MotivoTraer, type TipoNp } from "@/lib/zomatik/np"
 import type { EstadoCliente, EstadoFormula, HitArticuloVincular, HitClienteVincular } from "@/lib/zomatik/vincular-servidor"
 import type { NpPendienteZomatik } from "@/lib/zomatik/np-aviso-saldo"
 
@@ -55,6 +55,8 @@ export type NpSaldo = {
   id: string; numero: string | null; zomatik_codigo: number | null; m3: number; libre: number; comprometido: number; fecha: string; fecha_zomatik: string | null
   saldo_decision: string | null; saldo_mensaje: string | null; pendiente_desde: string | null; plant_id: string | null; client_id: string | null; cliente: string | null
   formula_id: string | null; formula: string | null; construction_site_id: string | null; obra: string | null; con_pedido_activo: boolean
+  /** El proyecto de Zomatik de la NP (null = NP de lista). Para el aviso de NP con saldo con «NP de un proyecto». */
+  proyecto_codigo?: number | null
   /** Traída de Zomatik (no la generó el sistema). */
   traida?: boolean
   /** R si es NP, X si es NP2. */
@@ -111,17 +113,18 @@ async function json(r: Response) {
 /** Lo que contesta "Buscar" de Traer NP de Zomatik (sin montos). `motivo` = el código de 3.3 (o "sin_conexion"). */
 export type RespuestaTraer =
   | { ok: true; yaEstaba: boolean; np: NpSaldo; remito: "R" | "X"; avisos: string[] }
-  | { ok: false; motivo: MotivoTraer | "datos"; error: string; elegirFormula?: { id: string; code: string }[] }
+  | { ok: false; motivo: MotivoTraer | "datos"; error: string; elegirFormula?: CandidataFormula[] }
 
-/** "Buscar" la NP por su número en Zomatik (60 s como mucho). Lo que no responde: "Sin conexión". */
-export async function traerNpDeZomatik(o: { numero: string; plantId: string; clientId?: string | null; formulaId?: string | null; remito?: string | null }): Promise<RespuestaTraer> {
+/** "Buscar" la NP por su número en Zomatik (60 s como mucho). Lo que no responde: "Sin conexión". La planta, solo si ya
+ *  hay fórmula (sin planta, el servidor la saca de la fórmula o del depósito de la NP). */
+export async function traerNpDeZomatik(o: { numero: string; plantId?: string | null; clientId?: string | null; formulaId?: string | null; remito?: string | null }): Promise<RespuestaTraer> {
   const ctrl = new AbortController()
   const corte = setTimeout(() => ctrl.abort(), 60_000)
   try {
     const r = await fetch("/api/zomatik/np/traer", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ numero: o.numero, plant_id: o.plantId, client_id: o.clientId || null, formula_id: o.formulaId || null, remito: o.remito === "R" || o.remito === "X" ? o.remito : null }),
+      body: JSON.stringify({ numero: o.numero, plant_id: o.plantId || null, client_id: o.clientId || null, formula_id: o.formulaId || null, remito: o.remito === "R" || o.remito === "X" ? o.remito : null }),
       signal: ctrl.signal,
     })
     const j = await json(r)

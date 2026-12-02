@@ -23,7 +23,7 @@ import { autorizarNp, buscarNpEnZomatik, generarNp, totalesDeAjuste, vaciarNp, t
 import { SUCURSAL_REBUCRET, esFaltaDeVinculo, quedaTiempo, trabajoPendiente } from "@/lib/zomatik/np"
 import {
   MIN_REINTENTO, PASOS_GRABADA, VIGENTES, comprobanteDe, puedeEstarGrabada, comprobanteDeNumero, diaAR, esSerieRebucret, hoyAR, marcaNp, modoNp, numeroNormalizado,
-  pedidoConNp, planificarNp, controlDespacho, npConSaldo, saldoNp, esNpTraida, MSJ_TRAIDA_DEVOLVER, type EstadoNp, type FilaNp, type ModoNp, type PlantaNp, type SaldoNp, type TipoNp, type UsoPlan, type UsoSaldo,
+  pedidoConNp, planificarNp, saldoProyectoEnUso, controlDespacho, npConSaldo, saldoNp, esNpTraida, MSJ_TRAIDA_DEVOLVER, type EstadoNp, type FilaNp, type ModoNp, type PlantaNp, type SaldoNp, type TipoNp, type UsoPlan, type UsoSaldo,
 } from "@/lib/zomatik/np"
 import {
   AJUSTE_EN_CURSO, EDICION_ABIERTA, MIN_JUNTAR_EDICION, MSJ_EDICION_CANCELADO, MSJ_EDICION_YA_NO_HACE_FALTA, MSJ_NP_AJUSTANDOSE, ORIGEN_FINALIZAR, ORIGEN_PEDIDO, PASO_NP_SIN_USO, TOL_AJUSTE,
@@ -516,10 +516,13 @@ export async function eleccionesDe(sb: SB, ids: string[]): Promise<Record<string
 
 /** El proyecto tiene que estar abierto y ser del cliente (no se confía en lo que manda el navegador). */
 async function validarProyecto(sb: SB, clientId: string, codigo: number): Promise<string | null> {
-  const [{ data: c }, { data: p }] = await Promise.all([
+  const [{ data: c, error: ec }, { data: p, error: ep }] = await Promise.all([
     sb.from("clients").select("zomatik_codigo").eq("id", clientId).maybeSingle(),
     sb.from("zomatik_proyectos").select("codigo, cliente_codigo, estado").eq("codigo", codigo).maybeSingle(),
   ])
+  // Un error de base no es "proyecto cerrado": falla y se reintenta como cualquier otro
+  if (ec) throw ec
+  if (ep) throw ep
   const zc = (c as { zomatik_codigo?: number | null } | null)?.zomatik_codigo
   const pr = p as { cliente_codigo: number | null; estado: string } | null
   if (!pr) return "Ese proyecto no está en la copia de Zomatik."
@@ -860,6 +863,18 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
   // Lo que usa el pedido, con lo libre de cada NP
   const npsUso = await npsPorId(sb, usos.map((u) => u.np_id))
   const saldoElegida = el.tipo === "saldo" && el.np_id && !usos.some((u) => u.np_id === el.np_id) ? await validarSaldo(sb, ped, el.np_id) : null
+  // NP con saldo de un proyecto (02/12, docs/specs/2026-12-02-aviso-np-proyecto.md): lo que no alcance va contra el mismo
+  // proyecto, si sigue abierto y es del cliente; si no, como antes (NP nueva)
+  let saldoProyecto: number | null = null
+  let saldoProyectoCerrado: number | null = null
+  if (el.tipo === "saldo" && el.np_id) {
+    const npEl = npsUso.find((x) => x.id === el.np_id) ?? (await npsPorId(sb, [el.np_id]))[0]
+    const cod = npEl?.proyecto_codigo ? Number(npEl.proyecto_codigo) : null
+    if (cod) {
+      if (await validarProyecto(sb, ped.client_id, cod)) saldoProyectoCerrado = cod
+      else saldoProyecto = cod
+    }
+  }
   const saldos = await saldosDe(sb, npsUso)
   // La edición de la NP (spec 2026-11-18): con la llave de la planta y la migración, cada NP dice si se puede editar y
   // si ya tiene una edición abierta de este pedido
@@ -885,6 +900,7 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
       id: ped.id, status: ped.status, quantity_m3: Number(ped.quantity_m3), plant_id: ped.plant_id, client_id: ped.client_id, formula_id: ped.formula_id, fecha,
       np_tipo: el.tipo, proyecto_codigo: el.proyecto_codigo, proyecto_tope_m3: el.tope_m3,
       saldo_np: saldoElegida && "libre" in saldoElegida && el.np_id ? { id: el.np_id, libre: saldoElegida.libre } : null,
+      saldo_proyecto: saldoProyecto && el.np_id ? { np_id: el.np_id, codigo: saldoProyecto } : null,
       mover_fecha: opciones.mover_fecha ?? null,
     },
     usoPlan,
@@ -957,11 +973,19 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
     }
   }
   const crear = incompleto ? [] : [...plan.crear]
+  // El proyecto de la NP con saldo vale solo si el pedido la sigue usando (no se desvinculó al cambiar fórmula o fecha)
+  const desvinculados = new Set(plan.desvincular.map((d) => d.uso_id))
+  const sigueSaldo = (cod: number | null) =>
+    cod && el.np_id ? saldoProyectoEnUso({ np_id: el.np_id, codigo: cod }, usoPlan.filter((u) => !desvinculados.has(u.uso_id)).map((u) => u.np.id), plan.usar.map((u) => u.np_id)) : null
+  const proyResto = sigueSaldo(saldoProyecto)
   if (falta > 0.001) {
     const n = Math.max(0, ...crear.map((c) => c.n), ...propias.map((x) => x.n || 0))
-    crear.push({ n: n + 1, tipo: "nueva", m3: Math.round(falta * 1000) / 1000, proyecto_codigo: null, es_adicional: true })
-    plan.avisos.push(`Otro pedido tomó parte del saldo en el mismo momento: ${Math.round(falta * 1000) / 1000} m³ van en una NP nueva.`)
+    // NP con saldo de un proyecto: el resto, contra el mismo proyecto (02/12)
+    crear.push({ n: n + 1, tipo: proyResto ? "proyecto" : "nueva", m3: Math.round(falta * 1000) / 1000, proyecto_codigo: proyResto, es_adicional: true })
+    plan.avisos.push(`Otro pedido tomó parte del saldo en el mismo momento: ${Math.round(falta * 1000) / 1000} m³ van en una NP ${proyResto ? `contra el proyecto ${proyResto}` : "nueva"}.`)
   }
+  if (sigueSaldo(saldoProyectoCerrado) && crear.some((c) => c.tipo === "nueva"))
+    plan.avisos.push(`La NP es del proyecto ${saldoProyectoCerrado}, que ya no está abierto (o es de otro cliente): lo que falta va en una NP nueva, a precio de lista.`)
   let creadas = 0
   for (const c of crear) {
     const fila = {
@@ -974,7 +998,7 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
     const npId = await rpc(sb, "zomatik_np_crear_con_uso", { p: fila })
     if (!npId) continue // otro proceso la creó recién (marca o número repetidos)
     creadas++
-    await log({ "Qué pasó": c.es_adicional ? `NP adicional por ${c.m3} m³ (el pedido se agrandó)` : `NP ${c.tipo === "proyecto" ? `contra el proyecto ${c.proyecto_codigo}` : "nueva"} por ${c.m3} m³: pendiente de generar`, Marca: fila.marca }, "crear")
+    await log({ "Qué pasó": c.es_adicional ? `NP adicional${c.tipo === "proyecto" ? ` contra el proyecto ${c.proyecto_codigo}` : ""} por ${c.m3} m³ (el pedido se agrandó)` : `NP ${c.tipo === "proyecto" ? `contra el proyecto ${c.proyecto_codigo}` : "nueva"} por ${c.m3} m³: pendiente de generar`, Marca: fila.marca }, "crear")
   }
   // Editar la NP en Zomatik en vez de una NP adicional o de dejar saldo (spec 2026-11-18): queda "pendiente" 2 min
   let editadas = 0
@@ -1062,6 +1086,8 @@ export type NpSaldo = {
   id: string; numero: string | null; zomatik_codigo: number | null; m3: number; libre: number; comprometido: number; fecha: string; fecha_zomatik: string | null
   saldo_decision: string | null; saldo_mensaje: string | null; pendiente_desde: string | null; plant_id: string | null; client_id: string | null; cliente: string | null
   formula_id: string | null; formula: string | null; construction_site_id: string | null; obra: string | null; con_pedido_activo: boolean
+  /** El proyecto de Zomatik de la NP (null = NP de lista). */
+  proyecto_codigo: number | null
   /** Traída de Zomatik (no la generó el sistema): no se vacía sola. */
   traida: boolean
   /** R si es NP, X si es NP2 (null si no se sabe). */
@@ -1114,6 +1140,7 @@ export async function npsConSaldo(o: { clientId?: string | null; formulaId?: str
       saldo_decision: x.saldo_decision ?? null, saldo_mensaje: x.saldo_mensaje ?? null, pendiente_desde: x.saldo_desde ?? x.updated_at ?? null, plant_id: x.plant_id ?? null, client_id: x.client_id ?? null, cliente: nombre.get(x.client_id || "") || null,
       formula_id: x.formula_id ?? null, formula: codigo.get(x.formula_id || "") || null, construction_site_id: o2?.construction_site_id ?? null, obra: o2?.construction_sites?.name ?? null,
       con_pedido_activo: sd.conPedidoActivo,
+      proyecto_codigo: x.proyecto_codigo ?? null,
       traida: esNpTraida(x.marca),
       remito: comprobanteDeNumero(x.numero) === "16" ? "X" : comprobanteDeNumero(x.numero) === "15" ? "R" : null,
     }
