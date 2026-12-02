@@ -49,6 +49,8 @@ export type NpSaldo = {
   id: string; numero: string | null; zomatik_codigo: number | null; m3: number; libre: number; comprometido: number; fecha: string; fecha_zomatik: string | null
   saldo_decision: string | null; saldo_mensaje: string | null; pendiente_desde: string | null; plant_id: string | null; client_id: string | null; cliente: string | null
   formula_id: string | null; formula: string | null; construction_site_id: string | null; obra: string | null; con_pedido_activo: boolean
+  /** El proyecto de Zomatik de la NP (null = NP de lista). Para el aviso de NP con saldo con «NP de un proyecto». */
+  proyecto_codigo?: number | null
   /** Traída de Zomatik (no la generó el sistema). */
   traida?: boolean
   /** R si es NP, X si es NP2. */

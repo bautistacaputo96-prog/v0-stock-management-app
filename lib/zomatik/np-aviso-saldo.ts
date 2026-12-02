@@ -9,6 +9,10 @@
  *      cliente vinculado) que todavía no están en `zomatik_np`. De estas no se sabe artículo ni m³.
  * Funciones puras (sin base ni red): quién entra, el orden y los textos. Máximo 3, la más vieja primero y, cuando se sabe,
  * las del mismo artículo primero.
+ *
+ * Con «NP de un proyecto» (02/12/2026, docs/specs/2026-12-02-aviso-np-proyecto.md): también avisa, pero solo con las NP
+ * con saldo de nuestra base de ESE proyecto (para no generar otra NP del proyecto teniendo una con m³ libres). Las
+ * pendientes de Zomatik no se muestran: la copia no dice de qué proyecto son.
  */
 import { nombreNormalizado } from "@/lib/zomatik/parseo"
 import { comprobanteDeNumero, esSerieRebucret, numeroNormalizado } from "@/lib/zomatik/np"
@@ -82,13 +86,16 @@ export const saldoFacturado = (mensaje: string | null | undefined) => /^con fact
  * que no están en `sistema` son de otro hormigón, van al final y solo se avisan. Una de Zomatik que ya está en el sistema
  * no se repite. Máximo `max`.
  */
-export function candidatosAvisoNp(o: { sistema: NpSaldo[]; otras?: NpSaldo[]; zomatik: NpPendienteZomatik[]; formulaId?: string | null; max?: number }): { lista: CandidatoAvisoNp[]; resto: number } {
+export function candidatosAvisoNp(o: { sistema: NpSaldo[]; otras?: NpSaldo[]; zomatik: NpPendienteZomatik[]; formulaId?: string | null; proyectoCodigo?: number | null; max?: number }): { lista: CandidatoAvisoNp[]; resto: number } {
   const todos: CandidatoAvisoNp[] = []
   const claves = new Set<string>()
+  // Con proyecto: solo las de ese proyecto (del mismo hormigón), y nada de Zomatik (no se sabe de qué proyecto son)
+  const conProyecto = !!o.proyectoCodigo
   const delArticulo = new Set(o.sistema.map((x) => x.id))
-  const otras = o.formulaId ? (o.otras ?? []).filter((x) => !delArticulo.has(x.id)) : []
+  const otras = o.formulaId && !conProyecto ? (o.otras ?? []).filter((x) => !delArticulo.has(x.id)) : []
   for (const x of [...o.sistema, ...otras]) {
     if (!(Number(x.libre) > 0.001) || x.saldo_decision === "devolver" || x.saldo_decision === "cerrada") continue
+    if (conProyecto && x.proyecto_codigo !== o.proyectoCodigo) continue
     const clave = claveNp(x.numero)
     if (clave) claves.add(clave)
     todos.push({
@@ -96,7 +103,7 @@ export function candidatosAvisoNp(o: { sistema: NpSaldo[]; otras?: NpSaldo[]; zo
       libre: Number(x.libre), mismoArticulo: o.formulaId ? delArticulo.has(x.id) : null, remito: x.remito ?? null, facturada: saldoFacturado(x.saldo_mensaje),
     })
   }
-  for (const p of o.zomatik) {
+  for (const p of conProyecto ? [] : o.zomatik) {
     const clave = claveNp(p.numero)
     if (!clave || claves.has(clave)) continue
     claves.add(clave)
@@ -109,10 +116,15 @@ export function candidatosAvisoNp(o: { sistema: NpSaldo[]; otras?: NpSaldo[]; zo
   return { lista: todos.slice(0, max), resto: Math.max(0, todos.length - max) }
 }
 
-/** ¿Se muestra el aviso? Solo con la llave de la planta, «NP nueva», el cliente elegido y el pedido sin NP propia. */
+/**
+ * ¿Se muestra el aviso? Solo con la llave de la planta, el cliente elegido, el pedido sin NP propia y «NP nueva» (sin
+ * proyecto) o «NP de un proyecto» con el proyecto elegido (ahí, solo las NP de ese proyecto: `candidatosAvisoNp`).
+ */
 export function debeAvisarNpConSaldo(o: { activo: boolean; lista: boolean; soloLectura?: boolean; clientId: string | null | undefined; tipo: string; npId?: string | null; proyectoCodigo?: number | null; yaTieneNp: boolean; fueraDeNp?: boolean }): boolean {
-  if (!o.activo || !o.lista || o.soloLectura || !o.clientId) return false
-  if (o.tipo !== "nueva" || o.npId || o.proyectoCodigo) return false
+  if (!o.activo || !o.lista || o.soloLectura || !o.clientId || o.npId) return false
+  const nueva = o.tipo === "nueva" && !o.proyectoCodigo
+  const deProyecto = o.tipo === "proyecto" && !!o.proyectoCodigo
+  if (!nueva && !deProyecto) return false
   return !o.yaTieneNp && !o.fueraDeNp
 }
 

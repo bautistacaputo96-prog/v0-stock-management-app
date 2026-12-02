@@ -1904,6 +1904,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
               <NpBloque
                 planta={np.plantas[form.plant_id]}
                 clientId={form.client_id}
+                clienteNombre={selectedClient?.name || null}
                 siteId={form.construction_site_id}
                 formulaId={form.formula_id}
                 lista={npEleccionLista}
@@ -1912,12 +1913,17 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                 onMoverFecha={setNpMoverFecha}
                 m3={parseFloat(form.quantity_m3) || 0}
                 valor={npEleccion}
-                onCambio={setNpEleccion}
+                onCambio={(v, auto) => {
+                  setNpEleccion(v)
+                  // Alta: lo que elige la persona en el bloque cuenta como contestado (ya no se propone solo el proyecto de la obra)
+                  if (!auto && !editingDispatch) setNpPreguntada(true)
+                }}
                 onM3={(v) => setForm({ ...form, quantity_m3: String(v) })}
                 soloLectura={soloLectura}
                 estado={editingDispatch ? npDialogo : null}
                 fallo={npLectura === "fallo"}
                 proponer={!editingDispatch ? !npPreguntada : npEleccionLista && npLectura === "ok" && !npDialogo?.eleccion}
+                alta={!editingDispatch}
                 faltan={npFaltan}
                 onVincular={puedeVincular ? () => setVincular({ modo: "form" }) : undefined}
                 precio={npPrecio}
