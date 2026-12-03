@@ -154,7 +154,7 @@ export function avisoRemitoPedido(o: {
         ? `La NP ${np.texto} es ${T(np.tipo)} y el remito dice ${T(elegido)}. Cambiá el remito o elegí otra NP.`
         : np.clase === "proyecto"
           ? `El proyecto ${np.texto} va ${T(np.tipo)}: su NP sale así. Cambiá el remito o elegí otra NP.`
-          : `El pedido ya tiene la NP ${np.texto}, ${T(np.tipo)}. Con ${T(elegido)}, los remitos no entran en esa NP. Si de verdad cambia, avisale a un gerencial.`
+          : `El pedido ya tiene la NP ${np.texto}, ${T(np.tipo)}. Si el remito va ${T(elegido)}, no entra en esa NP. Si de verdad cambia, avisale a un gerencial.`
     const corto =
       np.clase === "proyecto"
         ? `proyecto elegido ${np.texto} es ${np.tipo}; se eligió ${elegido}`
