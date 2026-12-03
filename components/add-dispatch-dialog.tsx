@@ -255,7 +255,7 @@ export function AddDispatchDialog({
     if (open && isTestDispatch && isManualEntry) {
       loadMaterials()
     }
-  }, [open, isTestDispatch, isManualEntry])
+  }, [open, isTestDispatch, isManualEntry, dispatchPlantId])
 
   async function loadLastSandHumidity() {
     const supabase = createClient()
@@ -283,7 +283,10 @@ export function AddDispatchDialog({
 
   async function loadMaterials() {
     const supabase = createClient()
-    const { data } = await supabase.from("materials").select("id, name, unit").order("name")
+    // Solo los de la planta del despacho: cada material existe una vez por planta (si no, la lista sale repetida)
+    let q = supabase.from("materials").select("id, name, unit").order("name")
+    if (dispatchPlantId) q = q.eq("plant_id", dispatchPlantId)
+    const { data } = await q
     setMaterials(data || [])
   }
 
