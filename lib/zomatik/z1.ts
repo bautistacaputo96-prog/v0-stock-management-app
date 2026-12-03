@@ -9,6 +9,7 @@
  *     y del remito (alta, Validarremito, manage_remitos y _validarnumeroremito capturados el 29/10).
  */
 import { camposFormulario, numeroNormalizado, type CampoForm, type DatosCliente } from "@/lib/zomatik/np"
+import { CODIGOS_ARTICULO, claveMaterial } from "@/lib/control-ingresos/cruce"
 
 const r3 = (n: number) => Math.round(Number(n) * 1000) / 1000
 const TOL = 0.001
@@ -666,11 +667,16 @@ export const MSJ_COMPROBANTES_ILEGIBLES = "No se pudieron leer los comprobantes 
 //   crea el remito interno (RMI) de materia prima, que es lo que descuenta el stock. El robot se la salteaba.
 // ---------------------------------------------------------------------------
 
-/** Lo que descuenta un material: código de artículo de Zomatik, nombre y toneladas (el valor de `adescontar_<id>`). */
-export type MaterialMp = { codigo: string; nombre: string; toneladas: number }
+/**
+ * Lo que descuenta un material: código de artículo de Zomatik, nombre y toneladas (el valor de `adescontar_<id>` que se
+ * MANDA). Con la llave de la arena del sistema (spec 2026-11-23), las filas de arena suman `propuesto` (lo que precargó
+ * Zomatik) y `fuente`: "sistema" (se mandó lo que descontó nuestro stock) o "zomatik" (se mandó lo de Zomatik).
+ */
+export type MaterialMp = { codigo: string; nombre: string; toneladas: number; propuesto?: number; fuente?: "sistema" | "zomatik" }
 
 export type FormularioMp =
-  | { ok: true; campos: CampoForm[]; materiales: MaterialMp[]; multipart: boolean }
+  /** `camposMaterial[i]`: el nombre del `adescontar_<id>` de `materiales[i]` */
+  | { ok: true; campos: CampoForm[]; materiales: MaterialMp[]; camposMaterial: string[]; multipart: boolean }
   /** `sin_composicion`: el artículo no tiene composición en Zomatik. `formato`: la pantalla no es la capturada. */
   | { ok: false; motivo: "sin_composicion" | "formato"; mensaje: string }
 
@@ -705,6 +711,7 @@ export function formularioMpOf(html: string, codigoOf: number): FormularioMp {
   if (invalido) return mal(`${invalido.nombre} vale "${invalido.valor}", no un número mayor que 0`)
   // El detalle de cada material: la fila de su input (código de artículo · nombre · cantidad · input)
   const materiales: MaterialMp[] = []
+  const camposMaterial: string[] = []
   for (const tr of forms[0].match(/<tr\b(?:(?!<tr\b)[\s\S])*?<\/tr>/gi) ?? []) {
     const ids = [...tr.matchAll(/name\s*=\s*["']?(adescontar_\d+)/gi)].map((m) => m[1])
     if (!ids.length) continue
@@ -713,10 +720,109 @@ export function formularioMpOf(html: string, codigoOf: number): FormularioMp {
     const nombre = (celdas[1] ?? "").replace(/:\s*$/, "").trim()
     if (ids.length !== 1 || !campo || !/^\d{3,}$/.test(celdas[0] ?? "") || !nombre) return mal("una fila de material no trae código de artículo y nombre")
     materiales.push({ codigo: celdas[0], nombre, toneladas: Number(campo.valor) })
+    camposMaterial.push(campo.nombre)
   }
-  if (materiales.length !== aDescontar.length) return mal("los materiales no vienen uno por fila")
-  return { ok: true, campos: f.orden, materiales, multipart: esMultipart(limpio, /ordenfabricacioncompo/i) }
+  if (materiales.length !== aDescontar.length || new Set(camposMaterial).size !== aDescontar.length) return mal("los materiales no vienen uno por fila")
+  return { ok: true, campos: f.orden, materiales, camposMaterial, multipart: esMultipart(limpio, /ordenfabricacioncompo/i) }
 }
+
+// ---------------------------------------------------------------------------
+// Arena del sistema (docs/specs/2026-11-23-of-arena-humeda.md). La arena entra al stock de Zomatik con el peso húmedo
+// del remito del proveedor, pero la composición del artículo de Zomatik no es lo que gastamos (ni en seco ni en
+// húmedo): el stock de arena en Zomatik se desvía. Con la llave prendida (ZOMATIK_OF_ARENA_SISTEMA=1) el robot manda,
+// SOLO en las filas de arena, lo que descontó NUESTRO stock en los despachos del remito. Todo lo demás, sin tocar.
+// ---------------------------------------------------------------------------
+
+export type ClaveArena = "arena_fina" | "arena_0_6"
+/** Los artículos de arena de Zomatik (los de `CODIGOS_ARTICULO`): 10000004 CCTS ARENA ESPECIAL, 10000001 CCTS PIEDRA 06. */
+export const ARENAS_ZOMATIK: Readonly<Record<string, ClaveArena>> = Object.fromEntries(
+  Object.entries(CODIGOS_ARTICULO).filter(([, c]) => c === "arena_fina" || c === "arena_0_6"),
+) as Record<string, ClaveArena>
+/** Toneladas de cada arena que descontó nuestro sistema en los despachos del remito. Ausente = no la descontó. */
+export type ConsumoArena = Partial<Record<ClaveArena, number>>
+/**
+ * Red de seguridad: lo nuestro tiene que estar entre la mitad y el doble de lo que propone Zomatik. Fuera de eso (un
+ * error de unidades, un despacho mal vinculado) se manda lo de Zomatik y queda en el mensaje.
+ */
+export const ARENA_COCIENTE_MIN = 0.5
+export const ARENA_COCIENTE_MAX = 2
+
+/**
+ * Lo que descontó nuestro stock de cada arena en los despachos de un remito: Σ `dispatch_materials.quantity` (kg,
+ * húmedo: es lo que restó el despacho) de los materiales de arena, por despacho × (m³ del vínculo / m³ del despacho)
+ * cuando el despacho se partió entre remitos (`zomatik_remito_despachos.m3`). El material se reconoce por el nombre
+ * (`claveMaterial`: "Arena Fina", "Arena Trituración 0/6"). En toneladas, redondeado a kg.
+ * null (no se puede saber: va lo de Zomatik): sin vínculos, o un despacho del remito que ya no está o sin m³.
+ */
+export function consumoArena(d: {
+  links: { dispatch_id: string; m3: number | null }[]
+  despachos: { id: string; quantity_m3: number | null }[]
+  consumos: { dispatch_id: string; nombre: string; kg: number | null }[]
+}): ConsumoArena | null {
+  if (!d.links.length) return null
+  const m3 = new Map(d.despachos.map((x) => [x.id, Number(x.quantity_m3)]))
+  const factor = new Map<string, number>()
+  for (const l of d.links) {
+    const total = m3.get(l.dispatch_id)
+    const parte = Number(l.m3)
+    if (total === undefined || !(total > 0) || !(parte > 0)) return null
+    factor.set(l.dispatch_id, (factor.get(l.dispatch_id) || 0) + Math.min(1, parte / total))
+  }
+  const kg: ConsumoArena = {}
+  for (const c of d.consumos) {
+    const f = factor.get(c.dispatch_id)
+    const clave = claveMaterial(c.nombre)
+    const q = Number(c.kg)
+    if (f === undefined || (clave !== "arena_fina" && clave !== "arena_0_6") || !(q > 0) || !Number.isFinite(q)) continue
+    kg[clave] = (kg[clave] || 0) + q * Math.min(1, f)
+  }
+  const out: ConsumoArena = {}
+  for (const [clave, x] of Object.entries(kg) as [ClaveArena, number][]) out[clave] = Math.round(x) / 1000
+  return out
+}
+
+const tComa = (x: number) => String(Math.round(x * 1000) / 1000).replace(".", ",")
+
+/**
+ * Pone en las filas de arena de la pantalla "Composicion" lo que descontó nuestro sistema (`consumo`, toneladas con 3
+ * decimales); los demás campos (nombres, orden, cemento, piedras, aditivos, `ordenfabricacion`, `fparam`) quedan como
+ * vinieron. Una arena queda con lo de Zomatik (`fuente: "zomatik"`), y se anota en `notas`, si:
+ *   - no se pudo leer nuestro consumo (`consumo` null: error de base o datos que no cierran);
+ *   - nuestros despachos no la descontaron (la fórmula no la lleva): no se puede mandar 0 (Zomatik y la lista cerrada
+ *     piden > 0);
+ *   - lo nuestro no está entre la mitad y el doble de lo de Zomatik.
+ * También se anota la arena que descontamos y la composición de Zomatik no trae (no se puede agregar una fila).
+ */
+export function arenaDelSistema(f: { campos: CampoForm[]; materiales: MaterialMp[]; camposMaterial: string[] }, consumo: ConsumoArena | null): { campos: CampoForm[]; materiales: MaterialMp[]; notas: string[] } {
+  const nuevos = new Map<string, string>()
+  const notas: string[] = []
+  const usadas = new Set<ClaveArena>()
+  const materiales = f.materiales.map((m, i): MaterialMp => {
+    const clave = ARENAS_ZOMATIK[m.codigo]
+    if (!clave) return m
+    usadas.add(clave)
+    const deZomatik = (nota: string): MaterialMp => {
+      notas.push(nota)
+      return { ...m, propuesto: m.toneladas, fuente: "zomatik" }
+    }
+    if (!consumo) return deZomatik(`${m.nombre}: no se pudo leer lo que descontó el sistema`)
+    const t = consumo[clave]
+    if (!(typeof t === "number" && t > 0)) return deZomatik(`${m.nombre}: los despachos del sistema no la descontaron (la fórmula no la lleva)`)
+    const cociente = t / m.toneladas
+    if (!(cociente >= ARENA_COCIENTE_MIN && cociente <= ARENA_COCIENTE_MAX))
+      return deZomatik(`${m.nombre}: el sistema descontó ${tComa(t)} t y Zomatik propone ${tComa(m.toneladas)} t (demasiada diferencia)`)
+    const valor = t.toFixed(3)
+    nuevos.set(f.camposMaterial[i], valor)
+    return { ...m, toneladas: Number(valor), propuesto: m.toneladas, fuente: "sistema" }
+  })
+  for (const [clave, t] of Object.entries(consumo || {}) as [ClaveArena, number][]) {
+    if (t > 0 && !usadas.has(clave)) notas.push(`${clave === "arena_fina" ? "Arena fina" : "Arena 0/6"}: el sistema descontó ${tComa(t)} t y la composición de Zomatik no la trae`)
+  }
+  const campos = f.campos.map((c) => (nuevos.has(c.nombre) ? { nombre: c.nombre, valor: nuevos.get(c.nombre)! } : c))
+  return { campos, materiales, notas }
+}
+
+export const msjArenaZomatik = (notas: string[]) => `Arena: ${notas.join(" · ")}. En esas va lo que propone Zomatik.`
 
 /** Un remito interno del listado: su código, "RMI 0001-00006857" sin el prefijo, la fecha y la OF a la que está ligado. */
 export type FilaRmi = { codigo: number; numero: string; fecha: string; of: string | null }
@@ -801,9 +907,14 @@ export const msjMpCambioDespachos = (of: string) => `Se anularon o editaron desp
 /** Se suma si la fila ya tenía la marca de un envío que se cortó (pudo llegar a Zomatik). */
 export const MSJ_MP_ENVIO_CORTADO = " (se había mandado la materia prima y se cortó: mirá primero si ya tiene su remito interno)"
 
-/** "CCTS ARENA ESPECIAL (10000004): 0,93 t · …": el detalle de lo descontado, para Actividad. */
+/**
+ * "CCTS ARENA ESPECIAL (10000004): 0,93 t · …": el detalle de lo descontado, para Actividad. Con la llave de la arena
+ * del sistema, una arena dice además "(del sistema; Zomatik proponía 28,2 t)" o "(lo de Zomatik)".
+ */
 export function textoMateriales(ms: MaterialMp[]): string {
-  return ms.map((m) => `${m.nombre} (${m.codigo}): ${String(Math.round(m.toneladas * 1000) / 1000).replace(".", ",")} t`).join(" · ")
+  const arena = (m: MaterialMp) =>
+    m.fuente === "sistema" ? ` (del sistema; Zomatik proponía ${tComa(m.propuesto ?? m.toneladas)} t)` : m.fuente === "zomatik" ? " (lo de Zomatik)" : ""
+  return ms.map((m) => `${m.nombre} (${m.codigo}): ${tComa(m.toneladas)} t${arena(m)}`).join(" · ")
 }
 
 // "Continuar" del remito sin los pendientes de la NP (20/11, NP 0001-00001201): la NP volvió a "por autorizar"

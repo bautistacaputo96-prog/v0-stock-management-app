@@ -36,7 +36,7 @@ import { diaAR, hoyAR, quedaTiempo } from "@/lib/zomatik/np"
 import { PASO_MP, descontarMpOf, elegirNumeroRemito, errorInterno, generarOf, generarRemito, remitirOf, remitoAManoEnNp, type LlaveZ1, type ResultadoZ1 } from "@/lib/zomatik/z1-robot"
 import {
   MAX_SIN_STOCK, MSJ_MP_ENVIO_CORTADO, cambiosDespachos, entregaRemito, marcaOfSuelta, marcaZ1, msjDosRemitos, msjMpCambioDespachos, msjMpRemitoAMano, msjRemitoAMano, observacionesRemito, planificarRemitos, textoCambio, textoMateriales, ultimosDias,
-  type DespachoZ1, type MaterialMp, type NpZ1, type RemitoNuestro,
+  type DespachoZ1, type MaterialMp, type NpZ1, type RemitoNuestro, consumoArena, type ConsumoArena,
 } from "@/lib/zomatik/z1"
 import type { NavegadorNp } from "@/lib/zomatik/np-robot"
 import { PASO_SIN_AUTORIZAR, avisarFibraNp, fibraDe, plantasNp, type PlantaNpDB } from "@/lib/zomatik/np-servidor"
@@ -288,6 +288,46 @@ export type DependenciasZ1 = {
   ajuste?: Partial<DependenciasAjuste>
   /** Aviso a Bautista y Juan cuando la materia prima de una OF queda sin descontar (sin esto, `avisarMpOf`) */
   avisarMp?: (sb: SB, titulo: string, lineas: string[]) => Promise<{ enviado: boolean; motivo?: string }>
+  /** Arena del sistema en la materia prima de la OF (spec 2026-11-23). Sin esto, `llaveArenaSistema()` (variable de entorno). */
+  arenaSistema?: boolean
+}
+
+/**
+ * Llave de la arena del sistema (spec 2026-11-23): `ZOMATIK_OF_ARENA_SISTEMA=1` en Vercel. APAGADA por defecto: sin la
+ * variable (o con otro valor) la materia prima de la OF manda lo que propone Zomatik, como antes.
+ */
+export const llaveArenaSistema = (): boolean => process.env.ZOMATIK_OF_ARENA_SISTEMA === "1"
+
+/**
+ * Lo que descontó nuestro stock de cada arena en los despachos de un remito (`consumoArena`): los vínculos
+ * `zomatik_remito_despachos` (con sus m³, por si el despacho se partió), los m³ de cada despacho y sus
+ * `dispatch_materials`. Solo lectura, sin joins. Si la base falla: null (va lo de Zomatik) y queda en el log.
+ */
+export async function consumoArenaDeRemito(sb: SB, remitoId: string): Promise<ConsumoArena | null> {
+  try {
+    const { data: links, error: e1 } = await sb.from("zomatik_remito_despachos").select("dispatch_id, m3").eq("remito_id", remitoId)
+    if (e1) throw e1
+    const ls = (links as { dispatch_id: string; m3: number | null }[]) || []
+    const ids = [...new Set(ls.map((l) => l.dispatch_id))]
+    if (!ids.length) return null
+    const { data: ds, error: e2 } = await sb.from("dispatches").select("id, quantity_m3").in("id", ids)
+    if (e2) throw e2
+    const { data: dm, error: e3 } = await sb.from("dispatch_materials").select("dispatch_id, material_id, quantity").in("dispatch_id", ids)
+    if (e3) throw e3
+    const filas = (dm as { dispatch_id: string; material_id: string; quantity: number | null }[]) || []
+    const mids = [...new Set(filas.map((f) => f.material_id))]
+    const { data: mats, error: e4 } = mids.length ? await sb.from("materials").select("id, name").in("id", mids) : { data: [], error: null }
+    if (e4) throw e4
+    const nombre = new Map(((mats as { id: string; name: string }[]) || []).map((m) => [m.id, m.name]))
+    return consumoArena({
+      links: ls,
+      despachos: (ds as { id: string; quantity_m3: number | null }[]) || [],
+      consumos: filas.map((f) => ({ dispatch_id: f.dispatch_id, nombre: nombre.get(f.material_id) || "", kg: f.quantity })),
+    })
+  } catch (e) {
+    console.error("[zomatik-z1] consumo de arena:", (e as Error)?.message)
+    return null
+  }
 }
 export const DEPENDENCIAS_Z1: DependenciasZ1 = { navegador: navegadorZ1, avisar: avisarGerenciales, robot: { generarOf, descontarMpOf, remitirOf, generarRemito, elegirNumeroRemito, autorizarNp, remitoAManoEnNp }, avisarError: avisarErrorZomatik, avisarMp: avisarMpOf }
 
@@ -511,6 +551,7 @@ export async function procesarZ1(o: { usuario: string; inicio: number; pedidoId?
   let plantasFibra: Record<string, PlantaNpDB> | null = null
   const plantasDeFibra = async () => (plantasFibra ??= await plantasNp(sb).catch(() => ({})))
   const avisarMp = dep.avisarMp ?? avisarMpOf
+  const arenaSistema = dep.arenaSistema ?? llaveArenaSistema()
   const columnas = conMp ? `${COLUMNAS_REMITO}, ${COLUMNAS_MP}` : COLUMNAS_REMITO
   /**
    * OF viejas para regularizar (spec 3.4): lo que marca el script. Filas que NO están en curso (ya cerradas, o frenadas
@@ -629,7 +670,10 @@ export async function procesarZ1(o: { usuario: string; inicio: number; pedidoId?
       r.of_mp_at = marca
     }
     const desde = [String(r.fecha), r.of_foto_dia].filter((y): y is string => !!y).sort()[0]
-    const res0 = await dep.robot.descontarMpOf(nav, { codigo: r.of_codigo, numero: r.of_numero, deposito: x.deposito, desde, yaEnviado: !!r.of_mp_at }, { hoy: hoyAR(), alPaso: alPasoMp })
+    // Arena del sistema (spec 2026-11-23): solo con la llave y si todavía no se mandó (con la marca puesta solo se cuenta)
+    const conArena = arenaSistema && !r.of_mp_at
+    const consumo = conArena ? await consumoArenaDeRemito(sb, r.id) : null
+    const res0 = await dep.robot.descontarMpOf(nav, { codigo: r.of_codigo, numero: r.of_numero, deposito: x.deposito, desde, yaEnviado: !!r.of_mp_at, ...(conArena ? { arenaSistema: consumo } : {}) }, { hoy: hoyAR(), alPaso: alPasoMp })
     if (falloBase) throw falloBase
     if (marcaNegada) return cambio("La materia prima de la OF ya tenía la marca de un envío, o la fila cambió: no se mandó nada")
     const laOf = r.of_numero || "OF"
