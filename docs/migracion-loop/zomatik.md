@@ -2189,7 +2189,29 @@ de las OF del robot (~72 t de cemento) y nadie se enteró en una semana.
   Con el turno del robot.
 - **Ningún grupo de escritura cambia.** No toca `z1-*` ni el robot de las OF.
 
-## 33. Arena del sistema en la materia prima de la OF (23/11/2026) — cambia 30 ("Lo que no entra")
+## 33. Traer NP primero (02/12/2026) — cambia 28
+
+Spec: `docs/specs/2026-12-02-traer-np-primero.md`. Motivo: quien programa no podía arrancar el pedido por la NP 0001-00001218
+(de Canning): la búsqueda mandaba la planta por defecto del formulario y el bloque de abajo pedía cliente y
+fórmula.
+
+- **Regla de la planta:** la planta se manda solo si ya hay fórmula (la fórmula es de una planta). Sin fórmula, la planta
+  sale del **depósito de la NP** (`zomatik_np_config.deposito`: 113 Hudson, 116 Canning). Depósito de ninguna planta →
+  «corregilo en Zomatik»; de una planta con la llave apagada → «ahí las NP se cargan a mano».
+- **Arriba («¿Qué NP?»), solo con el número:** completa planta, cliente, fórmula, R/X, m³ (libres) y la fecha de entrega de
+  la NP si no pasó. La lista de NP con saldo muestra todas las plantas.
+- **Abajo (bloque de la NP), con el cliente:** ya no pide la fórmula; si falta, toma planta y fórmula de la NP.
+- Con fórmula elegida y al editar, todo como en 28. Sin cambios de base.
+- **NP con más de un hormigón** (spec, sección 11): «¿Qué fórmula?» trae el artículo y los m³ de cada renglón; con
+  candidatas de más de un artículo pregunta «La NP tiene más de un hormigón: ¿cuál programás?», en dos pasos: un botón
+  por artículo (código, nombre y m³) y, si ese artículo tiene varias fórmulas, «¿Con qué fórmula?». Si la fórmula elegida no
+  está en la NP leída de Zomatik pero otras de la planta sí: «La NP no tiene {fórmula}. ¿Programás alguno de estos?» con
+  botones que cambian la fórmula del pedido y vuelven a buscar. Una NP ya registrada en el sistema se sigue usando para
+  un solo hormigón (sin candidatas).
+- Descartado: deducir la planta en el cliente reintentando con la otra planta (dos lecturas de Zomatik, y la regla
+  quedaría en la pantalla y no en el servidor); y que la planta por defecto mande (es la causa del problema).
+
+## 34. Arena del sistema en la materia prima de la OF (23/11/2026) — cambia 30 ("Lo que no entra")
 
 Spec: `docs/specs/2026-11-23-of-arena-humeda.md`. Llave `ZOMATIK_OF_ARENA_SISTEMA=1` (env, **apagada**). Con la llave,
 en la pantalla "Composicion" solo las filas de arena (10000004, 10000001) van con lo que descontó nuestro stock en los

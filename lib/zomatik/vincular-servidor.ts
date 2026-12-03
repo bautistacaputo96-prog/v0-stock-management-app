@@ -146,7 +146,8 @@ async function actividad(sb: SB, o: { usuario: string; entity: "cliente" | "form
   }
 }
 
-export async function aplicarDesdePedido(it: Item, o: { usuario: string; pedidoId?: string | null }, sb: SB = sbServicio()): Promise<Res> {
+/** `desde`: el texto de "Desde" en la actividad cuando no es un pedido (ej. "Alta de cliente · Traer de Zomatik"). */
+export async function aplicarDesdePedido(it: Item, o: { usuario: string; pedidoId?: string | null; desde?: string }, sb: SB = sbServicio()): Promise<Res> {
   if (it.accion !== "vincular" || (it.tipo !== "cliente" && it.tipo !== "formula"))
     return { ok: false, error: "Desde el pedido solo se vincula un cliente o una fórmula (corregir o quitar es en Vínculos)." }
   if (!UUID.test(String(it.id))) return { ok: false, error: it.tipo === "cliente" ? "Cliente inválido" : "Fórmula inválida" }
@@ -163,7 +164,7 @@ export async function aplicarDesdePedido(it: Item, o: { usuario: string; pedidoI
     if (it.tipo === "cliente" && ped.client_id !== it.id) return { ok: false, error: "Ese cliente no es el del pedido." }
     if (it.tipo === "formula" && ped.formula_id !== it.id) return { ok: false, error: "Esa fórmula no es la del pedido." }
   }
-  const desde = `Programación · ${pedidoId ? `pedido ${pedidoId.slice(0, 8)}` : "pedido nuevo"}`
+  const desde = o.desde && !pedidoId ? o.desde : `Programación · ${pedidoId ? `pedido ${pedidoId.slice(0, 8)}` : "pedido nuevo"}`
   const ahora = new Date().toISOString()
 
   if (it.tipo === "cliente") {

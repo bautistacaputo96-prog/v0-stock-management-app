@@ -38,6 +38,7 @@ import { parametrosDePlanta, type Parametros } from "@/lib/planificador"
 import { cargarViajes, generarViajes, chocaEnBoca, horariosSinChoque, regenerarViajesPedido, cambiosQueRearman, totalViajes, descarga8De, type ViajeRow, type OtroPedido, type PedidoParaViajes } from "@/lib/viajes"
 // Tiempos reales del GPS (con el interruptor): docs/migracion-loop/tiempos-gps-programacion.md
 import { parametrosConGps, conTiemposGps, tiemposDelPedido, textoFuente, textoViajesGps, textoDescargaObra, m3ParaSugerir, type FuenteTiempo } from "@/lib/viajes"
+import { cancelarPedido, errorCantidadPedido } from "@/lib/programacion-acciones"
 import { cargarTiemposGps, type TiemposGps } from "@/lib/gps-viajes"
 import { ObraUbicacion, type UbicacionObra } from "@/components/obra-ubicacion"
 import { NpBloque } from "@/components/zomatik/np-bloque"
@@ -48,9 +49,11 @@ import { NpPregunta, type ProyectoAlta } from "@/components/zomatik/np-pregunta"
 import { NpCancelarPregunta, npDespuesDeCancelar, npsEnZomatik, type DecisionNpCancelar } from "@/components/zomatik/np-cancelar"
 import { avisarNp, edicionesTrabadas, estadoNpDePedido, generarNpAhora, resolverEdicionNp, tieneEdicionPorHacer, useNp, usePasadaNp, type EdicionNp, type EleccionNp, type EstadoPedidoNp, type NpFila, type NpSaldo } from "@/lib/zomatik/np-cliente"
 import { VincularCartel } from "@/components/zomatik/vincular-cartel"
-import { PRECIO_NP_VACIO, esFaltaDeVinculo, precioParaEnviar, type PrecioNpForm } from "@/lib/zomatik/np"
+import { PRECIO_NP_VACIO, completarConNpTraida, esFaltaDeVinculo, fechaDelPedidoPorNp, precioParaEnviar, type PrecioNpForm } from "@/lib/zomatik/np"
 import { puedeVincularDesdePedido } from "@/lib/permisos"
 import { normalizarLocalidad } from "@/lib/geo-direccion"
+import { BOLSITA_FIBRA_KG, errorFibraKgM3, fibraKgM3, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
+import { FIBRA_AVISO_ULTIMOS, avisoPedidoSinFibra, type AvisoSinFibra } from "@/lib/fibra-aviso"
 
 type Plant = { id: string; name: string }
 type Client = { id: string; name: string; cuit?: string | null; construction_sites?: ConstructionSite[]; remito_tipo?: "R" | "X" | null; zomatik_codigo?: number | null }
@@ -294,6 +297,10 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   const [npVinculoHecho, setNpVinculoHecho] = useState(false)
   // Para volver a leer la lista "NP con saldo" después de guardar o cancelar
   const [npSaldosVersion, setNpSaldosVersion] = useState(0)
+  // Pedido sin fibra en una obra que siempre lleva (26/11/2026): la pregunta antes de guardar y para qué obra / cliente
+  // + fórmula ya se contestó "Sí, va sin fibra" en este diálogo (ref: Guardar se vuelve a llamar en el mismo clic)
+  const [avisoFibra, setAvisoFibra] = useState<AvisoSinFibra | null>(null)
+  const sinFibraConfirmada = useRef<string | null>(null)
   // Formulario abierto en modo lectura (pedido ajeno sin permiso de editar)
   const soloLectura = !!editingDispatch && !ajustaPedido(editingDispatch)
   // Fase 2: viajes, solo para los usuarios con el interruptor de funciones nuevas
@@ -588,6 +595,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     setNpPreguntada(false)
     setNpSinVincular(false)
     setNpVinculoHecho(false)
+    sinFibraConfirmada.current = null
     pedidoAbierto.current = null
     setIsDialogOpen(true)
   }
@@ -632,6 +640,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     setNpPrecio(PRECIO_NP_VACIO)
     setNpSinVincular(false)
     setNpVinculoHecho(false)
+    sinFibraConfirmada.current = null
     const deLaSemana = np.porPedido[dispatch.id] || null
     const aplicar = (est: EstadoPedidoNp) => {
       const el = est.eleccion
@@ -676,6 +685,11 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       toast({ title: "Falta el método de descarga", description: "Elegí si el pedido va con bomba o directo. Define cuánto tarda cada camión en obra.", variant: "destructive" })
       return
     }
+    const errorM3 = errorCantidadPedido(parseFloat(form.quantity_m3), editingDispatch)
+    if (errorM3) {
+      toast({ title: "Revisá los m³", description: errorM3, variant: "destructive" })
+      return
+    }
     // R o X obligatorio (Bautista, 06/11/2026): define si la NP es NP o NP2 y el remito. Por defecto, el de la obra o el cliente
     if (!(form.remito_tipo || selectedSite?.remito_tipo || selectedClient?.remito_tipo)) {
       toast({ title: "Falta elegir R o X", description: "Elegí si el remito va con factura (R) o sin factura (X).", variant: "destructive" })
@@ -684,11 +698,31 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     // Zomatik (04/11): falta vincular el cliente o la fórmula y la NP sale sola → el cartel, antes de grabar nada.
     // Solo con lo que está en memoria (no frena Guardar). La obra sin localidad (10/11/2026) también abre el cartel
     // y esa no se saltea: Zomatik la exige en el remito.
+    // Fibra (25/11): en kg por m³ y con tope (había pedidos con 800 kg/m³): no deja guardar
+    const errFibra = errorFibraKgM3(form.fiber_kg_per_m3)
+    if (errFibra) {
+      toast({ title: "Revisá la fibra", description: errFibra, variant: "destructive" })
+      return
+    }
     // Precio por m³ de la NP: 0 o negativo no deja guardar
     const precioNp = precioParaEnviar(npPrecio)
     if ("error" in precioNp) {
       toast({ title: "Revisá el precio por m³", description: precioNp.error, variant: "destructive" })
       return
+    }
+    // Pedido sin fibra (26/11/2026): si los últimos pedidos de la obra fueron todos con fibra, se pregunta antes de
+    // guardar. Si la consulta falla o tarda, se guarda igual (sin aviso)
+    if (!(fibraKgM3(form.fiber_kg_per_m3) > 0)) {
+      const clave = claveAvisoFibra()
+      if (sinFibraConfirmada.current !== clave) {
+        setSaving(true)
+        const aviso = await buscarAvisoSinFibra()
+        setSaving(false)
+        if (aviso) {
+          setAvisoFibra(aviso)
+          return
+        }
+      }
     }
     const faltaVincular = debeVincularAntes() && !opciones.sinVincular
     if (faltaVincular || obraSinLocalidad) {
@@ -767,7 +801,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
           scheduled_departure_time: departureTime,
           observations: form.observations || null,
           is_urgent: form.is_urgent,
-          fiber_kg_per_m3: form.fiber_kg_per_m3 ? parseFloat(form.fiber_kg_per_m3) : null,
+          fiber_kg_per_m3: fibraKgM3(form.fiber_kg_per_m3) || null,
           metodo_descarga: form.metodo_descarga,
           ...datosFase1,
           ...datosFase2,
@@ -826,7 +860,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
           is_urgent: form.is_urgent,
           // Fase 0c-1: lo carga la persona en sesión (sirve para saber de quién es el pedido)
           created_by: currentUserName(),
-          fiber_kg_per_m3: form.fiber_kg_per_m3 ? parseFloat(form.fiber_kg_per_m3) : null,
+          fiber_kg_per_m3: fibraKgM3(form.fiber_kg_per_m3) || null,
           metodo_descarga: form.metodo_descarga,
           ...datosFase1,
           ...datosFase2,
@@ -866,7 +900,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
         const motivos = editingDispatch
           ? cambiosQueRearman(editingDispatch as unknown as PedidoParaViajes, {
               scheduled_arrival_time: arrivalTime, quantity_m3: parseFloat(form.quantity_m3), metodo_descarga: form.metodo_descarga || null,
-              construction_site_id: form.construction_site_id, ...(datosFase2 as Partial<PedidoParaViajes>),
+              construction_site_id: form.construction_site_id, plant_id: plantToUse, ...(datosFase2 as Partial<PedidoParaViajes>),
             })
           : []
         const debe = editingDispatch ? motivos.length > 0 || (ve && !viajesPorPedido[pedidoId]?.length) : ve
@@ -955,9 +989,10 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   async function cancelDispatch(dispatch: ScheduledDispatch, motivoCancelado: string, npsZomatik: NpFila[] = [], decision: DecisionNpCancelar | null = null) {
     if (!puede("programacion", "borrar")) return
     const supabase = createClient()
-    const { error } = await supabase.from("scheduled_dispatches").update({ status: "cancelled" }).eq("id", dispatch.id)
+    const { error } = await cancelarPedido(supabase, dispatch.id)
     if (error) {
-      toast({ title: "Error", description: "No se pudo cancelar", variant: "destructive" })
+      toast({ title: "No se pudo cancelar", description: error, variant: "destructive" })
+      loadData()
     } else {
       toast({ title: "Despacho cancelado" })
       // Zomatik: lo que no llegó a Zomatik se anula; la NP en Zomatik queda pendiente o se vacía, según se eligió
@@ -1026,7 +1061,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
           )}
           {/* Zomatik Z2: "Generar NP ahora" (pedido con la NP pendiente o con error). Con cargar o editar, como la ruta */}
           {/* También con un cambio de la NP esperando (pendiente o en error): lo hace ya, sin esperar los 2 min (spec 2026-11-18) */}
-          {puedeVincular && np.porPedido[d.id]?.activo && np.porPedido[d.id]?.entra && !["cancelled", "completed"].includes(d.status) && (!np.porPedido[d.id]?.nps.some((x) => x.estado === "ok" || x.estado === "generando") || tieneEdicionPorHacer(np.porPedido[d.id])) && (
+          {/* Pedido completo sin NP (25/11: H40 de La Tercera con la NP en error por falta de precio): también, si no tiene ninguna NP hecha */}
+          {puedeVincular && np.porPedido[d.id]?.activo && np.porPedido[d.id]?.entra && d.status !== "cancelled" && (!np.porPedido[d.id]?.nps.some((x) => x.estado === "ok" || x.estado === "generando") || (d.status !== "completed" && tieneEdicionPorHacer(np.porPedido[d.id]))) && (
             <DropdownMenuItem onClick={() => generarAhora(d)}>
               <RefreshCw className="h-4 w-4 mr-2" />
               Generar NP ahora
@@ -1102,6 +1138,37 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     })
   }
 
+  /** Para qué se contestó "Sí, va sin fibra": la obra (o, sin obra, el cliente con la fórmula). */
+  function claveAvisoFibra(): string {
+    return form.construction_site_id ? `obra:${form.construction_site_id}` : `cliente:${form.client_id}|${form.formula_id}`
+  }
+
+  /** ¿Preguntar por la fibra? Los últimos pedidos de la obra (las dos plantas: es la misma obra) o, sin obra, del mismo
+   * cliente con la misma fórmula. Si la consulta falla o tarda más de 5 s, null (no frena el guardado). */
+  async function buscarAvisoSinFibra(): Promise<AvisoSinFibra | null> {
+    const porObra = !!form.construction_site_id
+    if (!porObra && !(form.client_id && form.formula_id)) return null
+    let reloj: ReturnType<typeof setTimeout> | undefined
+    try {
+      let q = createClient()
+        .from("scheduled_dispatches")
+        .select("id, status, fiber_kg_per_m3, scheduled_arrival_time, created_at")
+        .neq("status", "cancelled")
+      q = porObra ? q.eq("construction_site_id", form.construction_site_id) : q.eq("client_id", form.client_id).eq("formula_id", form.formula_id)
+      // Uno más por si entre ellos está el pedido que se edita
+      const consulta = q.order("scheduled_arrival_time", { ascending: false }).order("created_at", { ascending: false }).limit(FIBRA_AVISO_ULTIMOS + 1)
+      const tope = new Promise<never>((_, rechazar) => { reloj = setTimeout(() => rechazar(new Error("la consulta tardó más de 5 s")), 5000) })
+      const { data, error } = await Promise.race([consulta, tope])
+      if (error) throw error
+      return avisoPedidoSinFibra({ kgM3Actual: form.fiber_kg_per_m3, previos: (data as any[]) || [], excluirId: editingDispatch?.id || null, porObra })
+    } catch (err) {
+      console.error("[programacion] No se pudo revisar la fibra de los últimos pedidos:", err)
+      return null
+    } finally {
+      clearTimeout(reloj)
+    }
+  }
+
   /** "Repetir el último pedido de esta obra": copia fórmula, m³, descarga, bomba, m³ por camión y fibra (spec 19.3.3). */
   async function repetirUltimoPedido() {
     if (!form.construction_site_id) return
@@ -1134,7 +1201,6 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
         fiber_kg_per_m3: u.fiber_kg_per_m3 != null ? String(u.fiber_kg_per_m3) : "",
         finalidad: u.finalidad || f.finalidad,
       }))
-      if (u.fiber_kg_per_m3) setMasDatos(true)
       toast({
         title: `Copiado el pedido del ${format(parseISO(u.scheduled_arrival_time), "dd/MM")}`,
         description: mismaPlanta ? "Revisá fecha, hora y m³ antes de programar." : "Era de otra planta: la fórmula no se copió.",
@@ -1439,21 +1505,26 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
               <SeccionPedido titulo="¿Qué NP?">
                 <NpPregunta
                   valor={npEleccion}
-                  plantId={form.plant_id}
+                  nombrePlanta={(id) => (id && plantNameById[id]) || "-"}
                   onNueva={() => { setNpPreguntada(true); setNpEleccion(NP_NUEVA) }}
                   onProyecto={(p: ProyectoAlta) => {
                     setNpPreguntada(true)
                     setForm({ ...form, client_id: p.client_id, construction_site_id: p.construction_site_id || "" })
                     setNpEleccion({ tipo: "proyecto", proyecto_codigo: p.codigo, tope_m3: null, np_id: null })
                   }}
-                  onSaldo={(x: NpSaldo, remito?: "R" | "X") => {
+                  onSaldo={(x: NpSaldo, remito?: "R" | "X", deBuscar?: boolean) => {
                     setNpPreguntada(true)
-                    setForm({
-                      ...form, ...(x.plant_id ? { plant_id: x.plant_id } : {}), client_id: x.client_id || "", construction_site_id: x.construction_site_id || "",
+                    // NP traída recién con «Buscar»: la fecha de entrega de la NP si no pasó (editable). Elegida de la
+                    // lista de NP con saldo, o una del sistema, no cambia la fecha
+                    const hoyAR = new Date().toLocaleDateString("en-CA", { timeZone: "America/Argentina/Buenos_Aires" })
+                    const entrega = fechaDelPedidoPorNp(x, !!deBuscar, hoyAR)
+                    setForm((f) => ({
+                      ...f, ...(x.plant_id ? { plant_id: x.plant_id } : {}), client_id: x.client_id || "", construction_site_id: x.construction_site_id || "",
                       formula_id: x.formula_id || "", quantity_m3: String(x.libre),
                       // NP traída de Zomatik: si el formulario no tiene R/X, el de la NP (NP → R, NP2 → X)
-                      ...(remito && !form.remito_tipo ? { remito_tipo: remito } : {}),
-                    })
+                      ...(remito && !f.remito_tipo ? { remito_tipo: remito } : {}),
+                      ...(entrega ? { arrival_date: entrega } : {}),
+                    }))
                     setNpEleccion({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: x.id })
                   }}
                 />
@@ -1801,12 +1872,39 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                   })()}
                 </div>
               )}
+              {/* Fibra (25/11): siempre a la vista (antes estaba plegada en "Más datos"). En kg por m³; al lado, el total del
+                  pedido en kg y en bolsitas. Con la llave de la fibra, va a la NP de Zomatik (spec 2026-11-25) */}
+              {(() => {
+                const kgM3 = fibraKgM3(form.fiber_kg_per_m3)
+                const m3 = parseFloat(form.quantity_m3) || 0
+                const err = errorFibraKgM3(form.fiber_kg_per_m3)
+                const kg = kgDeFibra(kgM3, m3)
+                return (
+                  <div className="flex flex-wrap items-end gap-x-3 gap-y-1">
+                    <div className="space-y-0.5">
+                      <Label className="flex items-center gap-1">
+                        Fibra (kg por m³)
+                        <span className="cursor-help rounded-full border px-1.5 text-[11px] font-normal text-muted-foreground" title={`Kilos de macro fibra por cada m³ (por ejemplo 0,8). Vacío si no lleva. Una bolsita = ${textoKg(BOLSITA_FIBRA_KG)} kg.`}>?</span>
+                      </Label>
+                      <Input type="number" step="0.1" min="0" className="w-28" value={form.fiber_kg_per_m3} onChange={(e) => setForm({ ...form, fiber_kg_per_m3: e.target.value })} placeholder="No lleva" />
+                    </div>
+                    {err ? (
+                      <p className="pb-1 text-[12px] font-medium text-destructive">{err}</p>
+                    ) : kgM3 > 0 ? (
+                      <p className="pb-1 text-[12px] text-muted-foreground">
+                        {textoBolsitas(kgM3)} por m³{m3 > 0 && <> · pedido: <span className="font-semibold text-foreground">{textoKg(kg)} kg = {textoBolsitas(kg)}</span> ({textoKg(kgM3)} kg/m³ × {m3.toLocaleString("es-AR")} m³)</>}
+                      </p>
+                    ) : null}
+                  </div>
+                )
+              })()}
             </SeccionPedido>
 
             <SeccionPedido titulo="Nota de pedido (Zomatik)">
               <NpBloque
                 planta={np.plantas[form.plant_id]}
                 clientId={form.client_id}
+                clienteNombre={selectedClient?.name || null}
                 siteId={form.construction_site_id}
                 formulaId={form.formula_id}
                 lista={npEleccionLista}
@@ -1815,21 +1913,34 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                 onMoverFecha={setNpMoverFecha}
                 m3={parseFloat(form.quantity_m3) || 0}
                 valor={npEleccion}
-                onCambio={setNpEleccion}
+                onCambio={(v, auto) => {
+                  setNpEleccion(v)
+                  // Alta: lo que elige la persona en el bloque cuenta como contestado (ya no se propone solo el proyecto de la obra)
+                  if (!auto && !editingDispatch) setNpPreguntada(true)
+                }}
                 onM3={(v) => setForm({ ...form, quantity_m3: String(v) })}
                 soloLectura={soloLectura}
                 estado={editingDispatch ? npDialogo : null}
                 fallo={npLectura === "fallo"}
                 proponer={!editingDispatch ? !npPreguntada : npEleccionLista && npLectura === "ok" && !npDialogo?.eleccion}
+                alta={!editingDispatch}
                 faltan={npFaltan}
                 onVincular={puedeVincular ? () => setVincular({ modo: "form" }) : undefined}
                 precio={npPrecio}
                 onPrecio={setNpPrecio}
                 remito={form.remito_tipo || selectedSite?.remito_tipo || selectedClient?.remito_tipo || null}
                 onRemito={(r) => setForm((f) => ({ ...f, remito_tipo: r }))}
+                onFormula={(id) => setForm((f) => (f.formula_id ? f : { ...f, formula_id: id }))}
+                // Solo en el alta: la NP traída sin fórmula pone la planta y la fórmula (no toca cliente, m³ ni fecha). Si
+                // mientras buscaba ya eligieron fórmula, no pisa nada (con el estado de ese momento)
+                onTraida={editingDispatch ? undefined : (x, r) => setForm((f) => completarConNpTraida(f, x, r))}
+                nombrePlanta={(id) => (id && plantNameById[id]) || "-"}
+                // «La NP no tiene … ¿Programás alguno de estos?»: el botón cambia la fórmula (alta y edición), como a mano
+                onCambiarFormula={(id) => setForm((f) => ({ ...f, formula_id: id }))}
                 pedidoId={editingDispatch?.id || null}
                 plantId={form.plant_id}
                 despachado={editingDispatch?.dispatched_m3 ?? null}
+                fibraKgM3={fibraKgM3(form.fiber_kg_per_m3)}
               />
             </SeccionPedido>
 
@@ -1839,21 +1950,11 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                 {masDatos ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                 Más datos
                 <span className="font-normal normal-case tracking-normal">
-                  {[form.fiber_kg_per_m3 && parseFloat(form.fiber_kg_per_m3) > 0 && `fibra ${form.fiber_kg_per_m3} kg/m³`, form.mixer_id && `camión ${mixers.find((m) => m.id === form.mixer_id)?.license_plate || ""}`, form.observations.trim() && "con observaciones"].filter(Boolean).join(" · ") || (ve ? "(fibra, camión, observaciones, viajes)" : "(fibra, camión, observaciones)")}
+                  {[form.mixer_id && `camión ${mixers.find((m) => m.id === form.mixer_id)?.license_plate || ""}`, form.observations.trim() && "con observaciones"].filter(Boolean).join(" · ") || (ve ? "(camión, observaciones, viajes)" : "(camión, observaciones)")}
                 </span>
               </button>
               {masDatos && (
                 <div className="grid gap-x-3 gap-y-2 md:grid-cols-3">
-                  {/* Fibra: se define en el pedido para que el plantista sepa que ese hormigón la lleva; el valor se propone al cargar cada camión. */}
-                  <div className="space-y-1">
-                    <Label>Fibra (kg por m³)</Label>
-                    <Input type="number" step="0.1" min="0" value={form.fiber_kg_per_m3} onChange={(e) => setForm({ ...form, fiber_kg_per_m3: e.target.value })} placeholder="Dejar vacío si no lleva" />
-                    {form.fiber_kg_per_m3 && parseFloat(form.fiber_kg_per_m3) > 0 && parseFloat(form.quantity_m3) > 0 && (
-                      <p className="text-[11px] text-muted-foreground">
-                        Total estimado: <span className="font-semibold text-foreground">{(parseFloat(form.fiber_kg_per_m3) * parseFloat(form.quantity_m3)).toLocaleString("es-AR", { maximumFractionDigits: 2 })} kg</span> ({form.fiber_kg_per_m3} kg/m³ × {form.quantity_m3} m³)
-                      </p>
-                    )}
-                  </div>
                   <div className="space-y-1">
                     <div className="flex items-center justify-between">
                       <Label>Camión (opcional)</Label>
@@ -1921,7 +2022,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
           <DialogFooter className="gap-2 sm:items-center">
             {/* 5. Decir qué falta */}
             {!soloLectura && faltaPedido.length > 0 && <span className="mr-auto text-[12px] font-medium text-amber-700">Falta: {faltaPedido.join(", ")}</span>}
-            {editingDispatch && editingDispatch.status !== "cancelled" && puede("programacion", "borrar") && (
+            {editingDispatch && !["cancelled", "completed"].includes(editingDispatch.status) && puede("programacion", "borrar") && (
               <Button variant="destructive" size="sm" onClick={() => { setCancelar(editingDispatch); setIsDialogOpen(false) }}>
                 Cancelar pedido
               </Button>
@@ -1932,6 +2033,42 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                 {saving ? "Guardando..." : editingDispatch ? "Guardar" : np.plantas[form.plant_id]?.activo ? "Programar y generar NP" : "Programar"}
               </Button>
             )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Pedido sin fibra en una obra que viene llevando (26/11/2026): "Agregar fibra" la carga y NO guarda */}
+      <Dialog open={!!avisoFibra} onOpenChange={(v) => !v && setAvisoFibra(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <AlertTriangle className="h-4 w-4 text-amber-500" />
+              Pedido sin fibra
+            </DialogTitle>
+          </DialogHeader>
+          <p className="text-sm">{avisoFibra?.texto}</p>
+          <DialogFooter className="gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                sinFibraConfirmada.current = claveAvisoFibra()
+                setAvisoFibra(null)
+                handleSave()
+              }}
+            >
+              Sí, va sin fibra
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => {
+                if (avisoFibra) setForm((f) => ({ ...f, fiber_kg_per_m3: String(avisoFibra.kgM3) }))
+                setAvisoFibra(null)
+                toast({ title: "Fibra cargada", description: "Revisá el pedido y tocá Guardar." })
+              }}
+            >
+              {avisoFibra?.botonAgregar}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

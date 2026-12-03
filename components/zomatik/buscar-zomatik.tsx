@@ -4,7 +4,9 @@
  * Zomatik Z0 · Buscador del alta de cliente: mientras se escribe el nombre (o el CUIT), muestra
  *   - "Ya está en Rebucret": los clientes nuestros que se parecen (para no cargar uno repetido);
  *   - "En Zomatik (no está en Rebucret)": de la copia local de Zomatik, con "Traer de Zomatik".
- * "Traer de Zomatik" crea el cliente en NUESTRA base, vinculado al código. No escribe nada en Zomatik.
+ * "Traer de Zomatik" crea el cliente en NUESTRA base, vinculado al código. No escribe nada en Zomatik. Si ya hay uno
+ * nuestro parecido y sin código (caso «Juan Pereyra», 30/11/2026), antes pregunta «¿es el mismo?»: "Sí, vincularlo"
+ * le pone el código a ese; "No, es otro: crear nuevo" lo crea igual.
  * Solo para quien tiene clientes.cargar (el servidor lo vuelve a controlar).
  */
 import { useEffect, useMemo, useState } from "react"
@@ -17,6 +19,7 @@ import { tokensNombre, soloDigitos } from "@/lib/zomatik/parseo"
 import { toast } from "sonner"
 
 type ZCliente = { codigo: number; razon_social: string; cuit: string | null; tipo_iva: string | null; localidad: string | null; vendedor: string | null; remitos_12m: number; ultimo_remito: string | null; activo: boolean }
+type Parecido = { id: string; name: string; cuit: string | null; motivo: string }
 type Nuestro = { id: string; name: string; razon_social: string | null; cuit: string | null; zomatik_codigo: number | null; active: boolean | null; unificado_en?: string | null }
 
 // Una sola carga por pestaña (se comparte entre los diálogos)
@@ -42,6 +45,8 @@ export function BuscarZomatik({ texto, plantId, onTraido }: { texto: string; pla
   const [nuestros, setNuestros] = useState<Nuestro[]>([])
   const [trayendo, setTrayendo] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
+  /** Clientes nuestros parecidos (sin código) que devolvió el servidor: se pregunta antes de crear */
+  const [pregunta, setPregunta] = useState<{ z: ZCliente; parecidos: Parecido[] } | null>(null)
 
   useEffect(() => {
     if (!habilitado) return
@@ -81,21 +86,30 @@ export function BuscarZomatik({ texto, plantId, onTraido }: { texto: string; pla
     return { enRebucret: enR, enZomatik: enZ }
   }, [q, nuestros, zomatik])
 
-  async function traer(z: ZCliente) {
+  async function traer(z: ZCliente, extra?: { vincularA?: string; crearNuevo?: boolean }) {
     setTrayendo(z.codigo)
     setError(null)
     try {
       const r = await fetch("/api/zomatik/traer-cliente", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ codigo: z.codigo, plantId: plantId && plantId !== "all" ? plantId : null }),
+        body: JSON.stringify({ codigo: z.codigo, plantId: plantId && plantId !== "all" ? plantId : null, ...extra }),
       })
       const d = await r.json().catch(() => ({}))
       if (!r.ok) {
+        if (r.status === 409 && Array.isArray(d?.parecidos) && d.parecidos.length) {
+          setPregunta({ z, parecidos: d.parecidos })
+          return
+        }
+        setPregunta(null)
         setError(d?.error || "No se pudo traer el cliente")
         return
       }
-      toast.success(d.yaEstaba ? `${d.cliente.name} ya estaba en Rebucret` : `${d.cliente.name} traído de Zomatik`, d.aviso ? { description: d.aviso } : undefined)
+      setPregunta(null)
+      toast.success(
+        d.vinculado ? `«${d.cliente.name}» quedó vinculado con Zomatik` : d.yaEstaba ? `${d.cliente.name} ya estaba en Rebucret` : `${d.cliente.name} traído de Zomatik`,
+        d.aviso ? { description: d.aviso } : undefined,
+      )
       cacheZ = null
       onTraido(d.cliente)
     } finally {
@@ -103,7 +117,7 @@ export function BuscarZomatik({ texto, plantId, onTraido }: { texto: string; pla
     }
   }
 
-  if (!habilitado || q.length < 3 || (enRebucret.length === 0 && enZomatik.length === 0 && !error)) return null
+  if (!habilitado || q.length < 3 || (enRebucret.length === 0 && enZomatik.length === 0 && !error && !pregunta)) return null
   return (
     <div className="rounded-md border text-xs divide-y">
       {enRebucret.length > 0 && (
@@ -140,6 +154,34 @@ export function BuscarZomatik({ texto, plantId, onTraido }: { texto: string; pla
             </div>
           ))}
           <div className="text-muted-foreground">Se crea en Rebucret con los datos de Zomatik. En Zomatik no se toca nada.</div>
+        </div>
+      )}
+      {pregunta && (
+        <div className="px-2 py-1.5 space-y-1 bg-amber-50">
+          <div className="font-semibold text-amber-800">
+            {pregunta.parecidos.length === 1 ? `Ya tenés a «${pregunta.parecidos[0].name}» en Rebucret: ¿es el mismo?` : "Ya tenés clientes parecidos en Rebucret: ¿es alguno de estos?"}
+          </div>
+          <div className="text-muted-foreground truncate">En Zomatik: {pregunta.z.razon_social}</div>
+          {pregunta.parecidos.map((p) => (
+            <div key={p.id} className="flex items-center gap-2">
+              <div className="min-w-0 flex-1">
+                <div className="font-medium truncate">{p.name}</div>
+                <div className="text-muted-foreground truncate">{[p.motivo, p.cuit && `CUIT ${p.cuit}`].filter(Boolean).join(" · ")}</div>
+              </div>
+              <Button type="button" size="sm" className="h-7 px-2 text-xs shrink-0" disabled={trayendo !== null} onClick={() => traer(pregunta.z, { vincularA: p.id })}>
+                {trayendo === pregunta.z.codigo ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+                Sí, vincularlo
+              </Button>
+            </div>
+          ))}
+          <div className="flex gap-2">
+            <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs" disabled={trayendo !== null} onClick={() => traer(pregunta.z, { crearNuevo: true })}>
+              No, es otro: crear nuevo
+            </Button>
+            <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" disabled={trayendo !== null} onClick={() => setPregunta(null)}>
+              Cancelar
+            </Button>
+          </div>
         </div>
       )}
       {error && <div className="px-2 py-1.5 text-red-700 font-medium">{error}</div>}

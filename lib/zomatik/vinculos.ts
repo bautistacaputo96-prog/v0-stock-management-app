@@ -110,6 +110,71 @@ export function yaEstaEnRebucret<T extends ClienteNuestro & { zomatik_codigo?: n
   return nuestros.find((c) => nombresDe(c).some((n) => nombreNormalizado(n) === k)) || null
 }
 
+// ---------------------------------------------------------------------------
+// Nombre contenido (caso «Juan Pereyra» ↔ «JUAN CRUZ PEREYRA ELCANO», 30/11/2026)
+// ---------------------------------------------------------------------------
+
+/** Palabras de 3 letras o más (las que cuentan para comparar nombres). */
+const palabras = (s: unknown) => new Set(tokensNombre(s).filter((t) => t.length > 2))
+
+/** ¿Todas las palabras (de 3 letras o más, al menos 2) de `nuestro` están en `deZomatik`? «Juan Pereyra» ⊂ «JUAN CRUZ PEREYRA ELCANO». */
+export function contieneTodas(nuestro: unknown, deZomatik: unknown): boolean {
+  const a = palabras(nuestro)
+  if (a.size < 2) return false
+  const b = palabras(deZomatik)
+  for (const t of a) if (!b.has(t)) return false
+  return true
+}
+
+/**
+ * El ÚNICO cliente de Zomatik (de los que se pasan) que contiene todas las palabras del nombre o la razón social del
+ * nuestro (al menos 2). null si no hay ninguno o hay más de uno (ahí no se puede elegir por el nombre).
+ */
+export function unicoQueContiene<T extends ClienteZomatik>(c: ClienteNuestro, deZomatik: T[]): T | null {
+  const ns = nombresDe(c).filter((n) => palabras(n).size >= 2)
+  if (!ns.length) return null
+  const hits = deZomatik.filter((z) => ns.some((n) => contieneTodas(n, z.razon_social)))
+  const unicos = [...new Map(hits.map((z) => [z.codigo, z])).values()]
+  return unicos.length === 1 ? unicos[0] : null
+}
+
+export type ParecidoRebucret = { id: string; name: string; cuit: string | null; motivo: string }
+
+/**
+ * Antes de "Traer de Zomatik": clientes NUESTROS activos, no unificados y SIN código de Zomatik que pueden ser el mismo
+ * (para preguntar «¿es el mismo?» en vez de crear otro). Cuenta: CUIT válido igual; todas las palabras del nuestro (al
+ * menos 2) en el nombre de Zomatik; o nombre parecido ≥ 0,66 con al menos 2 palabras de los dos lados. Hasta `max`.
+ */
+export function parecidosEnRebucret<T extends ClienteNuestro & { zomatik_codigo?: number | null; active?: boolean | null; unificado_en?: string | null }>(
+  z: ClienteZomatik,
+  nuestros: T[],
+  max = 3,
+): ParecidoRebucret[] {
+  const dz = soloDigitos(z.cuit)
+  const cuitZ = cuitValido(dz)
+  const pz = palabras(z.razon_social)
+  const out: { c: T; rango: number; p: number; motivo: string }[] = []
+  for (const c of nuestros) {
+    if (c.active === false || c.unificado_en || c.zomatik_codigo != null) continue
+    if (cuitZ && soloDigitos(c.cuit) === dz) {
+      out.push({ c, rango: 0, p: 1, motivo: "mismo CUIT" })
+      continue
+    }
+    const ns = nombresDe(c)
+    if (ns.some((n) => contieneTodas(n, z.razon_social))) {
+      out.push({ c, rango: 1, p: 1, motivo: "todas sus palabras están en el nombre de Zomatik" })
+      continue
+    }
+    let p = 0
+    for (const n of ns) if (palabras(n).size >= 2 && pz.size >= 2) p = Math.max(p, parecidoNombres(n, z.razon_social))
+    if (p >= PARECIDO_MINIMO) out.push({ c, rango: 2, p, motivo: `nombre parecido ${Math.round(p * 100)} %` })
+  }
+  return out
+    .sort((a, b) => a.rango - b.rango || b.p - a.p || a.c.name.localeCompare(b.c.name))
+    .slice(0, max)
+    .map(({ c, motivo }) => ({ id: c.id, name: String(c.name).trim(), cuit: c.cuit || null, motivo }))
+}
+
 /** Búsqueda en la copia de Zomatik por texto (nombre normalizado) o por CUIT (dígitos). */
 export function buscarEnZomatik<T extends ClienteZomatik>(texto: string, deZomatik: T[], max = 8): T[] {
   const q = String(texto || "").trim()

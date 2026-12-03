@@ -15,6 +15,14 @@
  * no existe ni se pide nada). Se puede cambiar hasta que sale la NP; vacío = el de la lista. Precio neto (sin IVA).
  * Editar la NP (18/11, docs/specs/2026-11-18-editar-np-al-cambiar-pedido.md): con una sola NP y editable, al cambiar
  * los m³ avisa "Al guardar, la NP …1194 pasa a 9 m³." (se edita la misma NP en Zomatik, sin NP adicional).
+ * Traer NP primero (02/12, docs/specs/2026-12-02-traer-np-primero.md): «Buscar» con el número y el cliente (la fórmula ya
+ * no hace falta). La planta se manda solo si hay fórmula; sin fórmula, la NP trae la planta y la fórmula del pedido
+ * (`onTraida`, solo en el alta). En el alta, avisa si la NP elegida dejó de servir porque cambiaron cliente, fórmula o planta.
+ * Aviso de NP con saldo (30/11): con «NP nueva» y el cliente elegido, si el cliente tiene NP con saldo sin remitir (en el
+ * sistema o pendientes en Zomatik) avisa solo y ofrece «Usar esta NP» (components/zomatik/np-aviso-saldo.tsx).
+ * Proyecto de la obra (02/12, docs/specs/2026-12-02-aviso-np-proyecto.md): en el alta arranca con el proyecto de la obra
+ * (el guardado en la obra o el único abierto vinculado) si la persona no eligió; avisa si va con «NP nueva» y el cliente
+ * tiene proyectos abiertos, o si el proyecto elegido no es el de la obra (lib/zomatik/np-aviso-proyecto.ts).
  */
 import { useEffect, useRef, useState } from "react"
 import { cn } from "@/lib/utils"
@@ -23,7 +31,13 @@ import { actualizarCopiaZomatik, cargarNpSaldos, leerPrecioNp, traerNpDeZomatik,
 import { NpChip } from "@/components/zomatik/np-chip"
 import { usePermisos } from "@/lib/current-user"
 import { puedeCon, puedeVincularDesdePedido } from "@/lib/permisos"
-import { MSJ_LISTA_SIN_REMITO, MSJ_PRECIO_INVALIDO, MSJ_TRAER, diferenciaConLista, esFaltaDeVinculo, precioDeTexto, precioValido, textoPrecio, type PrecioNpForm } from "@/lib/zomatik/np"
+import { MSJ_LISTA_SIN_REMITO, MSJ_PRECIO_INVALIDO, MSJ_TRAER, candidatasParaElegir, diferenciaConLista, puedeBuscarNp, esFaltaDeVinculo, precioDeTexto, precioValido, textoPrecio, type CandidataFormula, type PrecioNpForm } from "@/lib/zomatik/np"
+import { fibraValida, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
+import { FibraNpAviso } from "@/components/despacho/fibra-np-aviso"
+import { NpAvisoSaldo } from "@/components/zomatik/np-aviso-saldo"
+import { NpElegirFormula } from "@/components/zomatik/np-elegir-formula"
+import { debeAvisarNpConSaldo, type CandidatoAvisoNp } from "@/lib/zomatik/np-aviso-saldo"
+import { avisoProyectoNp, propuestaDeProyecto } from "@/lib/zomatik/np-aviso-proyecto"
 
 type Proyecto = {
   codigo: number; numero: string; obra: string | null; saldo_m3: number | null; saldo_pct: number | null; estimado: boolean
@@ -47,25 +61,30 @@ const OPCIONES = [
 ] as const
 
 /** Lo que pasó con el último "Buscar" (una línea): gris informativo, ámbar no se pudo, verde listo. Sin montos. */
-type EstadoBusqueda = { color: "gris" | "ambar" | "verde"; texto: string; avisos?: string[]; motivo?: string }
+type EstadoBusqueda = { color: "gris" | "ambar" | "verde"; texto: string; avisos?: string[]; motivo?: string; formulas?: CandidataFormula[]; datos?: string[] }
 
 export function NpBloque({
-  planta, clientId, siteId, formulaId, m3, valor, onCambio, onM3, soloLectura, estado, proponer, lista, fallo, fechaCambiada, moverFecha, onMoverFecha, faltan, onVincular,
-  precio, onPrecio, remito, onRemito, pedidoId, plantId, despachado,
+  planta, clientId, clienteNombre, siteId, formulaId, m3, valor, onCambio, onM3, soloLectura, estado, proponer, alta, lista, fallo, fechaCambiada, moverFecha, onMoverFecha, faltan, onVincular,
+  precio, onPrecio, remito, onRemito, onFormula, pedidoId, plantId, despachado, fibraKgM3, onTraida, nombrePlanta, onCambiarFormula,
 }: {
   planta: PlantaNpResumen | undefined
   clientId: string
+  /** Nombre del cliente, para el aviso "{Cliente} tiene proyectos abiertos en Zomatik". */
+  clienteNombre?: string | null
   siteId: string
   formulaId: string
   m3: number
   valor: EleccionNp
-  onCambio: (v: EleccionNp) => void
+  /** `auto`: la propuso el bloque solo (el proyecto de la obra), no la persona. */
+  onCambio: (v: EleccionNp, auto?: boolean) => void
   onM3: (m3: number) => void
   soloLectura?: boolean
   /** Al editar: las NP que ya tiene el pedido. */
   estado?: EstadoPedidoNp | null
-  /** Proponer solo el proyecto guardado en la obra: en el alta, o si el pedido todavía no tiene elección guardada. */
+  /** Proponer solo el proyecto de la obra: en el alta (si la persona no eligió), o si el pedido todavía no tiene elección guardada. */
   proponer: boolean
+  /** Alta (pedido nuevo): vale el proyecto guardado en la obra o el único abierto vinculado. Al editar, solo el guardado. */
+  alta?: boolean
   /** false mientras no llegó la elección guardada (al editar): el bloque queda deshabilitado (Guardar NO). */
   lista: boolean
   /** No se pudo leer la NP del pedido: se guarda sin tocar la elección que tenía. */
@@ -85,17 +104,38 @@ export function NpBloque({
   remito?: string | null
   /** Traer NP de Zomatik: si el pedido no tiene R/X, se pone el de la NP traída (NP → R, NP2 → X). */
   onRemito?: (r: "R" | "X") => void
+  /** Aviso de NP con saldo: al usar una NP sin fórmula en el pedido, se pone la de la NP. */
+  onFormula?: (formulaId: string) => void
   /** Al editar, el pedido (para saber si la NP ya salió). */
   pedidoId?: string | null
   plantId?: string
   /** Al editar, lo despachado del pedido (la NP nunca baja de eso al editarla). */
   despachado?: number | null
+  /** Fibra del pedido en kg por m³ (0 = no lleva): con la llave de la fibra, la línea de la fibra de la NP. */
+  fibraKgM3?: number
+  /** Solo en el alta: la NP se trajo sin fórmula en el pedido → quien llama pone la planta y la fórmula de la NP. */
+  onTraida?: (np: NpSaldo, remito: "R" | "X") => void
+  /** Nombre de una planta (para «Planta: …» cuando la NP traída cambia la planta del pedido). */
+  nombrePlanta?: (id: string | null) => string
+  /** «La NP no tiene … ¿Programás alguno de estos?»: el botón tocado cambia la fórmula del pedido (alta y edición), como
+   *  si la cambiara a mano, y se vuelve a buscar con esa. */
+  onCambiarFormula?: (formulaId: string) => void
 }) {
   const { usuario } = usePermisos()
   const puedeVincular = puedeVincularDesdePedido(usuario) && !!onVincular
   const [proyectos, setProyectos] = useState<Proyecto[] | null>(null)
   const [sinVinculo, setSinVinculo] = useState(false)
+  const [obraProyecto, setObraProyecto] = useState<number | null>(null)
+  // Para la propuesta del proyecto de la obra: la elección de ahora (la respuesta llega después) y lo que se propuso solo
+  const valorRef = useRef(valor)
+  valorRef.current = valor
+  const proponerRef = useRef(proponer)
+  proponerRef.current = proponer
+  const propuesto = useRef<number | null>(null)
   const [saldos, setSaldos] = useState<NpSaldo[] | null>(null)
+  // Para qué cliente, fórmula, planta y vuelta se pidió la lista de NP con saldo (el aviso de NP que dejó de servir solo
+  // mira una lista al día)
+  const [saldosClave, setSaldosClave] = useState<string | null>(null)
   const [igual, setIgual] = useState(false)
   const activo = !!planta?.activo
   const deshabilitado = !!soloLectura || !lista
@@ -112,43 +152,83 @@ export function NpBloque({
   const [buscando, setBuscando] = useState(false)
   const [busqueda, setBusqueda] = useState<EstadoBusqueda | null>(null)
   const [vueltaSaldos, setVueltaSaldos] = useState(0)
+  // Aviso de NP con saldo: el número de la NP de Zomatik que se está trayendo
+  const [trayendoAviso, setTrayendoAviso] = useState<string | null>(null)
+  // La NP traída sin fórmula cambia la planta y la fórmula del pedido: ese cambio no borra la línea de la búsqueda
+  const despuesDeTraer = useRef<{ clientId: string; formulaId: string; plantId: string } | null>(null)
+  // La fórmula del pedido de AHORA (al llegar la respuesta de «Buscar» puede ser otra que al tocarlo)
+  const formulaActual = useRef(formulaId)
+  formulaActual.current = formulaId
 
   useEffect(() => {
     if (!activo || !clientId || !lista) {
       setProyectos(null)
+      setObraProyecto(null)
       return
     }
     let vivo = true
+    // Mientras llega lo de este cliente y obra, no se avisa con lo del anterior
+    setProyectos(null)
     fetch(`/api/zomatik/np/proyectos?client_id=${clientId}${siteId ? `&site_id=${siteId}` : ""}`, { cache: "no-store" })
       .then((r) => r.json())
       .then((j) => {
         if (!vivo) return
-        setProyectos(j?.proyectos || [])
+        const ps: Proyecto[] = j?.proyectos || []
+        setProyectos(ps)
         setSinVinculo(!!j?.sinVinculo)
-        // El proyecto guardado en la obra se propone solo (en el alta, o si el pedido todavía no eligió)
-        if (proponer && j?.obraProyecto && valor.tipo === "nueva" && !valor.proyecto_codigo) onCambio({ tipo: "proyecto", proyecto_codigo: j.obraProyecto, tope_m3: null, np_id: null })
+        setObraProyecto(j?.obraProyecto ?? null)
+        // El proyecto de la obra se propone solo (en el alta si la persona no eligió, o si el pedido todavía no eligió)
+        const p = propuestaDeProyecto({ proponer: proponerRef.current, alta: !!alta, valor: valorRef.current, proyectos: ps, obraProyecto: j?.obraProyecto ?? null, propuestoAntes: propuesto.current })
+        if (p?.tipo === "proyecto") {
+          propuesto.current = p.proyecto_codigo
+          onCambio({ tipo: "proyecto", proyecto_codigo: p.proyecto_codigo, tope_m3: null, np_id: null }, true)
+        } else if (p?.tipo === "nueva") {
+          propuesto.current = null
+          onCambio({ tipo: "nueva", proyecto_codigo: null, tope_m3: null, np_id: null }, true)
+        }
       })
-      .catch(() => vivo && setProyectos([]))
+      .catch(() => {
+        if (!vivo) return
+        setProyectos([])
+        setObraProyecto(null)
+        // Sin la lista no se sabe el proyecto de esta obra: si el elegido lo había puesto el bloque solo (de otra obra o
+        // cliente), vuelve a «NP nueva» (misma regla que una obra sin proyecto)
+        const p = propuestaDeProyecto({ proponer: proponerRef.current, alta: !!alta, valor: valorRef.current, proyectos: [], obraProyecto: null, propuestoAntes: propuesto.current })
+        if (p?.tipo === "nueva") {
+          propuesto.current = null
+          onCambio({ tipo: "nueva", proyecto_codigo: null, tope_m3: null, np_id: null }, true)
+        }
+      })
     return () => {
       vivo = false
     }
   }, [activo, clientId, siteId, lista]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // NP con saldo del mismo cliente, artículo y planta (para "Traer NP de Zomatik")
+  const claveSaldos = `${clientId}|${formulaId}|${plantId || ""}|${vueltaSaldos}`
   useEffect(() => {
     if (!activo || !clientId || !formulaId || !lista) {
       setSaldos(null)
+      setSaldosClave(null)
       return
     }
     let vivo = true
-    cargarNpSaldos({ clientId, formulaId, plantId: plantId || undefined }).then((x) => vivo && setSaldos(x))
+    const clave = claveSaldos
+    cargarNpSaldos({ clientId, formulaId, plantId: plantId || undefined }).then((x) => {
+      if (!vivo) return
+      setSaldos(x)
+      setSaldosClave(clave)
+    })
     return () => {
       vivo = false
     }
-  }, [activo, clientId, formulaId, plantId, lista, vueltaSaldos])
+  }, [activo, clientId, formulaId, plantId, lista, vueltaSaldos]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Otro cliente, fórmula o planta: lo de la búsqueda anterior ya no vale
+  // Otro cliente, fórmula o planta: lo de la búsqueda anterior ya no vale (salvo el cambio que hizo la NP traída)
   useEffect(() => {
+    const d = despuesDeTraer.current
+    despuesDeTraer.current = null
+    if (d && d.clientId === clientId && d.formulaId === formulaId && d.plantId === (plantId || "")) return
     setBusqueda(null)
   }, [clientId, formulaId, plantId])
 
@@ -198,22 +278,72 @@ export function NpBloque({
     setVueltaPrecio((v) => v + 1)
   }
 
-  async function buscarNp() {
-    const numero = numeroNp.trim()
-    if (!numero || !plantId || buscando || soloLectura) return
+  /**
+   * "Buscar" (o «Usar esta NP» del aviso, con el número de la pendiente): trae la NP y la deja elegida. Devuelve el error.
+   * Regla de la planta: se manda solo si el pedido ya tiene fórmula; sin fórmula, el servidor la saca de la NP (o de
+   * `formulaElegida`, la tocada en «¿Qué fórmula?»).
+   */
+  async function buscarNp(numeroAviso?: string, formulaElegida?: string): Promise<string | null> {
+    const numero = (numeroAviso ?? numeroNp).trim()
+    if (!puedeBuscarNp({ numero, buscando, soloLectura, formulaId, plantId })) return null
     setBuscando(true)
-    setBusqueda({ color: "gris", texto: MSJ_TRAER.buscando })
-    const r = await traerNpDeZomatik({ numero, plantId, clientId, formulaId, remito: remito || null })
+    if (numeroAviso) setTrayendoAviso(numeroAviso)
+    else setBusqueda({ color: "gris", texto: MSJ_TRAER.buscando })
+    const r = await traerNpDeZomatik({ numero, plantId: formulaId ? plantId : null, clientId, formulaId: formulaElegida || formulaId || null, remito: remito || null })
     setBuscando(false)
+    setTrayendoAviso(null)
     if (!r.ok) {
-      setBusqueda({ color: "ambar", texto: r.error, motivo: r.motivo })
-      return
+      const formulas = candidatasParaElegir(r)
+      const linea: EstadoBusqueda = { color: r.motivo === "elegir_formula" ? "gris" : "ambar", texto: r.error, motivo: r.motivo, formulas: formulas || undefined }
+      // Desde el aviso, el error se muestra en el aviso (la elección sigue en «NP nueva»). Salvo que traiga fórmulas para
+      // elegir: la pregunta y sus botones pasan a «Traer NP de Zomatik» con ese número (nunca la pregunta sin botones)
+      if (numeroAviso && formulas) {
+        onCambio({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: null })
+        setNumeroNp(numero)
+        setBusqueda(linea)
+        return null
+      }
+      if (!numeroAviso) setBusqueda(linea)
+      return r.error
     }
     onCambio({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: r.np.id })
     // Sin R/X en el pedido, el de la NP (con R/X, el servidor ya controló que coincida: otro_remito)
     if (!remito && onRemito) onRemito(r.remito)
-    setBusqueda({ color: "verde", texto: (r.yaEstaba ? MSJ_TRAER.ya_estaba : MSJ_TRAER.ok)(r.np.numero || numero, r.np.libre), avisos: r.avisos })
+    // Sin fórmula en el pedido: la planta y la fórmula salen de la NP (solo en el alta; cliente, m³ y fecha no se tocan).
+    // Si mientras buscaba eligieron una fórmula, no se pisa (el aviso de NP que no coincide lo marca)
+    const completa = !formulaId && !formulaActual.current && !!onTraida
+    const cambiaPlanta = completa && !!r.np.plant_id && r.np.plant_id !== plantId
+    if (completa && onTraida) {
+      despuesDeTraer.current = { clientId, formulaId: r.np.formula_id || "", plantId: r.np.plant_id || plantId || "" }
+      onTraida(r.np, r.remito)
+    }
+    setBusqueda({
+      color: "verde", texto: (r.yaEstaba ? MSJ_TRAER.ya_estaba : MSJ_TRAER.ok)(r.np.numero || numero, r.np.libre), avisos: r.avisos,
+      datos: cambiaPlanta && nombrePlanta ? [`Planta: ${nombrePlanta(r.np.plant_id)}`] : undefined,
+    })
     setVueltaSaldos((v) => v + 1)
+    return null
+  }
+
+  /** Un botón de las fórmulas que ofrece la búsqueda. `elegir_formula` (sin fórmula en el pedido): se busca con esa y,
+   *  si sale, `onTraida` la pone. `otro_articulo` (la fórmula del pedido no está en la NP): la fórmula del pedido pasa a
+   *  ser esa (la eligió quien programa) y se busca de nuevo; la línea de la búsqueda no se borra por ese cambio. */
+  function elegirCandidata(f: CandidataFormula) {
+    // Si la búsqueda no va a correr, tampoco se cambia la fórmula
+    if (!puedeBuscarNp({ numero: numeroNp, buscando, soloLectura, formulaId, plantId })) return
+    if (busqueda?.motivo === "otro_articulo" && onCambiarFormula) {
+      despuesDeTraer.current = { clientId, formulaId: f.id, plantId: plantId || "" }
+      onCambiarFormula(f.id)
+    }
+    buscarNp(undefined, f.id)
+  }
+
+  /** «Usar esta NP» del aviso, una NP con saldo del sistema: se elige directo (sin fórmula en el pedido, la de la NP). */
+  function usarDelAviso(c: CandidatoAvisoNp) {
+    if (!c.np_id || deshabilitado) return
+    onCambio({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: c.np_id })
+    if (!formulaId && c.formula_id && onFormula) onFormula(c.formula_id)
+    if (!remito && c.remito && onRemito) onRemito(c.remito)
   }
 
   if (!activo) return <p className="text-xs text-muted-foreground">NP: se carga a mano en Zomatik.</p>
@@ -225,6 +355,9 @@ export function NpBloque({
   const excede = valor.tipo === "proyecto" && disp.m3 !== null && m3 > 0 && contra > disp.m3 + 0.001
   const yaTiene = (estado?.nps || []).filter((x) => ["pendiente", "generando", "ok", "revisar", "error"].includes(x.estado))
   const saldoElegido = saldos?.find((x) => x.id === valor.np_id) || null
+  // Alta: la NP elegida ya no está entre las que sirven (cambiaron a mano cliente, fórmula o planta). Si se guarda así,
+  // el servidor no la usa (npUsable)
+  const npYaNoSirve = !pedidoId && valor.tipo === "saldo" && !!valor.np_id && saldos !== null && saldosClave === claveSaldos && !buscando && !saldoElegido
   // Falta vincular el cliente o la fórmula: sin eso la NP no sale (04/11). Un pedido de antes de prender la NP o con
   // "Usar NP con saldo", no
   const faltaTexto = [faltan?.cliente && `el cliente «${faltan.cliente}»`, faltan?.formula && `la fórmula «${faltan.formula}»`].filter(Boolean).join(" y ")
@@ -241,6 +374,14 @@ export function NpBloque({
     const nuevo = Math.round((otros + Math.max(m3, Number(despachado || 0))) * 1000) / 1000
     return Math.abs(nuevo - Number(x.m3)) < 0.001 ? null : { numero: x.numero, m3: nuevo }
   })()
+  const avisoProyecto = avisoProyectoNp({
+    activo, lista, soloLectura, clientId, clienteNombre, valor, proyectos, obraProyecto,
+    yaTieneNp: yaTiene.length > 0, fueraDeNp: !!estado && !estado.entra,
+  })
+  const avisarSaldo = debeAvisarNpConSaldo({
+    activo, lista, soloLectura, clientId, tipo: valor.tipo, npId: valor.np_id, proyectoCodigo: valor.proyecto_codigo,
+    yaTieneNp: yaTiene.length > 0, fueraDeNp: !!estado && !estado.entra,
+  })
   const botonVincular = puedeVincular && !soloLectura ? (
     <button type="button" className="rounded border border-amber-400 bg-white px-2 py-0.5 text-xs font-medium" onClick={onVincular}>Vincular</button>
   ) : null
@@ -252,6 +393,30 @@ export function NpBloque({
           <span className="min-w-0 flex-1">Falta vincular con Zomatik: {faltaTexto}. Sin eso la NP no sale.</span>
           {botonVincular}
         </div>
+      )}
+      {avisoProyecto && (
+        <div className="space-y-0.5 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900">
+          <p className="font-medium">{avisoProyecto.texto}</p>
+          {avisoProyecto.tipo === "cliente_con_proyectos" && (
+            <>
+              {avisoProyecto.lista.map((t, i) => <p key={i} className="tabular-nums">{t}</p>)}
+              {avisoProyecto.resto > 0 && <p className="text-amber-800">Y {avisoProyecto.resto} más.</p>}
+            </>
+          )}
+        </div>
+      )}
+      {avisarSaldo && (
+        <NpAvisoSaldo
+          clientId={clientId}
+          formulaId={formulaId}
+          plantId={plantId}
+          proyectoCodigo={valor.tipo === "proyecto" ? valor.proyecto_codigo : null}
+          saldos={saldos}
+          deshabilitado={deshabilitado}
+          trayendo={trayendoAviso}
+          onUsarSistema={usarDelAviso}
+          onUsarZomatik={(c) => buscarNp(c.numero)}
+        />
       )}
       <div className="grid grid-cols-1 gap-1.5 md:grid-cols-3">
         {OPCIONES.map(([k, l, d]) => (
@@ -328,8 +493,12 @@ export function NpBloque({
               className="h-7 w-44 px-2 text-xs"
               placeholder="Ej.: 1195 o NP2 2086"
               value={numeroNp}
-              disabled={deshabilitado || !clientId || !formulaId}
-              onChange={(e) => setNumeroNp(e.target.value)}
+              disabled={deshabilitado || !clientId}
+              onChange={(e) => {
+                setNumeroNp(e.target.value)
+                // Otro número: lo de la NP anterior (y sus botones) ya no vale
+                if (!buscando) setBusqueda(null)
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
                   e.preventDefault()
@@ -337,21 +506,28 @@ export function NpBloque({
                 }
               }}
             />
-            <button type="button" disabled={deshabilitado || !clientId || !formulaId || !numeroNp.trim() || buscando} className="rounded border px-2 py-0.5 text-xs hover:bg-muted/50 disabled:opacity-50" onClick={buscarNp}>
+            <button type="button" disabled={deshabilitado || !clientId || !numeroNp.trim() || buscando} className="rounded border px-2 py-0.5 text-xs hover:bg-muted/50 disabled:opacity-50" onClick={() => buscarNp()}>
               {buscando ? "Buscando…" : "Buscar"}
             </button>
-            <span className="cursor-help text-muted-foreground" title="El número de la NP en Zomatik: 1195, 0001-00001195 o NP2 2086. Tiene que ser del mismo cliente y hormigón del pedido.">(?)</span>
+            <span className="cursor-help text-muted-foreground" title="El número de la NP en Zomatik: 1195, 0001-00001195 o NP2 2086. Tiene que ser del cliente del pedido.">(?)</span>
           </div>
-          {(!clientId || !formulaId) && <p className="text-xs text-muted-foreground">Elegí el cliente y la fórmula para buscar.</p>}
+          {!clientId && <p className="text-xs text-muted-foreground">Elegí el cliente para buscar, o buscala arriba solo con el número.</p>}
           {busqueda && (
-            <p className="flex flex-wrap items-center gap-x-2 text-xs">
-              <span className={busqueda.color === "verde" ? "text-green-700" : busqueda.color === "ambar" ? "text-amber-700" : "text-muted-foreground"}>{busqueda.texto}</span>
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+              {busqueda.formulas ? (
+                // Qué hormigón de la NP y, si tiene varias fórmulas, con cuál
+                <NpElegirFormula candidatas={busqueda.formulas} texto={busqueda.texto} motivo={busqueda.motivo} claseTexto={busqueda.color === "ambar" ? "text-amber-700" : "text-muted-foreground"} deshabilitado={buscando || deshabilitado} onFormula={elegirCandidata} />
+              ) : (
+                <span className={busqueda.color === "verde" ? "text-green-700" : busqueda.color === "ambar" ? "text-amber-700" : "text-muted-foreground"}>{busqueda.texto}</span>
+              )}
+              {busqueda.datos?.map((d) => <span key={d} className="text-muted-foreground">{d}</span>)}
               {busqueda.avisos?.length ? <span className="text-muted-foreground">{busqueda.avisos.join(" · ")}</span> : null}
               {(busqueda.motivo === "cliente_sin_vinculo" || busqueda.motivo === "formula_sin_vinculo") && botonVincular}
             </p>
           )}
+          {npYaNoSirve && <p className="text-xs text-amber-700">Esta NP no es de este cliente, hormigón o planta: buscala de nuevo o elegí «NP nueva».</p>}
           {clientId && formulaId && saldos === null && <p className="text-xs text-muted-foreground">Buscando NP con saldo…</p>}
-          {saldos && !saldos.length && <p className="text-xs text-muted-foreground">No hay NP con saldo de este cliente y hormigón.</p>}
+          {saldos && !saldos.length && !busqueda && <p className="text-xs text-muted-foreground">No hay NP con saldo de este cliente y hormigón.</p>}
           {saldos && saldos.length > 0 && <p className="text-xs text-muted-foreground">Con saldo de este cliente:</p>}
           {saldos?.map((x) => (
             <button
@@ -366,7 +542,7 @@ export function NpBloque({
               <span className="shrink-0 tabular-nums">{m3t(x.libre)} m³ libres</span>
             </button>
           ))}
-          {saldoElegido && m3 > saldoElegido.libre + 0.001 && <p className="text-xs">Toma {m3t(saldoElegido.libre)} m³ de esa NP y {m3t(m3 - saldoElegido.libre)} m³ van en una NP nueva.</p>}
+          {saldoElegido && m3 > saldoElegido.libre + 0.001 && <p className="text-xs">Toma {m3t(saldoElegido.libre)} m³ de esa NP y {m3t(m3 - saldoElegido.libre)} m³ van en {saldoElegido.proyecto_codigo && proyectos?.some((p) => p.codigo === saldoElegido.proyecto_codigo) ? "otra NP del mismo proyecto" : "una NP nueva"}.</p>}
         </div>
       )}
 
@@ -381,6 +557,11 @@ export function NpBloque({
       )}
 
       {puedePrecio && usable && <LineaPrecio info={infoPrecio!} valor={valor} precio={precio!} onPrecio={onPrecio!} editable={editable} lista={precioLista} actualizando={actualizando} onActualizar={actualizarLista} aviso={avisoActualizar} />}
+      {/* La NP ya está hecha sin la fibra del pedido (spec 2026-11-25): a la vista de quien programa */}
+      <FibraNpAviso estado={estado} kgM3={fibraKgM3 ?? 0} />
+      {puedePrecio && usable && infoPrecio!.fibra && fibraValida(fibraKgM3 ?? 0) && valor.tipo !== "saldo" && (
+        <LineaFibra fibra={infoPrecio!.fibra} kg={kgDeFibra(fibraKgM3 ?? 0, m3)} proyecto={valor.tipo === "proyecto"} actualizando={actualizando} onActualizar={actualizarLista} />
+      )}
 
       <p className="text-[11px] text-muted-foreground">Crear proyecto: por ahora los proyectos se cargan en Zomatik.</p>
       {yaTiene.length > 0 && (
@@ -403,6 +584,30 @@ export function NpBloque({
 
 const leidaEl = (iso: string | null | undefined) =>
   iso ? new Date(iso).toLocaleString("es-AR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "America/Argentina/Buenos_Aires" }).replace(",", "") : ""
+
+/**
+ * La fibra que va a la NP (spec 2026-11-25), solo con la llave de la fibra: kg, bolsitas y el precio por kg de la lista
+ * (neto). Si no está en la copia de la lista, el aviso de qué hacer: sin eso la NP de un pedido con fibra no sale.
+ */
+function LineaFibra({ fibra, kg, proyecto, actualizando, onActualizar }: {
+  fibra: { nombre: string; precio_kg: number | null }
+  kg: number
+  proyecto: boolean
+  actualizando: boolean
+  onActualizar: () => void
+}) {
+  const cuanto = `${textoKg(kg)} kg de ${fibra.nombre} (${textoBolsitas(kg)})`
+  if (proyecto) return <p className="text-xs text-muted-foreground">Fibra en la NP: {cuanto}, con el precio del proyecto (el proyecto tiene que tenerla).</p>
+  if (precioValido(fibra.precio_kg)) return <p className="text-xs text-muted-foreground">Fibra en la NP: {cuanto} · Lista: $ {textoPrecio(fibra.precio_kg!)} por kg (sin IVA)</p>
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs">
+      <span className="text-amber-700">Fibra: {fibra.nombre} no tiene precio en la lista. En Zomatik, en su ficha, poné «Exportar en Lista de Precios: Sí» y tocá «Actualizar». Sin eso la NP no sale.</span>
+      <button type="button" disabled={actualizando} className="rounded border px-2 py-0.5 text-xs text-foreground hover:bg-muted/50" onClick={onActualizar}>
+        {actualizando ? "Actualizando…" : "Actualizar"}
+      </button>
+    </div>
+  )
+}
 
 /** Una sola línea, input de ancho fijo: el precio por m³ (neto, sin IVA) que va a la NP de Zomatik. */
 function LineaPrecio({ info, valor, precio, onPrecio, editable, lista, actualizando, onActualizar, aviso }: {

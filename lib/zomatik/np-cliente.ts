@@ -4,8 +4,9 @@
  * Nunca habla con Zomatik: todo pasa por /api/zomatik/np (servidor, con la llave de la planta).
  */
 import { useCallback, useEffect, useRef, useState } from "react"
-import { MSJ_TRAER, type ControlDespacho, type EstadoNp, type ModoNp, type MotivoTraer, type TipoNp } from "@/lib/zomatik/np"
+import { MSJ_TRAER, type CandidataFormula, type ControlDespacho, type EstadoNp, type ModoNp, type MotivoTraer, type TipoNp } from "@/lib/zomatik/np"
 import type { EstadoCliente, EstadoFormula, HitArticuloVincular, HitClienteVincular } from "@/lib/zomatik/vincular-servidor"
+import type { NpPendienteZomatik } from "@/lib/zomatik/np-aviso-saldo"
 
 export type NpFila = {
   id: string; n: number; estado: EstadoNp; tipo: TipoNp; m3: number; numero: string | null; zomatik_codigo: number | null
@@ -16,6 +17,8 @@ export type NpFila = {
   saldo_decision?: string | null
   /** Traída de Zomatik (no la generó el sistema): al cancelar el pedido no se ofrece vaciarla. */
   traida?: boolean
+  /** kg de fibra de la NP en Zomatik (null = sin fibra). */
+  fibra_kg?: number | null
   /** Con la llave de la edición (spec 2026-11-18): si se edita en Zomatik cuando el pedido cambia, y su último cambio. */
   editable?: boolean
   edicion?: EdicionNp | null
@@ -29,6 +32,8 @@ export type EstadoPedidoNp = {
   activo: boolean; modo: ModoNp; entra: boolean; nps: NpFila[]
   /** La llave de la edición de la NP de la planta (spec 2026-11-18). Apagada: un cambio a medias no lo termina nadie. */
   editar?: boolean
+  /** La llave de la fibra de la planta (spec 2026-11-25): con ella se avisa si la NP no tiene la fibra del pedido. */
+  fibra?: boolean
   /** Pedido cancelado o completo: sus NP con saldo quedan pendientes en Programación. */
   cerrado: boolean
   excepcion: { autorizado_por: string; motivo_tipo: string; motivo: string | null } | null
@@ -44,6 +49,8 @@ export type NpSaldo = {
   id: string; numero: string | null; zomatik_codigo: number | null; m3: number; libre: number; comprometido: number; fecha: string; fecha_zomatik: string | null
   saldo_decision: string | null; saldo_mensaje: string | null; pendiente_desde: string | null; plant_id: string | null; client_id: string | null; cliente: string | null
   formula_id: string | null; formula: string | null; construction_site_id: string | null; obra: string | null; con_pedido_activo: boolean
+  /** El proyecto de Zomatik de la NP (null = NP de lista). Para el aviso de NP con saldo con «NP de un proyecto». */
+  proyecto_codigo?: number | null
   /** Traída de Zomatik (no la generó el sistema). */
   traida?: boolean
   /** R si es NP, X si es NP2. */
@@ -67,6 +74,21 @@ export async function cargarNpSaldos(filtro: { clientId?: string; formulaId?: st
   }
 }
 
+/**
+ * NP pendientes en Zomatik del cliente que todavía no están en el sistema (copia nocturna; sin artículo ni m³). Para el
+ * aviso "NP con saldo sin remitir" del pedido: si falla, null (el aviso no las muestra).
+ */
+export async function cargarNpPendientesZomatik(clientId: string): Promise<NpPendienteZomatik[] | null> {
+  try {
+    const r = await fetch(`/api/zomatik/np/pendientes?client_id=${encodeURIComponent(clientId)}`, { cache: "no-store" })
+    if (!r.ok) throw new Error(`Error ${r.status}`)
+    return ((await json(r))?.nps as NpPendienteZomatik[]) || []
+  } catch (e) {
+    console.error("[zomatik-np] NP pendientes del cliente", e)
+    return null
+  }
+}
+
 /** "Devolver el saldo" o "Ya la devolví" (a mano, DEVOL). */
 export async function decidirSaldoNp(npId: string, decision: "devolver" | "cerrada", motivo?: string): Promise<{ ok: boolean; texto: string }> {
   try {
@@ -85,17 +107,18 @@ async function json(r: Response) {
 /** Lo que contesta "Buscar" de Traer NP de Zomatik (sin montos). `motivo` = el código de 3.3 (o "sin_conexion"). */
 export type RespuestaTraer =
   | { ok: true; yaEstaba: boolean; np: NpSaldo; remito: "R" | "X"; avisos: string[] }
-  | { ok: false; motivo: MotivoTraer | "datos"; error: string; elegirFormula?: { id: string; code: string }[] }
+  | { ok: false; motivo: MotivoTraer | "datos"; error: string; elegirFormula?: CandidataFormula[] }
 
-/** "Buscar" la NP por su número en Zomatik (60 s como mucho). Lo que no responde: "Sin conexión". */
-export async function traerNpDeZomatik(o: { numero: string; plantId: string; clientId?: string | null; formulaId?: string | null; remito?: string | null }): Promise<RespuestaTraer> {
+/** "Buscar" la NP por su número en Zomatik (60 s como mucho). Lo que no responde: "Sin conexión". La planta, solo si ya
+ *  hay fórmula (sin planta, el servidor la saca de la fórmula o del depósito de la NP). */
+export async function traerNpDeZomatik(o: { numero: string; plantId?: string | null; clientId?: string | null; formulaId?: string | null; remito?: string | null }): Promise<RespuestaTraer> {
   const ctrl = new AbortController()
   const corte = setTimeout(() => ctrl.abort(), 60_000)
   try {
     const r = await fetch("/api/zomatik/np/traer", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ numero: o.numero, plant_id: o.plantId, client_id: o.clientId || null, formula_id: o.formulaId || null, remito: o.remito === "R" || o.remito === "X" ? o.remito : null }),
+      body: JSON.stringify({ numero: o.numero, plant_id: o.plantId || null, client_id: o.clientId || null, formula_id: o.formulaId || null, remito: o.remito === "R" || o.remito === "X" ? o.remito : null }),
       signal: ctrl.signal,
     })
     const j = await json(r)
@@ -136,6 +159,8 @@ export type PrecioNp = {
   numero_np?: string | null
   proyecto_precio_m3?: number | null
   aviso?: string | null
+  /** Con la llave de la fibra (spec 2026-11-25): el artículo y su precio por kg en la lista (null = no está). */
+  fibra?: { articulo: number; nombre: string; precio_kg: number | null } | null
 }
 
 /** El precio por m³ de la NP para la línea del formulario. null si no respondió (o no hay permiso): la línea no aparece. */

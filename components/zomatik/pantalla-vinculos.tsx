@@ -27,7 +27,7 @@ import { tokensNombre } from "@/lib/zomatik/parseo"
 type Conf = "alta" | "media" | "baja"
 type Prop = { confianza: Conf; motivo: string; evidencia: string }
 type Cand = { codigo: number; nombre: string; evidencia: string; confianza: Conf }
-type FilaC = { id: string; name: string; cuit: string | null; despachos: number; vinculo: string | null; vinculado_por: string | null; por_gerencial?: boolean; zomatik_codigo: number | null; zomatik_nombre: string | null; duplicado: string | null; propuesta: (Prop & { codigo: number; nombre: string; cuit: string | null }) | null; candidatos: Cand[] }
+type FilaC = { id: string; name: string; cuit: string | null; despachos: number; vinculo: string | null; vinculado_por: string | null; por_gerencial?: boolean; zomatik_codigo: number | null; zomatik_nombre: string | null; duplicado: string | null; propuesta: (Prop & { codigo: number; nombre: string; cuit: string | null; ya_vinculado_a?: { id: string; name: string } | null }) | null; candidatos: Cand[] }
 type FilaF = { id: string; name: string; planta: string; vinculo: string | null; vinculado_por: string | null; por_gerencial?: boolean; codigo: number | null; nombre: string | null; propuesta: (Prop & { codigo: number; nombre: string }) | null; ranking: { codigo: number; nombre: string; pct: number; dias: number; base: number }[] }
 type FilaP = { codigo: number; numero: string; cliente_codigo: number | null; cliente_nombre: string | null; obra: string | null; ultima_entrega: string | null; construction_site_id: string | null; vinculo: string | null; clientes: { id: string; name: string; origen: string }[]; obras: { id: string; name: string; cliente: string }[]; propuesta: (Prop & { id: string; nombre: string; cliente: string }) | null }
 type ZCli = { codigo: number; razon_social: string; cuit: string | null; localidad: string | null; remitos_12m: number; vinculado: boolean; generico: boolean }
@@ -300,7 +300,8 @@ export function PantallaVinculos() {
     try {
       const r = await fetch("/api/zomatik/traer-cliente", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ codigo: z.codigo }) })
       const j = await r.json().catch(() => ({}))
-      if (!r.ok) toast.error(j?.error || "No se pudo traer")
+      // Parecido nuestro sin código: acá no se crea otro; se vincula en Clientes (o se trae desde el alta, "es otro")
+      if (!r.ok) toast.error(j?.error || "No se pudo traer", Array.isArray(j?.parecidos) && j.parecidos.length ? { description: "Si es el mismo, vinculalo en la pestaña Clientes." } : undefined)
       else toast.success(`${j.cliente.name} ${j.yaEstaba ? "ya estaba" : "traído de Zomatik"}`, j.aviso ? { description: j.aviso } : undefined)
       await cargar()
     } finally {
@@ -460,6 +461,15 @@ export function PantallaVinculos() {
                             <span className="ml-1 text-muted-foreground">({c.propuesta.codigo}{c.propuesta.cuit ? ` · CUIT ${c.propuesta.cuit}` : ""})</span>
                           </div>
                           <Propuesta p={c.propuesta} />
+                          {c.propuesta.ya_vinculado_a && (
+                            <div className="text-[11px] text-amber-700">
+                              <AlertTriangle className="mr-0.5 inline h-3 w-3" />
+                              ya está vinculado a «{c.propuesta.ya_vinculado_a.name}»: ¿son el mismo?
+                              <Button size="sm" variant="outline" className="ml-1 h-5 px-1.5 text-[11px]" onClick={() => { setBuscar(c.name); setPestaña("duplicados") }}>
+                                Unificar
+                              </Button>
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <span className="text-muted-foreground">Sin par por nombre</span>
@@ -482,7 +492,8 @@ export function PantallaVinculos() {
                     <td className="whitespace-nowrap px-3 py-1.5 text-right">
                       {acciones({
                         vinculo: c.vinculo,
-                        propuesta: c.propuesta,
+                        // Ya es de otro cliente nuestro: no se confirma (la base no deja dos con el mismo código); se unifica
+                        propuesta: c.propuesta?.ya_vinculado_a ? null : c.propuesta,
                         item: (accion, codigo) => ({ tipo: "cliente", id: c.id, accion, codigo: codigo != null ? Number(codigo) : null }),
                         items: itemsZ,
                         tieneVinculo: c.zomatik_codigo != null,
