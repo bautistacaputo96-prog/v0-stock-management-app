@@ -47,13 +47,14 @@ import { NpChip } from "@/components/zomatik/np-chip"
 import { NpSaldos } from "@/components/zomatik/np-saldos"
 import { NpPregunta, type ProyectoAlta } from "@/components/zomatik/np-pregunta"
 import { NpCancelarPregunta, npDespuesDeCancelar, npsEnZomatik, type DecisionNpCancelar } from "@/components/zomatik/np-cancelar"
-import { avisarNp, edicionesTrabadas, estadoNpDePedido, generarNpAhora, resolverEdicionNp, tieneEdicionPorHacer, useNp, usePasadaNp, type EdicionNp, type EleccionNp, type EstadoPedidoNp, type NpFila, type NpSaldo } from "@/lib/zomatik/np-cliente"
+import { avisarNp, cargarNpSaldos, edicionesTrabadas, estadoNpDePedido, generarNpAhora, resolverEdicionNp, tieneEdicionPorHacer, useNp, usePasadaNp, type EdicionNp, type EleccionNp, type EstadoPedidoNp, type NpFila, type NpSaldo } from "@/lib/zomatik/np-cliente"
 import { VincularCartel } from "@/components/zomatik/vincular-cartel"
-import { PRECIO_NP_VACIO, completarConNpTraida, esFaltaDeVinculo, fechaDelPedidoPorNp, precioParaEnviar, type PrecioNpForm } from "@/lib/zomatik/np"
+import { PRECIO_NP_VACIO, VIGENTES, comprobanteDeNumero, completarConNpTraida, esFaltaDeVinculo, fechaDelPedidoPorNp, precioParaEnviar, type PrecioNpForm } from "@/lib/zomatik/np"
 import { puedeVincularDesdePedido } from "@/lib/permisos"
 import { normalizarLocalidad } from "@/lib/geo-direccion"
 import { BOLSITA_FIBRA_KG, errorFibraKgM3, fibraKgM3, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
 import { FIBRA_AVISO_ULTIMOS, avisoPedidoSinFibra, type AvisoSinFibra } from "@/lib/fibra-aviso"
+import { REMITO_AVISO_ULTIMOS, avisoRemitoPedido, tipoEsperado, type AvisoRemitoPedido, type NpDelPedido, type ProyectoObraRemito, type TipoRx } from "@/lib/remito-aviso"
 
 type Plant = { id: string; name: string }
 type Client = { id: string; name: string; cuit?: string | null; construction_sites?: ConstructionSite[]; remito_tipo?: "R" | "X" | null; zomatik_codigo?: number | null }
@@ -301,6 +302,12 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   // + fórmula ya se contestó "Sí, va sin fibra" en este diálogo (ref: Guardar se vuelve a llamar en el mismo clic)
   const [avisoFibra, setAvisoFibra] = useState<AvisoSinFibra | null>(null)
   const sinFibraConfirmada = useRef<string | null>(null)
+  // Remito R/X distinto de lo habitual (03/12/2026): el aviso al guardar (frena o pide motivo), el motivo, para qué
+  // combinación ya se aceptó (ref: Guardar se vuelve a llamar en el mismo clic) y lo que va a Actividad
+  const [avisoRemito, setAvisoRemito] = useState<(AvisoRemitoPedido & { elegido: TipoRx; clave: string }) | null>(null)
+  const [motivoRemito, setMotivoRemito] = useState("")
+  const remitoConfirmado = useRef<string | null>(null)
+  const remitoAceptado = useRef<{ corto: string; motivo: string } | null>(null)
   // Formulario abierto en modo lectura (pedido ajeno sin permiso de editar)
   const soloLectura = !!editingDispatch && !ajustaPedido(editingDispatch)
   // Fase 2: viajes, solo para los usuarios con el interruptor de funciones nuevas
@@ -596,6 +603,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     setNpSinVincular(false)
     setNpVinculoHecho(false)
     sinFibraConfirmada.current = null
+    remitoConfirmado.current = null
+    remitoAceptado.current = null
     pedidoAbierto.current = null
     setIsDialogOpen(true)
   }
@@ -641,6 +650,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     setNpSinVincular(false)
     setNpVinculoHecho(false)
     sinFibraConfirmada.current = null
+    remitoConfirmado.current = null
+    remitoAceptado.current = null
     const deLaSemana = np.porPedido[dispatch.id] || null
     const aplicar = (est: EstadoPedidoNp) => {
       const el = est.eleccion
@@ -724,6 +735,21 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
         }
       }
     }
+    // Remito R/X distinto de lo habitual (03/12/2026): proyecto de la obra, obra o cliente «siempre», o lo que vienen
+    // siendo sus pedidos. Frena si la NP es de otro comprobante; si no, pide motivo. Si las consultas fallan, guarda igual
+    const elegidoRx = (form.remito_tipo || selectedSite?.remito_tipo || selectedClient?.remito_tipo) as TipoRx
+    const claveRx = claveAvisoRemito(elegidoRx)
+    if (remitoConfirmado.current !== claveRx) {
+      remitoAceptado.current = null
+      setSaving(true)
+      const avisoRx = await buscarAvisoRemito(elegidoRx)
+      setSaving(false)
+      if (avisoRx) {
+        setMotivoRemito("")
+        setAvisoRemito({ ...avisoRx, elegido: elegidoRx, clave: claveRx })
+        return
+      }
+    }
     const faltaVincular = debeVincularAntes() && !opciones.sinVincular
     if (faltaVincular || obraSinLocalidad) {
       setVincular({ modo: "form", conVinculos: faltaVincular })
@@ -787,6 +813,10 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       const remitoTipo = form.remito_tipo || selectedSite?.remito_tipo || selectedClient?.remito_tipo || null
       const datosFase3 = (editingDispatch ? (editingDispatch.remito_tipo || null) !== remitoTipo : remitoTipo != null) ? { remito_tipo: remitoTipo } : {}
       let pedidoId: string | null = editingDispatch?.id || null
+      // Aviso de remito aceptado con motivo: va en la misma entrada de Actividad del alta o la edición
+      const avisoRemitoActividad = remitoAceptado.current
+        ? { "Aviso de remito aceptado": remitoAceptado.current.corto, "Motivo del remito": remitoAceptado.current.motivo }
+        : undefined
 
       if (editingDispatch) {
         // Editar despacho existente
@@ -819,7 +849,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
         const codigoForm = (id: string | null | undefined) => formulas.find((f) => f.id === id)?.code || "-"
         const patente = (id: string | null | undefined) => mixers.find((m) => m.id === id)?.license_plate || "-"
         const hora = (iso: string | null | undefined) => (iso ? format(parseISO(iso), "dd/MM HH:mm") : "-")
-        await logCambio({
+        const cambioLogueado = await logCambio({
           entity: "pedido",
           entityId: editingDispatch.id,
           reference: `${nombreCli(editingDispatch.client_id)} · ${nombreObra(editingDispatch.construction_site_id)}`,
@@ -844,7 +874,13 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
             remito: "Remito",
           },
           motivo: motivo.trim(),
+          extra: avisoRemitoActividad,
         })
+        if (!cambioLogueado && avisoRemitoActividad)
+          logActivity({
+            action: "editar", entity: "pedido", entityId: editingDispatch.id, reference: `${nombreCli(editingDispatch.client_id)} · ${nombreObra(editingDispatch.construction_site_id)}`,
+            plantId: plantToUse, details: avisoRemitoActividad,
+          })
       } else {
         // Crear un único pedido con el total de m3
         const fila = {
@@ -889,6 +925,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
             Llegada: format(parseISO(arrivalTime), "dd/MM HH:mm"),
             Planta: plantNameById[plantToUse] || "-",
             ...(remitoTipo ? { Remito: textoRemitoTipo(remitoTipo) } : {}),
+            ...(avisoRemitoActividad || {}),
           },
         })
       }
@@ -1166,6 +1203,102 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       return null
     } finally {
       clearTimeout(reloj)
+    }
+  }
+
+  /** Para qué combinación se aceptó el aviso del remito: obra, cliente, R/X y la NP elegida. */
+  function claveAvisoRemito(elegido: TipoRx): string {
+    return [form.construction_site_id, form.client_id, elegido, npEleccion.tipo, npEleccion.proyecto_codigo ?? "", npEleccion.np_id ?? ""].join("|")
+  }
+
+  /** ¿Avisar por el R/X? Proyectos abiertos de la obra, últimos pedidos de la obra y del cliente (las dos plantas) y,
+   * con «NP con saldo», el comprobante de esa NP. Cada consulta con tope de 5 s: la que falla o tarda no cuenta. */
+  async function buscarAvisoRemito(elegido: TipoRx): Promise<AvisoRemitoPedido | null> {
+    const relojes: ReturnType<typeof setTimeout>[] = []
+    const conTope = <T,>(p: PromiseLike<T>): Promise<T | null> =>
+      Promise.race([
+        Promise.resolve(p),
+        new Promise<never>((_, rechazar) => { relojes.push(setTimeout(() => rechazar(new Error("la consulta tardó más de 5 s")), 5000)) }),
+      ]).catch((err) => {
+        console.error("[programacion] No se pudo revisar el remito de los últimos pedidos:", err)
+        return null
+      })
+    const pedidos = (campo: "construction_site_id" | "client_id", valor: string) =>
+      conTope(
+        createClient()
+          .from("scheduled_dispatches")
+          .select("id, status, remito_tipo, scheduled_arrival_time, created_at")
+          .eq(campo, valor)
+          .neq("status", "cancelled")
+          .not("remito_tipo" as any, "is", null)
+          .order("scheduled_arrival_time", { ascending: false })
+          .order("created_at", { ascending: false })
+          // Uno más por si entre ellos está el pedido que se edita
+          .limit(REMITO_AVISO_ULTIMOS + 1)
+          .then(({ data, error }) => {
+            if (error) throw error
+            return (data as any[]) || []
+          }),
+      )
+    try {
+      const qs = new URLSearchParams({ client_id: form.client_id, site_id: form.construction_site_id })
+      const esSaldo = npEleccion.tipo === "saldo" && !!npEleccion.np_id
+      const [proyectos, pedidosObra, pedidosCliente, saldos] = await Promise.all([
+        form.client_id
+          ? conTope(
+              fetch(`/api/zomatik/np/proyectos?${qs}`, { cache: "no-store" }).then(async (r) => {
+                if (!r.ok) throw new Error(`proyectos: ${r.status}`)
+                return (((await r.json())?.proyectos as any[]) || []) as { codigo: number; numero: string; obra: string | null; remito?: TipoRx | null; de_la_obra?: boolean }[]
+              }),
+            )
+          : Promise.resolve(null),
+        form.construction_site_id ? pedidos("construction_site_id", form.construction_site_id) : Promise.resolve(null),
+        form.client_id ? pedidos("client_id", form.client_id) : Promise.resolve(null),
+        esSaldo && form.client_id ? conTope(cargarNpSaldos({ clientId: form.client_id })) : Promise.resolve(null),
+      ])
+      const esperado = tipoEsperado({
+        proyectosObra: (proyectos || []).filter((p) => p.de_la_obra).map((p): ProyectoObraRemito => ({ numero: p.numero, obra: p.obra, remito: p.remito ?? null })),
+        obraTipo: selectedSite?.remito_tipo || null,
+        clienteTipo: selectedClient?.remito_tipo || null,
+        pedidosObra,
+        pedidosCliente,
+        excluirId: editingDispatch?.id || null,
+      })
+      // La NP que define el comprobante: la con saldo elegida, el proyecto elegido o (al editar) la vigente del pedido
+      const tipoDeNumero = (numero: string | null | undefined): TipoRx | null => {
+        const c = comprobanteDeNumero(numero)
+        return c === "15" ? "R" : c === "16" ? "X" : null
+      }
+      let npDef: NpDelPedido | null = null
+      if (esSaldo) {
+        const s = (saldos || []).find((x) => x.id === npEleccion.np_id)
+        const fila = npDialogo?.nps.find((x) => x.id === npEleccion.np_id)
+        const numero = s?.numero || fila?.numero || null
+        const tipo = s?.remito || tipoDeNumero(numero)
+        if (tipo) npDef = { tipo, texto: numero || "elegida", clase: "saldo" }
+      } else if (npEleccion.tipo === "proyecto" && npEleccion.proyecto_codigo != null) {
+        const p = (proyectos || []).find((x) => x.codigo === npEleccion.proyecto_codigo)
+        if (p?.remito) npDef = { tipo: p.remito, texto: p.numero, clase: "proyecto" }
+      }
+      if (!npDef && editingDispatch) {
+        const vigentes = (npDialogo?.nps || []).filter((x) => VIGENTES.includes(x.estado) && tipoDeNumero(x.numero))
+        const v = vigentes.find((x) => tipoDeNumero(x.numero) !== elegido) || vigentes[0]
+        if (v) npDef = { tipo: tipoDeNumero(v.numero)!, texto: v.numero!, clase: "vigente" }
+      }
+      // Al editar (D6): qué cambió respecto de lo guardado
+      let edicion: { cambioTipo: boolean; cambioNp: boolean } | undefined
+      if (editingDispatch) {
+        const antes = editingDispatch.remito_tipo || editingDispatch.construction_sites?.remito_tipo || clients.find((c) => c.id === editingDispatch.client_id)?.remito_tipo || null
+        const g = npDialogo?.eleccion
+        const cambioNp = npEleccionLista && (npEleccion.tipo !== (g?.tipo ?? "nueva") || (npEleccion.proyecto_codigo ?? null) !== (g?.proyecto_codigo ?? null) || (npEleccion.np_id ?? null) !== (g?.np_id ?? null))
+        edicion = { cambioTipo: antes !== elegido, cambioNp }
+      }
+      return avisoRemitoPedido({ elegido, esperado, np: npDef, npNueva: npEleccion.tipo === "nueva", edicion, clienteNombre: selectedClient?.name || null })
+    } catch (err) {
+      console.error("[programacion] No se pudo revisar el remito del pedido:", err)
+      return null
+    } finally {
+      relojes.forEach(clearTimeout)
     }
   }
 
@@ -1509,7 +1642,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                   onNueva={() => { setNpPreguntada(true); setNpEleccion(NP_NUEVA) }}
                   onProyecto={(p: ProyectoAlta) => {
                     setNpPreguntada(true)
-                    setForm({ ...form, client_id: p.client_id, construction_site_id: p.construction_site_id || "" })
+                    // El pedido toma el R/X del proyecto (PRO → R, PRO2 → X): la NP sale con ese comprobante (03/12/2026)
+                    setForm({ ...form, client_id: p.client_id, construction_site_id: p.construction_site_id || "", ...(p.remito ? { remito_tipo: p.remito } : {}) })
                     setNpEleccion({ tipo: "proyecto", proyecto_codigo: p.codigo, tope_m3: null, np_id: null })
                   }}
                   onSaldo={(x: NpSaldo, remito?: "R" | "X", deBuscar?: boolean) => {
@@ -2068,6 +2202,60 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
               }}
             >
               {avisoFibra?.botonAgregar}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Remito R/X distinto de lo habitual (03/12/2026): "Cambiar a …" lo corrige y NO guarda; con la NP de otro
+          comprobante no deja seguir; si no, "Guardar con …" pide el motivo (queda en Actividad) */}
+      <Dialog open={!!avisoRemito} onOpenChange={(v) => !v && setAvisoRemito(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <AlertTriangle className="h-4 w-4 text-amber-500" />
+              {avisoRemito?.titulo}
+            </DialogTitle>
+          </DialogHeader>
+          <p className="text-sm">{avisoRemito?.texto}</p>
+          {avisoRemito?.nivel === "confirmar" && (
+            <>
+              <p className="text-sm text-muted-foreground">Si está bien, escribí por qué. Queda en Actividad.</p>
+              <CampoMotivo id="motivo-remito" value={motivoRemito} onChange={setMotivoRemito} ejemplo="Ej: el cliente pidió esta entrega sin factura" />
+            </>
+          )}
+          <DialogFooter className="gap-2">
+            {avisoRemito?.nivel === "confirmar" ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!motivoValido(motivoRemito)}
+                onClick={() => {
+                  if (!avisoRemito) return
+                  remitoConfirmado.current = avisoRemito.clave
+                  remitoAceptado.current = { corto: avisoRemito.corto, motivo: motivoRemito.trim() }
+                  setAvisoRemito(null)
+                  handleSave()
+                }}
+              >
+                Guardar con {avisoRemito.elegido}
+              </Button>
+            ) : (
+              <Button variant="outline" size="sm" onClick={() => setAvisoRemito(null)}>
+                Volver
+              </Button>
+            )}
+            <Button
+              size="sm"
+              onClick={() => {
+                if (!avisoRemito) return
+                const t = avisoRemito.sugerido
+                setForm((f) => ({ ...f, remito_tipo: t }))
+                setAvisoRemito(null)
+                toast({ title: `Remito cambiado a ${t}.`, description: "Revisá y tocá Guardar." })
+              }}
+            >
+              Cambiar a {avisoRemito?.sugerido}
             </Button>
           </DialogFooter>
         </DialogContent>
