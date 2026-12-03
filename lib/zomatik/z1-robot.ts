@@ -26,6 +26,7 @@ import {
   formularioRemito, itemsRemito, listaOf, listadoOf, listadoRemitos, MSJ_COMPROBANTES_ILEGIBLES, msjRemitoAMano, numeroRemitoLibre, ofNuevas, opcionDeSelect, paginadoDe,
   registrosTotal, remitosAjenos, siguienteNumeroRemito, tieneDeposito,
   tieneTransporte, formularioMpOf, listadoRmi, rmiDeOf, rmiEnOrden, rmiLlegaHasta, tieneRmiDeMp, type FilaOf, type MaterialMp, type RemitoNuestro,
+  arenaDelSistema, msjArenaZomatik, type ConsumoArena,
 } from "@/lib/zomatik/z1"
 import type { NavegadorNp, RespuestaNav } from "@/lib/zomatik/np-robot"
 import { MSJ_NP_NO_AJUSTADA, comprobantesDeNp } from "@/lib/zomatik/ajuste"
@@ -338,6 +339,12 @@ export type DatosMpOf = {
   desde: string
   /** La fila ya tiene la marca de un envío anterior (pudo llegar a Zomatik): solo se cuenta, NUNCA se manda otra vez */
   yaEnviado: boolean
+  /**
+   * Arena del sistema (spec 2026-11-23): solo viene con la llave prendida (ZOMATIK_OF_ARENA_SISTEMA=1). Las filas de
+   * arena se mandan con lo que descontó nuestro stock (`arenaDelSistema`); null = no se pudo leer (va lo de Zomatik).
+   * Sin este campo, todo como antes.
+   */
+  arenaSistema?: ConsumoArena | null
 }
 
 /** Días para atrás que pide la búsqueda por fechas de remitos internos, para ver que llega antes de `desde`. */
@@ -374,9 +381,8 @@ async function contarRmi(nav: NavegadorNp, numero: string, desde: string, hoy: s
 }
 
 /**
- * Manda "Continuar" de la pantalla "Composicion" de la OF. `campos`: lo que se manda; HOY, los que trajo la pantalla,
- * en su orden y sin tocar (lo que hace una persona). Queda aparte para el paso siguiente (mandar el consumo real), que
- * necesita el mapa material del sistema ↔ artículo de Zomatik (spec, sección 4).
+ * Manda "Continuar" de la pantalla "Composicion" de la OF. `campos`: los que trajo la pantalla, en su orden; con la
+ * llave de la arena del sistema, las filas de arena con lo que descontó nuestro stock (`arenaDelSistema`), el resto sin tocar.
  */
 async function enviarMp(nav: NavegadorNp, codigoOf: number, multipart: boolean, campos: CampoForm[], boundary: string): Promise<RespuestaNav> {
   if (multipart) {
@@ -395,7 +401,8 @@ async function enviarMp(nav: NavegadorNp, codigoOf: number, multipart: boolean, 
  *      mandar (sin composición: con ese texto).
  *   4. `alPaso(PASO_MP, { mp })` ANTES del POST: quien llama pone la marca en la base en una sola sentencia y, si no la
  *      pudo poner (otro proceso ya la puso, o la fila cambió), tira y no se manda nada.
- *   5. POST con los mismos campos y valores de la pantalla, y se vuelve a contar: exactamente uno más → ok.
+ *   5. POST con los mismos campos y valores de la pantalla (con `arenaSistema`, la arena con lo que descontó nuestro
+ *      stock: spec 2026-11-23), y se vuelve a contar: exactamente uno más → ok.
  * NUNCA se manda dos veces: con `yaEnviado` (la marca de un intento anterior) solo se cuenta; si el remito interno no
  * está, "revisar" (no se sabe si el envío llegó). La respuesta del POST no está capturada: no se usa para decidir.
  * "pendiente" (otra sucursal, red o sesión, o una FIN sin remitos internos) cuenta para el tope (`sinStock`). Un listado
@@ -429,18 +436,21 @@ export async function descontarMpOf(nav: NavegadorNp, d: DatosMpOf, o: OpcionesZ
     if (sucursalDe(pag.html) !== SUCURSAL_REBUCRET) return pendiente(`La pantalla de materia prima de la ${ofTexto} vino de otra sucursal (otro sistema la cambió). No se mandó nada.`, recorte(pag.html))
     const f = formularioMpOf(pag.html, codigo)
     if (!f.ok) return revisar(f.motivo === "sin_composicion" ? `${f.mensaje} (${ofTexto})` : f.mensaje, recorte(pag.html))
+    // Arena del sistema (solo con la llave): cambia el valor de las filas de arena; nombres y demás campos, iguales
+    const c = d.arenaSistema !== undefined ? arenaDelSistema(f, d.arenaSistema) : { campos: f.campos, materiales: f.materiales, notas: [] as string[] }
+    const nota = c.notas.length ? msjArenaZomatik(c.notas) : null
     await aRebucret(nav)
     // La marca, ANTES de mandar: si quien llama no la puede poner, tira y no sale nada
-    await marcar(PASO_MP, { mp: f.materiales })
+    await marcar(PASO_MP, { mp: c.materiales })
     estado.grabado = true
-    const g = await enviarMp(nav, codigo, f.multipart, f.campos, boundary)
+    const g = await enviarMp(nav, codigo, f.multipart, c.campos, boundary)
     const no = rechazo(g)
     const despues = await contarRmi(nav, numero, desde, o.hoy)
     if ("ilegible" in despues) {
       const m = `Se mandó la materia prima de la ${ofTexto}, pero no se pudo verificar: ${despues.ilegible}`
       return despues.transitorio ? pendiente(m, despues.recorte ?? recorte(g.html), true) : revisar(`${m} No se manda otra vez: revisala en Zomatik.`, despues.recorte ?? recorte(g.html), true)
     }
-    if (despues.n === antes.n + 1) return { estado: "ok", mensaje: null, numero: ofTexto, codigo, paso: "mp_ok", grabado: true, mp: f.materiales }
+    if (despues.n === antes.n + 1) return { estado: "ok", mensaje: nota, numero: ofTexto, codigo, paso: "mp_ok", grabado: true, mp: c.materiales }
     return revisar(`Se mandó la materia prima de la ${ofTexto} y ${despues.n === antes.n ? "el remito interno no apareció" : `sus remitos internos pasaron de ${antes.n} a ${despues.n}`} en Zomatik${no ? ` (Zomatik dijo: ${no})` : ""}. No se manda otra vez: revisala en Zomatik.`, recorte(g.html), true)
   })
   // Todo "pendiente" de este paso (listado ilegible, red o sesión) cuenta para el tope, como remitir la OF

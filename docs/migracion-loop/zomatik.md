@@ -2210,3 +2210,12 @@ fórmula.
   un solo hormigón (sin candidatas).
 - Descartado: deducir la planta en el cliente reintentando con la otra planta (dos lecturas de Zomatik, y la regla
   quedaría en la pantalla y no en el servidor); y que la planta por defecto mande (es la causa del problema).
+
+## 34. Arena del sistema en la materia prima de la OF (23/11/2026) — cambia 30 ("Lo que no entra")
+
+Spec: `docs/specs/2026-11-23-of-arena-humeda.md`. Llave `ZOMATIK_OF_ARENA_SISTEMA=1` (env, **apagada**). Con la llave,
+en la pantalla "Composicion" solo las filas de arena (10000004, 10000001) van con lo que descontó nuestro stock en los
+despachos del remito (Σ `dispatch_materials.quantity`, prorrateado por el `m3` del vínculo si el despacho se partió).
+Va lo de Zomatik (y queda en `of_mp_mensaje`) si no se puede leer, si nuestra fórmula no lleva esa arena (no se puede
+mandar 0) o si lo nuestro no está entre la mitad y el doble de lo de Zomatik. `of_mp_detalle` suma `propuesto` y
+`fuente` (`sistema` / `zomatik`) en las arenas. Sin cambios de base.
