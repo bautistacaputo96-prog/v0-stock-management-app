@@ -20,7 +20,7 @@ import {
   MOTIVO_DESCARTE_MAX, TITULO_FRENO_SALDO, candidatosAvisoNp, claveCandidato, motivoDescarteValido, msjOtraFormulaAviso, textoCandidato, textoDescarte, type CandidatoAvisoNp, type DescarteSaldoForm, type NpPendienteZomatik,
 } from "@/lib/zomatik/np-aviso-saldo"
 
-export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, saldos, deshabilitado, trayendo, onUsarSistema, onUsarZomatik, frena, numerosFreno, descarte, onDescartar, onCambiarDescarte }: {
+export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, saldos, deshabilitado, trayendo, onUsarSistema, onUsarZomatik, frena, numerosFreno, descarte, onDescartar, onCambiarDescarte, onVerTodo }: {
   clientId: string
   formulaId: string
   plantId?: string
@@ -42,6 +42,8 @@ export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, sal
   descarte?: DescarteSaldoForm | null
   onDescartar?: (motivo: string) => void
   onCambiarDescarte?: () => void
+  /** Saldo del cliente (04/12): abre «Ver todo el saldo» (el reporte de Zomatik con artículo y m³ de cada NP). */
+  onVerTodo?: () => void
 }) {
   const [propios, setPropios] = useState<NpSaldo[] | null>(null)
   const [zomatik, setZomatik] = useState<NpPendienteZomatik[] | null>(null)
@@ -138,6 +140,11 @@ export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, sal
         )
       })}
       {resto > 0 && <p className="text-amber-800">Y {resto} más.</p>}
+      {onVerTodo && (
+        <button type="button" disabled={deshabilitado || !!trayendo} className="underline disabled:opacity-50" onClick={onVerTodo}>
+          Ver todo el saldo en Zomatik
+        </button>
+      )}
       {!frena && (
         <button type="button" disabled={deshabilitado || !!trayendo} className="rounded border border-amber-300 bg-white px-2 py-0.5 disabled:opacity-50" onClick={() => setDescartado(true)}>
           No, hacer una nueva

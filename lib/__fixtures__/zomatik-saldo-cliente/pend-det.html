@@ -1,0 +1,28 @@
+<html><head><title>Pendientes de entrega detallado</title></head><body>
+<form method="post" action="" name="frm_selsuc"><select name="selsuc"><option value="17">RUTA 25</option><option value="18" selected>REBUCRET</option></select></form>
+<table width="100%"><tr><td>
+<form action="reporte_pendientesentregadetallado.php?enviado=1" method="POST" name="formulario">
+<input type="hidden" name="enviado" value="1"><input type="hidden" name="orden" value=""><input type="hidden" name="exportar" value="0">
+<table>
+<tr><td>Cliente:</td><td><input type="hidden" name="idcliente" value="0"><input name="cliente" value=""></td></tr>
+<tr><td>Desde:</td><td><input name="bus_fechad" value=""></td><td>Hasta:</td><td><input name="bus_fechah" value=""></td></tr>
+<tr><td><input type="submit" value="Buscar"></td></tr>
+</table>
+</form>
+</td></tr></table>
+<table class="listado" width="100%">
+<tr><th>C&oacute;digo</th><th>Descripci&oacute;n</th><th>Cantidad</th><th>Entregados</th><th>Diferencia</th></tr>
+<tr class="encabezado"><td>NP 0001-00001051</td><td>Fecha: 23/04/2026</td><td>CLIENTE FICTICIO SA</td><td></td><td></td><td>F.Entrega: 30/04/2026</td><td>RM 1-2178 | RM 1-2190</td></tr>
+<tr><td>10090014</td><td>H30-620-10 C (HUD)</td><td>63</td><td>48</td><td>15</td></tr>
+<tr class="encabezado"><td>NP 0001-00001400</td><td>Fecha: 02/06/2026</td><td>CLIENTE FICTICIO SA</td><td></td><td></td><td>F.Entrega: 05/06/2026</td><td></td></tr>
+<tr><td>10099001</td><td>BOMBEO</td><td>88</td><td>0</td><td>88</td></tr>
+<tr><td>10099002</td><td>BOMBA</td><td>1</td><td>0</td><td>1</td></tr>
+<tr class="encabezado"><td>NP 0001-00001700</td><td>Fecha: 20/08/2026</td><td>CLIENTE FICTICIO SA</td><td></td><td></td><td>F.Entrega: 21/08/2026</td><td></td></tr>
+<tr><td>10090099</td><td>H30-620-10 C (CAN)</td><td>2</td><td>0</td><td>2</td></tr>
+<tr class="encabezado"><td>NP 0001-00002050</td><td>Fecha: 18/11/2026</td><td>CLIENTE FICTICIO SA</td><td></td><td></td><td>F.Entrega: 19/11/2026</td><td>RM 1-2301</td></tr>
+<tr><td>10090014</td><td>H30-620-10 C (HUD)</td><td>10</td><td>9</td><td>1</td></tr>
+<tr class="encabezado"><td>NP2 0001-00002090</td><td>Fecha: 25/11/2026</td><td>CLIENTE FICTICIO SA</td><td></td><td></td><td>F.Entrega: 26/11/2026</td><td></td></tr>
+<tr><td>10090014</td><td>H30-620-10 C (HUD)</td><td>5</td><td>0</td><td>5</td></tr>
+<tr><td colspan="2">Total: 112</td><td></td><td></td><td></td></tr>
+</table>
+</body></html>

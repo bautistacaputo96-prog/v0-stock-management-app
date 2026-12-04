@@ -26,6 +26,10 @@
  * Freno (03/12, docs/specs/2026-12-03-np-varios-articulos.md 3.7): si alguna NP con saldo del sistema es del mismo
  * hormigón, el aviso frena el guardado hasta «Usar esta NP» o «No sirve» con motivo (`onBloqueoSaldo` le pasa a quien
  * llama lo que frena y el descarte confirmado).
+ * Saldo del cliente (04/12, docs/specs/2026-12-04-saldo-cliente.md): «Ver todo el saldo del cliente» abre el reporte de
+ * Zomatik (components/zomatik/np-saldo-cliente.tsx); con «Traer NP de Zomatik» el pedido usa TODAS las NP con saldo que
+ * sirven (también las del mismo hormigón de la otra planta) y la línea dice cuánto toma de cada una. «No usar» de una NP
+ * ya en el sistema va al descarte del pedido (por `onBloqueoSaldo`, como «No sirve»).
  */
 import { useEffect, useRef, useState } from "react"
 import { cn } from "@/lib/utils"
@@ -39,6 +43,9 @@ import { fibraValida, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
 import { FibraNpAviso } from "@/components/despacho/fibra-np-aviso"
 import { NpAvisoSaldo } from "@/components/zomatik/np-aviso-saldo"
 import { NpElegirFormula } from "@/components/zomatik/np-elegir-formula"
+import { NpSaldoCliente } from "@/components/zomatik/np-saldo-cliente"
+import { MSJ_SALDO } from "@/lib/zomatik/saldo-cliente"
+import { lineaRepartoSaldo, npsParaUsar } from "@/lib/zomatik/np"
 import { bloqueoDe, candidatosAvisoNp, debeAvisarNpConSaldo, descarteCubre, npsQueFrenan, type BloqueoSaldo, type CandidatoAvisoNp, type DescarteSaldoForm } from "@/lib/zomatik/np-aviso-saldo"
 import { avisoProyectoNp, propuestaDeProyecto } from "@/lib/zomatik/np-aviso-proyecto"
 
@@ -168,6 +175,10 @@ export function NpBloque({
   const [descarte, setDescarte] = useState<DescarteSaldoForm | null>(null)
   const onBloqueoRef = useRef(onBloqueoSaldo)
   onBloqueoRef.current = onBloqueoSaldo
+  // Saldo del cliente (04/12): el panel del reporte de Zomatik, las NP del mismo hormigón de la otra planta y «No usar»
+  const [verSaldo, setVerSaldo] = useState(false)
+  const [equivs, setEquivs] = useState<NpSaldo[]>([])
+  const [descarteSaldo, setDescarteSaldo] = useState<(DescarteSaldoForm & { numeros: string[] }) | null>(null)
 
   useEffect(() => {
     if (!activo || !clientId || !lista) {
@@ -232,6 +243,24 @@ export function NpBloque({
       vivo = false
     }
   }, [activo, clientId, formulaId, plantId, lista, vueltaSaldos]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Las NP con saldo del mismo hormigón de la otra planta (cuentan como saldo; su remito va a mano)
+  useEffect(() => {
+    if (!activo || !clientId || !formulaId || !plantId || !lista) {
+      setEquivs([])
+      return
+    }
+    let vivo = true
+    cargarNpSaldos({ clientId, formulaId, plantId, equivalentes: true }).then((x) => vivo && setEquivs(x.filter((y) => y.equivalente)))
+    return () => {
+      vivo = false
+    }
+  }, [activo, clientId, formulaId, plantId, lista, vueltaSaldos])
+  // Otro cliente, fórmula o planta: el panel y el «No usar» ya no valen
+  useEffect(() => {
+    setVerSaldo(false)
+    setDescarteSaldo(null)
+  }, [clientId, formulaId, plantId])
 
   // Otro cliente, fórmula o planta: lo de la búsqueda anterior ya no vale (salvo el cambio que hizo la NP traída)
   useEffect(() => {
@@ -366,9 +395,14 @@ export function NpBloque({
     ? bloqueoDe(npsQueFrenan(candidatosAvisoNp({ sistema: saldos, zomatik: [], formulaId, proyectoCodigo: valor.tipo === "proyecto" ? valor.proyecto_codigo : null, max: 1000 }).lista))
     : null
   const descarteVale = bloqueo && descarte && descarteCubre(bloqueo, descarte) ? descarte : null
-  const claveBloqueo = `${bloqueo?.np_ids.join(",") || ""}|${descarteVale ? `${descarteVale.motivo}|${descarteVale.np_ids.join(",")}` : ""}`
+  // «No usar» del saldo del cliente (con «Traer NP de Zomatik»): viaja como un descarte que se cubre solo, así quien llama
+  // lo manda al guardar sin frenar nada
+  const conSaldo = !bloqueo && valor.tipo === "saldo" && descarteSaldo ? descarteSaldo : null
+  const bloqueoEf = bloqueo ?? (conSaldo ? { np_ids: conSaldo.np_ids, numeros: conSaldo.numeros, libres: conSaldo.np_ids.map(() => 0) } : null)
+  const descarteEf = bloqueo ? descarteVale : conSaldo ? { motivo: conSaldo.motivo, np_ids: conSaldo.np_ids } : null
+  const claveBloqueo = `${bloqueoEf?.np_ids.join(",") || ""}|${descarteEf ? `${descarteEf.motivo}|${descarteEf.np_ids.join(",")}` : ""}`
   useEffect(() => {
-    onBloqueoRef.current?.(bloqueo, descarteVale)
+    onBloqueoRef.current?.(bloqueoEf, descarteEf)
   }, [claveBloqueo]) // eslint-disable-line react-hooks/exhaustive-deps
   // Otro cliente, fórmula, planta o proyecto: el «No sirve» ya no vale. Al cerrar el bloque, nada frena
   useEffect(() => setDescarte(null), [clientId, formulaId, plantId, valor.proyecto_codigo])
@@ -410,6 +444,33 @@ export function NpBloque({
     activo, lista, soloLectura, clientId, tipo: valor.tipo, npId: valor.np_id, proyectoCodigo: valor.proyecto_codigo,
     yaTieneNp: yaTiene.length > 0, fueraDeNp: !!estado && !estado.entra,
   })
+  // Todas las NP con saldo que va a usar el pedido, en orden (la misma regla que el servidor): la línea «Toma … de N NP»
+  const remitoPed = remito === "R" || remito === "X" ? remito : null
+  // (solo con el pedido sin NP todavía: con NP propias, primero crecen esas y la cuenta la hace el servidor al guardar)
+  const ordenSaldo = valor.tipo === "saldo" && saldos && !yaTiene.length ? npsParaUsar({ saldos: [...saldos, ...equivs], elegida: valor.np_id, descartadas: descarteSaldo?.np_ids, remito: remitoPed }) : []
+  const lineaSaldo = ordenSaldo.length > 1 ? lineaRepartoSaldo(m3, ordenSaldo) : null
+  const panelSaldo = verSaldo && clientId ? (
+    <NpSaldoCliente
+      clientId={clientId}
+      clienteNombre={clienteNombre}
+      formulaId={formulaId}
+      plantId={plantId}
+      remito={remito}
+      m3={m3}
+      deshabilitado={deshabilitado}
+      precio={puedeCon(usuario, "precios_np", "editar")}
+      onUsar={(id, rem) => {
+        onCambio({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: id })
+        if (!remito && onRemito) onRemito(rem)
+        setVueltaSaldos((v) => v + 1)
+      }}
+      onDescartar={(ids, numeros, motivo) => setDescarteSaldo({ motivo, np_ids: ids, numeros })}
+      onCerrar={() => setVerSaldo(false)}
+    />
+  ) : null
+  const botonVerSaldo = clientId && !deshabilitado && !verSaldo ? (
+    <button type="button" className="rounded border px-2 py-0.5 text-xs hover:bg-muted/50" onClick={() => setVerSaldo(true)}>{MSJ_SALDO.boton}</button>
+  ) : null
   const botonVincular = puedeVincular && !soloLectura ? (
     <button type="button" className="rounded border border-amber-400 bg-white px-2 py-0.5 text-xs font-medium" onClick={onVincular}>Vincular</button>
   ) : null
@@ -449,6 +510,7 @@ export function NpBloque({
           descarte={descarteVale}
           onDescartar={(motivo) => bloqueo && setDescarte({ motivo, np_ids: bloqueo.np_ids })}
           onCambiarDescarte={() => setDescarte(null)}
+          onVerTodo={clientId ? () => setVerSaldo(true) : undefined}
         />
       )}
       <div className="grid grid-cols-1 gap-1.5 md:grid-cols-3">
@@ -470,6 +532,8 @@ export function NpBloque({
           </button>
         ))}
       </div>
+      {/* El saldo del cliente en Zomatik: en un solo lugar (no se vuelve a leer al pasar a «Traer NP de Zomatik») */}
+      {panelSaldo}
 
       {valor.tipo === "proyecto" && (
         <div className="space-y-1">
@@ -543,6 +607,7 @@ export function NpBloque({
               {buscando ? "Buscando…" : "Buscar"}
             </button>
             <span className="cursor-help text-muted-foreground" title="El número de la NP en Zomatik: 1195, 0001-00001195 o NP2 2086. Tiene que ser del cliente del pedido.">(?)</span>
+            {botonVerSaldo}
           </div>
           {!clientId && <p className="text-xs text-muted-foreground">Elegí el cliente para buscar, o buscala arriba solo con el número.</p>}
           {busqueda && (
@@ -562,7 +627,7 @@ export function NpBloque({
           {clientId && formulaId && saldos === null && <p className="text-xs text-muted-foreground">Buscando NP con saldo…</p>}
           {saldos && !saldos.length && !busqueda && <p className="text-xs text-muted-foreground">No hay NP con saldo de este cliente y hormigón.</p>}
           {saldos && saldos.length > 0 && <p className="text-xs text-muted-foreground">Con saldo de este cliente:</p>}
-          {saldos?.map((x) => (
+          {[...(saldos || []), ...(saldos ? equivs : [])].map((x) => (
             <button
               key={x.id}
               type="button"
@@ -571,11 +636,12 @@ export function NpBloque({
               className={cn("flex w-full items-center gap-2 rounded-md border px-2 py-1 text-left text-xs", valor.np_id === x.id ? "border-primary bg-primary/5" : "hover:bg-muted/50")}
             >
               <span className="font-medium tabular-nums">{x.numero || "NP"}</span>
-              <span className="min-w-0 flex-1 truncate text-muted-foreground">{x.formula || ""}{x.traida ? " · de Zomatik" : x.obra ? ` · ${x.obra}` : ""} · del {fechaCorta(x.fecha)}</span>
+              <span className="min-w-0 flex-1 truncate text-muted-foreground">{x.formula || ""}{x.traida ? " · de Zomatik" : x.obra ? ` · ${x.obra}` : ""} · del {fechaCorta(x.fecha)}{x.equivalente ? ` · Es de ${x.planta || "otra planta"} (mismo hormigón): su remito va a mano` : ""}</span>
               <span className="shrink-0 tabular-nums">{m3t(x.libre)} m³ libres</span>
             </button>
           ))}
-          {saldoElegido && m3 > saldoElegido.libre + 0.001 && <p className="text-xs">Toma {m3t(saldoElegido.libre)} m³ de esa NP y {m3t(m3 - saldoElegido.libre)} m³ van en {saldoElegido.proyecto_codigo && proyectos?.some((p) => p.codigo === saldoElegido.proyecto_codigo) ? "otra NP del mismo proyecto" : "una NP nueva"}.</p>}
+          {lineaSaldo && <p className="text-xs">{lineaSaldo}</p>}
+          {!lineaSaldo && saldoElegido && m3 > saldoElegido.libre + 0.001 && <p className="text-xs">Toma {m3t(saldoElegido.libre)} m³ de esa NP y {m3t(m3 - saldoElegido.libre)} m³ van en {saldoElegido.proyecto_codigo && proyectos?.some((p) => p.codigo === saldoElegido.proyecto_codigo) ? "otra NP del mismo proyecto" : "una NP nueva"}.</p>}
         </div>
       )}
 
