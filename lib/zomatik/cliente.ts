@@ -22,7 +22,7 @@ import { sbAdmin } from "@/lib/wialon"
 import { parseHtmlTable, matrizDeTablaHtml, type Fila } from "@/lib/zomatik/parseo"
 import type { LlaveAjuste, LlaveNp, NavegadorNp, RespuestaNav } from "@/lib/zomatik/np-robot"
 import type { LlaveZ1 } from "@/lib/zomatik/z1-robot"
-import { ZOMATIK_WEB, LISTADOS, REPORTE_PRODUCCION, RUTA_AUTORIZAR_NP, RUTA_GRABAR_MP, cuerpoAutorizarValido, cuerpoMpValido, cuerpoReporteProduccionValido, rutaPermitida, rutaDeLocation, rutaEscrituraAjuste, rutaEscrituraNp, rutaEscrituraZ1, rutaLecturaNp } from "@/lib/zomatik/web"
+import { ZOMATIK_WEB, LISTADOS, REPORTE_PEND_DET_BUSCAR, REPORTE_PRODUCCION, RUTA_AUTORIZAR_NP, RUTA_GRABAR_MP, cuerpoAutorizarValido, cuerpoMpValido, cuerpoPendDetValido, cuerpoReporteProduccionValido, rutaPermitida, rutaDeLocation, rutaEscrituraAjuste, rutaEscrituraNp, rutaEscrituraZ1, rutaLecturaNp } from "@/lib/zomatik/web"
 import { camposFormulario } from "@/lib/zomatik/np"
 
 export const ZOMATIK_BASE = ZOMATIK_WEB
@@ -120,6 +120,11 @@ async function pedir(cookie: string | null, path: string, init: InitPedido = {})
     if (metodo === "POST" && ruta.toLowerCase() === REPORTE_PRODUCCION) {
       const texto = typeof cuerpo === "string" ? cuerpo : cuerpo instanceof Uint8Array ? Buffer.from(cuerpo).toString("latin1") : null
       if (!cuerpoReporteProduccionValido(texto)) throw new ZomatikError("ruta_no_permitida", "Reporte de producción: el cuerpo tiene que ser solo enviado=1&exportar=0&bus_fechad=<fecha>")
+    }
+    // PEND ENT DET (solo lectura): por POST, en el cuerpo solo la búsqueda de un cliente (nunca exportar)
+    if (ruta.toLowerCase() === REPORTE_PEND_DET_BUSCAR) {
+      const texto = typeof cuerpo === "string" ? cuerpo : cuerpo instanceof Uint8Array ? Buffer.from(cuerpo).toString("latin1") : null
+      if (metodo !== "POST" || !cuerpoPendDetValido(texto)) throw new ZomatikError("ruta_no_permitida", "PEND ENT DET: el cuerpo tiene que ser solo la búsqueda de un cliente (sin exportar)")
     }
     await pausa()
     const ctrl = new AbortController()

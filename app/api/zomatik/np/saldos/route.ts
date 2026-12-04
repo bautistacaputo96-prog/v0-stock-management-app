@@ -6,11 +6,13 @@
  *   GET /api/zomatik/np/saldos?client_id=…&formula_id=… las que sirven para "Traer NP de Zomatik" en el pedido (mismo
  *                                                       cliente y artículo, con algo libre)
  *   …&plant_id=…                                        solo las de esa planta (o sin planta)
+ *   …&equivalentes=1 (con client_id, formula_id y plant_id) las del MISMO hormigón de la otra planta (04/12,
+ *                                                       docs/specs/2026-12-04-saldo-cliente.md), con `equivalente` y `planta`
  */
 import { NextResponse } from "next/server"
 import { exigirSesion, respuestaError } from "@/lib/auth/servidor"
 import { puedeCon } from "@/lib/permisos"
-import { faltaMigracion, npsConSaldo } from "@/lib/zomatik/np-servidor"
+import { faltaMigracion, npsConSaldo, saldosParaPedido } from "@/lib/zomatik/np-servidor"
 
 export const dynamic = "force-dynamic"
 
@@ -26,7 +28,9 @@ export async function GET(req: Request) {
     const formulaId = uuid(q.get("formula_id"))
     const plantId = uuid(q.get("plant_id"))
     try {
-      const res = NextResponse.json({ nps: await npsConSaldo({ clientId, formulaId, plantId }) })
+      const equivalentes = q.get("equivalentes") === "1" && clientId && formulaId && plantId
+      const nps = equivalentes ? await saldosParaPedido(undefined, { clientId, formulaId, plantId, soloEquivalentes: true }) : await npsConSaldo({ clientId, formulaId, plantId })
+      const res = NextResponse.json({ nps })
       res.headers.set("Cache-Control", "no-store")
       return res
     } catch (e) {

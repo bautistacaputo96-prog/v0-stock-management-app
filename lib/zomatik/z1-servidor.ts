@@ -32,17 +32,20 @@ import {
   registrarAutorizacion, tipoDeFalla,
 } from "@/lib/zomatik/np-servidor"
 import { autorizarNp } from "@/lib/zomatik/np-robot"
-import { diaAR, hoyAR, quedaTiempo } from "@/lib/zomatik/np"
+import { comprobanteDeNumero, diaAR, hoyAR, quedaTiempo } from "@/lib/zomatik/np"
 import { PASO_MP, descontarMpOf, elegirNumeroRemito, errorInterno, generarOf, generarRemito, remitirOf, remitoAManoEnNp, type LlaveZ1, type ResultadoZ1 } from "@/lib/zomatik/z1-robot"
 import {
   MAX_SIN_STOCK, MSJ_MP_ENVIO_CORTADO, cambiosDespachos, entregaRemito, marcaOfSuelta, marcaZ1, msjDosRemitos, msjMpCambioDespachos, msjMpRemitoAMano, msjRemitoAMano, observacionesRemito, planificarRemitos, textoCambio, textoMateriales, ultimosDias,
   type DespachoZ1, type MaterialMp, type NpZ1, type RemitoNuestro, consumoArena, type ConsumoArena,
 } from "@/lib/zomatik/z1"
 import type { NavegadorNp } from "@/lib/zomatik/np-robot"
-import { PASO_SIN_AUTORIZAR, avisarFibraNp, fibraDe, plantasNp, type PlantaNpDB } from "@/lib/zomatik/np-servidor"
+import { PASO_SIN_AUTORIZAR, avisarFibraNp, deLasHermanas, fibraDe, hermanas, plantasNp, type PlantaNpDB } from "@/lib/zomatik/np-servidor"
 import { kgFibraDeMateriales } from "@/lib/fibra"
 import { MAX_ESPERA_AUTORIZAR, MSJ_NI_AUTORIZAR_NI_REMITO, msjNiAutorizarNiRemito } from "@/lib/zomatik/np"
 import { MSJ_YA_REAUTORIZADA, PASO_REAUTORIZAR_NP, msjReautorizarNp, sinPendientesDeNp } from "@/lib/zomatik/z1"
+import { PASO_REMITO_EQUIVALENTE, msjRemitoEquivalente, msjRemitoEquivalenteHecho, msjRemitoEquivalenteNoCoincide } from "@/lib/zomatik/z1"
+import { faltaPrevios, formulasEquivalentes, pendienteDeRenglon, type FormulaEquiv } from "@/lib/zomatik/saldo-cliente"
+import { leerPendDet } from "@/lib/zomatik/saldo-cliente-servidor"
 import { DEPENDENCIAS_AJUSTE, ajustesATrabajar, gateAjuste, llaveAjuste, prepararAjustesSeguro, trabajarAjustes, type DependenciasAjuste, type Gate } from "@/lib/zomatik/ajuste-servidor"
 import { EDICION_ABIERTA, ORIGEN_PEDIDO, PASO_ESPERANDO_AJUSTE, m3Texto } from "@/lib/zomatik/ajuste"
 
@@ -150,11 +153,17 @@ export async function prepararRemitos(pedidoId: string, diaPantalla: string | nu
   // Las NP que usa el pedido (en el orden de sus usos)
   const { data: us } = await sb.from("zomatik_np_uso").select("np_id, m3, created_at").eq("scheduled_dispatch_id", ped.id).eq("activo", true).order("created_at")
   const usos = (us as { np_id: string; m3: number; created_at: string }[]) || []
-  const { data: ns } = usos.length ? await sb.from("zomatik_np").select("id, n, estado, numero, zomatik_codigo, formula_id, plant_id").in("id", usos.map((u) => u.np_id)) : { data: [] }
+  const { data: ns } = usos.length ? await sb.from("zomatik_np").select("id, n, estado, numero, zomatik_codigo, formula_id, plant_id, scheduled_dispatch_id").in("id", usos.map((u) => u.np_id)) : { data: [] }
   const porId = new Map(((ns as any[]) || []).map((n) => [n.id, n]))
+  // NP de saldo (no propia del pedido) del mismo hormigón de la otra planta (04/12): las fórmulas de despacho para las
+  // que es la equivalente. Su remito va a mano
+  const fDesp = [...new Set([...porDia.values()].flat().map((d) => d.formula_id).filter((x): x is string => !!x))]
+  const fs = await formulasZ1(sb, [...fDesp, ...((ns as { formula_id: string | null }[]) || []).map((n) => n.formula_id || "")])
   const nps: NpZ1[] = usos.filter((u) => porId.has(u.np_id)).map((u) => {
     const n = porId.get(u.np_id)
-    return { np_id: n.id, n: n.n, estado: n.estado, numero: n.numero, zomatik_codigo: n.zomatik_codigo, formula_id: n.formula_id, plant_id: n.plant_id, m3_uso: Number(u.m3) }
+    const deSaldo = n.scheduled_dispatch_id !== ped.id
+    const equivalentes = deSaldo ? fDesp.filter((f) => formulasEquivalentes(fs.get(f), fs.get(n.formula_id || ""))) : []
+    return { np_id: n.id, n: n.n, estado: n.estado, numero: n.numero, zomatik_codigo: n.zomatik_codigo, formula_id: n.formula_id, plant_id: n.plant_id, m3_uso: Number(u.m3), ...(equivalentes.length ? { equivalentes } : {}) }
   })
   // Lo ya remitido contra cada NP por este pedido (otros días o un remito anterior del mismo día)
   const { data: prev } = await sb.from("zomatik_remitos").select("np_id, m3").eq("scheduled_dispatch_id", ped.id).neq("estado", "anulado")
@@ -217,6 +226,15 @@ export async function prepararRemitos(pedidoId: string, diaPantalla: string | nu
   }
   if (problemas.length) await actividadNp(sb, { usuario, pedidoId: ped.id, plantId: ped.plant_id, referencia: `Pedido ${ped.id.slice(0, 8)}`, detalle: { "Qué pasó": "No se puede remitir todo", Aviso: problemas.join(" · ") } })
   return { activo: true, creados, problemas }
+}
+
+/** Las fórmulas (con lo que hace falta para el equivalente de la otra planta), por id. */
+async function formulasZ1(sb: SB, ids: string[]): Promise<Map<string, FormulaEquiv>> {
+  const xs = [...new Set(ids.filter(Boolean))]
+  if (!xs.length) return new Map()
+  const { data, error } = await sb.from("formulas").select("id, code, plant_id, zomatik_articulo_codigo").in("id", xs)
+  if (error) throw error
+  return new Map(((data as FormulaEquiv[] | null) || []).map((f) => [f.id, f]))
 }
 
 /** "Esperando que la NP pase a 9 m³ en Zomatik." (el problema del remito con una edición de la NP abierta). */
@@ -286,6 +304,8 @@ export type DependenciasZ1 = {
   /** El ajuste de la NP al finalizar (navegador atado a una NP, robot y avisos). Sin esto, los de producción: los arma
    *  `procesarZ1` al correr (no acá, por el import circular con ajuste-servidor.ts). */
   ajuste?: Partial<DependenciasAjuste>
+  /** PEND ENT DET (solo lectura): los m³ del remito a mano de la NP del mismo hormigón de la otra planta (sin esto, `leerPendDet`) */
+  leerPendDet?: typeof leerPendDet
   /** Aviso a Bautista y Juan cuando la materia prima de una OF queda sin descontar (sin esto, `avisarMpOf`) */
   avisarMp?: (sb: SB, titulo: string, lineas: string[]) => Promise<{ enviado: boolean; motivo?: string }>
   /** Arena del sistema en la materia prima de la OF (spec 2026-11-23). Sin esto, `llaveArenaSistema()` (variable de entorno). */
@@ -457,27 +477,96 @@ export async function controlarCambiosZ1(usuario: string, o: { dias?: string[]; 
 const PASOS_REMITO_GRABADO = ["grabar_remito", "verificar_remito", "buscar_remito"]
 
 /**
- * Los remitos que grabó (o pudo grabar) el sistema contra la NP: los "ok" (no los "a_mano") y los de OTRAS filas con un
- * número que quedaron después de Grabar (`PASOS_REMITO_GRABADO`, p. ej. un "revisar" de verificar_remito). Solo esos
- * no cuentan como hechos a mano. Un error de la base corta (la fila vuelve a "pendiente"): nunca se sigue sin saberlo.
+ * Los remitos que el sistema ya CONOCE de la NP: los que grabó (los "ok"), los de OTRAS filas con un número que quedaron
+ * después de Grabar (`PASOS_REMITO_GRABADO`, p. ej. un "revisar" de verificar_remito), los remitos a mano que ya cerraron
+ * otras filas (`remito_estado = 'a_mano'` con su número; a veces una lista "RM a, RM b": se parte) y los que la NP tenía al
+ * traerla (`remitos_previos`, 1b). Solo esos no cuentan como hechos a mano: un remito que no está en ninguno sigue
+ * frenando (regla del 10/11). (04/12, caso real: un remito a mano ya anotado en una fila cerraba como «a mano» todas las
+ * filas siguientes de esa NP, sin OF ni remito.) Un error de la base corta (la fila vuelve a "pendiente"): nunca se sigue sin saberlo.
+ * NP con varios hormigones (03/12): los de TODAS sus hermanas (mismo código de Zomatik): el remito del H21 no frena el
+ * del H30.
  */
 async function remitosNuestros(sb: SB, npId: string, filaId: string): Promise<RemitoNuestro[]> {
   type Fila = { remito_numero: string | null; remito_codigo: number | null; comprobante: "7" | "19" | null }
-  const { data, error } = await sb.from("zomatik_remitos").select("remito_numero, remito_codigo, comprobante").eq("np_id", npId).eq("estado", "ok").eq("remito_estado", "ok")
+  const { data: np, error: en } = await sb.from("zomatik_np").select("id, zomatik_codigo").eq("id", npId).maybeSingle()
+  if (en) throw en
+  const ids = [...new Set([npId, ...(await hermanas(sb, { id: npId, zomatik_codigo: (np as { zomatik_codigo?: number | null } | null)?.zomatik_codigo ?? null })).map((x) => x.id)])]
+  const { data, error } = await sb.from("zomatik_remitos").select("remito_numero, remito_codigo, comprobante").in("np_id", ids).eq("estado", "ok").eq("remito_estado", "ok")
   if (error) throw error
-  const { data: g, error: e2 } = await sb.from("zomatik_remitos").select("remito_numero, remito_codigo, comprobante").eq("np_id", npId).in("paso", PASOS_REMITO_GRABADO).not("remito_numero", "is", null).neq("estado", "anulado").neq("id", filaId)
+  const { data: g, error: e2 } = await sb.from("zomatik_remitos").select("remito_numero, remito_codigo, comprobante").in("np_id", ids).in("paso", PASOS_REMITO_GRABADO).not("remito_numero", "is", null).neq("estado", "anulado").neq("id", filaId)
   if (e2) throw e2
-  return [...((data as Fila[]) || []), ...((g as Fila[]) || [])].map((x) => ({ numero: x.remito_numero, codigo: x.remito_codigo, comprobante: x.comprobante }))
+  // Fase 1b (04/12): los remitos que la NP ya tenía en Zomatik cuando se trajo tampoco son "a mano". Sin la migración, ninguno
+  const previos: string[] = []
+  const { data: pv, error: e3 } = await sb.from("zomatik_np").select("id, remitos_previos").in("id", ids)
+  if (e3 && !faltaPrevios(e3)) throw e3
+  if (!e3) for (const x of (pv as { remitos_previos?: string[] | null }[] | null) || []) previos.push(...(x.remitos_previos || []))
+  // Los remitos a mano que ya cerraron OTRAS filas de la NP (y sus hermanas): cada uno ya cubrió sus m³, no son nuevos
+  const aMano: string[] = []
+  const { data: am, error: e4 } = await sb.from("zomatik_remitos").select("remito_numero").in("np_id", ids).eq("remito_estado", "a_mano").not("remito_numero", "is", null).neq("estado", "anulado").neq("id", filaId)
+  if (e4) throw e4
+  for (const x of (am as { remito_numero: string | null }[] | null) || []) aMano.push(...String(x.remito_numero || "").split(",").map((t) => t.trim()).filter(Boolean))
+  return [
+    ...[...((data as Fila[]) || []), ...((g as Fila[]) || [])].map((x) => ({ numero: x.remito_numero, codigo: x.remito_codigo, comprobante: x.comprobante })),
+    ...[...new Set([...previos, ...aMano])].map((numero) => ({ numero, codigo: null })),
+  ]
+}
+
+/**
+ * ¿La fila es de un uso del mismo hormigón de la otra planta? (04/12) La NP es de saldo (no la generó este pedido), de otra
+ * planta y su fórmula es la equivalente de la del despacho (`formulasEquivalentes`).
+ */
+async function esUsoEquivalente(sb: SB, r: RemitoDB, np: { scheduled_dispatch_id: string | null; plant_id: string | null; formula_id?: string | null } | null): Promise<boolean> {
+  if (r.tipo !== "pedido" || !np || np.scheduled_dispatch_id === r.scheduled_dispatch_id || !np.formula_id || !r.formula_id || np.formula_id === r.formula_id) return false
+  const fs = await formulasZ1(sb, [np.formula_id, r.formula_id])
+  return formulasEquivalentes(fs.get(r.formula_id), fs.get(np.formula_id))
+}
+
+/**
+ * Lo remitido a mano del renglón de la NP equivalente, ¿da justo los m³ de esta fila? (04/12) Lee PEND ENT DET del cliente
+ * (solo lectura) y compara lo entregado del renglón con: lo entregado antes de traerla (1b) + lo de las otras filas ya
+ * cerradas de esta NP + los m³ de esta fila. Si el renglón ya no está en el reporte (no le queda nada pendiente), lo
+ * entregado es todo el renglón. "coincide", o lo remitido para esta fila (de más o de menos), o null si no se pudo leer.
+ * Una falla de red o sesión sube (la fila queda pendiente y se reintenta).
+ */
+async function m3RemitidoAMano(sb: SB, nav: NavegadorNp, np: { id: string; numero: string | null; formula_id?: string | null; client_id?: string | null; m3?: number | null }, r: RemitoDB, leer: typeof leerPendDet): Promise<"coincide" | number | null> {
+  const [{ data: cli }, fs, { data: otras, error: eo }] = await Promise.all([
+    np.client_id ? sb.from("clients").select("name, zomatik_codigo").eq("id", np.client_id).maybeSingle() : Promise.resolve({ data: null }),
+    formulasZ1(sb, [np.formula_id || ""]),
+    sb.from("zomatik_remitos").select("id, m3").eq("np_id", np.id).eq("estado", "ok").in("remito_estado", ["ok", "a_mano"]).neq("id", r.id),
+  ])
+  if (eo) throw eo
+  const c = cli as { name?: string | null; zomatik_codigo?: number | null } | null
+  const articulo = fs.get(np.formula_id || "")?.zomatik_articulo_codigo ?? null
+  const comp = comprobanteDeNumero(np.numero)
+  if (!c?.zomatik_codigo || !articulo || !np.numero || !comp) return null
+  let previo = 0
+  const { data: pv, error: ep } = await sb.from("zomatik_np").select("id, m3_entregado_previo").eq("id", np.id).maybeSingle()
+  if (ep && !faltaPrevios(ep)) throw ep
+  if (!ep) previo = Number((pv as { m3_entregado_previo?: number | null } | null)?.m3_entregado_previo) || 0
+  let nps
+  try {
+    nps = await leer(nav, { idcliente: Number(c.zomatik_codigo), cliente: c.name || "" })
+  } catch (e) {
+    if ((e as { codigo?: unknown } | null)?.codigo === "formato") return null
+    throw e
+  }
+  // El reporte es de PENDIENTES: si el renglón ya no está (se remitió todo), lo entregado es todo el renglón (lo que tenía
+  // la fila al traerla más lo entregado antes)
+  const ren = pendienteDeRenglon(nps, np.numero, comp, articulo)
+  const entregado = ren ? ren.entregado : np.m3 === null || np.m3 === undefined ? null : Number(np.m3) + previo
+  if (entregado === null) return null
+  const esperado = previo + ((otras as { m3: number }[] | null) || []).reduce((t, x) => t + Number(x.m3), 0) + Number(r.m3)
+  return Math.abs(entregado - esperado) <= 0.01 ? "coincide" : Math.round((entregado - esperado + Number(r.m3)) * 1000) / 1000
 }
 
 /** Pasos del remito anteriores a Grabar: un "revisar" en ellos no grabó nada (se puede reintentar con "Remitir").
  *  "remitir_of": después de revisar la OF en Zomatik, el botón la vuelve a mirar (FIN → sigue; si no, frena otra vez). */
-const PASOS_ANTES_DE_GRABAR = ["remitir_of", "elegir_numero", "formulario_remito", "continuar_remito", "numero_remito"]
+const PASOS_ANTES_DE_GRABAR = ["remitir_of", "elegir_numero", "formulario_remito", "continuar_remito", "numero_remito", PASO_REMITO_EQUIVALENTE]
 
 /** Lo que necesita el robot de cada remito: NP, artículo, depósito y obra. */
 async function datos(sb: SB, r: RemitoDB) {
   const [{ data: np, error: e1 }, { data: f, error: e2 }, { data: ped, error: e3 }] = await Promise.all([
-    r.np_id ? sb.from("zomatik_np").select("id, n, numero, zomatik_codigo, estado, marca, paso, mensaje, scheduled_dispatch_id, plant_id").eq("id", r.np_id).maybeSingle() : Promise.resolve({ data: null, error: null }),
+    r.np_id ? sb.from("zomatik_np").select("id, n, numero, zomatik_codigo, estado, marca, paso, mensaje, scheduled_dispatch_id, plant_id, formula_id, client_id, m3").eq("id", r.np_id).maybeSingle() : Promise.resolve({ data: null, error: null }),
     r.formula_id ? sb.from("formulas").select("id, code, zomatik_articulo_codigo, zomatik_articulo_nombre").eq("id", r.formula_id).maybeSingle() : Promise.resolve({ data: null, error: null }),
     r.scheduled_dispatch_id ? sb.from("scheduled_dispatches").select("id, construction_sites(name, address, localidad)").eq("id", r.scheduled_dispatch_id).maybeSingle() : Promise.resolve({ data: null, error: null }),
   ])
@@ -488,7 +577,7 @@ async function datos(sb: SB, r: RemitoDB) {
   if (e4) throw e4
   const obra = (ped as { construction_sites?: { name?: string | null; address?: string | null; localidad?: string | null } | null } | null)?.construction_sites ?? null
   return {
-    np: np as { id: string; numero: string | null; zomatik_codigo: number | null; estado: string; marca: string; paso: string | null; mensaje?: string | null; scheduled_dispatch_id: string | null; plant_id: string | null } | null,
+    np: np as { id: string; numero: string | null; zomatik_codigo: number | null; estado: string; marca: string; paso: string | null; mensaje?: string | null; scheduled_dispatch_id: string | null; plant_id: string | null; formula_id?: string | null; client_id?: string | null; m3?: number | null } | null,
     articuloCodigo: codArt,
     articuloCodigoSistema: (a as { codigo_sistema?: number | null } | null)?.codigo_sistema ?? null,
     articuloNombre: (a as { nombre?: string } | null)?.nombre || (f as { zomatik_articulo_nombre?: string } | null)?.zomatik_articulo_nombre || "",
@@ -858,6 +947,10 @@ export async function procesarZ1(o: { usuario: string; inicio: number; pedidoId?
         }
         Object.assign(r, rr)
         const d = await datos(sb, r)
+        // La NP es del mismo hormigón de la otra planta (04/12): OF, materia prima y remitir la OF como siempre; el remito
+        // de esos m³ queda a mano (hasta la fase E). `aManoEquiv`: el remito a mano ya está en la NP
+        const equivalente = await esUsoEquivalente(sb, r, d.np)
+        let aManoEquiv: string[] | null = null
         if (!nav) {
           nav = await dep.navegador(llave)
           await avisarZomatikVolvio(sb, avisarError)
@@ -914,8 +1007,12 @@ export async function procesarZ1(o: { usuario: string; inicio: number; pedidoId?
             continue
           }
           if (am.estado === "a_mano") {
-            await cerrarAMano(am.numeros, am.propio ?? null)
-            continue
+            // Renglón de la otra planta: la OF se hace igual (stock y materia prima de lo despachado); después se cierra
+            if (equivalente) aManoEquiv = am.numeros
+            else {
+              await cerrarAMano(am.numeros, am.propio ?? null)
+              continue
+            }
           }
         }
         // 1) La OF (si todavía no salió)
@@ -1000,6 +1097,54 @@ export async function procesarZ1(o: { usuario: string; inicio: number; pedidoId?
           if (ro.grabado) r.sin_stock = 0
           if (ro.grabado) await actividadNp(sb, { usuario: o.usuario, pedidoId: r.scheduled_dispatch_id, plantId: r.plant_id, referencia: ref, detalle: { "Qué pasó": `OF remitida en Zomatik (pasó a FIN): ${r.of_numero || ""}`.trim(), "m³": r.m3 } })
         }
+        // Renglón de la otra planta (04/12): la OF ya está hecha y remitida; el remito, a mano. Con el remito a mano ya en
+        // la NP, la fila se cierra; si no, "revisar" (un solo mail por fila) y «Remitir en Zomatik» la vuelve a mirar
+        if (equivalente) {
+          // La planta del ARTÍCULO del renglón (la de la fórmula de la NP), no la del depósito
+          const plantaFormula = (await formulasZ1(sb, [d.np.formula_id || ""])).get(d.np.formula_id || "")?.plant_id || d.np.plant_id
+          const plantaNp = (await plantasDeFibra() as Record<string, PlantaNpDB>)[plantaFormula || ""]?.name || "otra planta"
+          /** «revisar» con un mail por episodio (no se repite al volver a «revisar» con el mismo texto). */
+          const revisarEquiv = async (m: string, titulo: string) => {
+            if (!(await guardarSi(sb, r.id, { estado: "revisar", remito_estado: "revisar", en_curso_desde: null, mensaje: m, paso: PASO_REMITO_EQUIVALENTE, proximo_intento: null })))
+              throw new Cambio("El remito cambió mientras se generaba")
+            if (!(pasoAnt === PASO_REMITO_EQUIVALENTE && r.mensaje === m)) {
+              await actividadNp(sb, { usuario: o.usuario, pedidoId: r.scheduled_dispatch_id, plantId: r.plant_id, referencia: ref, detalle: { "Qué pasó": titulo, Mensaje: m, NP: d.np!.numero, "m³": r.m3, Marca: r.marca } })
+              await dep.avisar(sb, `${titulo} · ${ref}`, [m, `${r.m3} m³ · ${r.fecha}${r.patentes ? ` · ${r.patentes}` : ""}`, `Marca: ${r.marca}`])
+            }
+            hechas.push({ id: r.id, estado: "revisar", mensaje: m })
+          }
+          if (aManoEquiv) {
+            // Un remito a mano nuevo en la NP: la fila se cierra SOLO si lo remitido del renglón da justo estos m³
+            const control = await m3RemitidoAMano(sb, nav, d.np, r, dep.leerPendDet ?? leerPendDet)
+            if (control !== "coincide") {
+              await revisarEquiv(msjRemitoEquivalenteNoCoincide(aManoEquiv, Number(r.m3), control), "Remito a mano en la NP de la otra planta: no coincide")
+              continue
+            }
+            const m = msjRemitoEquivalenteHecho(aManoEquiv)
+            if (!(await guardarSi(sb, r.id, { estado: "ok", remito_estado: "a_mano", remito_numero: aManoEquiv.join(", "), en_curso_desde: null, mensaje: m, paso: "remito_a_mano", ok_at: new Date().toISOString(), proximo_intento: null })))
+              throw new Cambio("El remito cambió mientras se generaba")
+            await actividadNp(sb, { usuario: o.usuario, pedidoId: r.scheduled_dispatch_id, plantId: r.plant_id, referencia: ref, detalle: { "Qué pasó": m, NP: d.np.numero, "m³": r.m3, OF: r.of_numero, Marca: r.marca } })
+            hechas.push({ id: r.id, estado: "ok", mensaje: m })
+            // El mismo mail que un remito hecho a mano (cerrarAMano), una vez: la fila ya no se vuelve a tomar
+            try {
+              const { data: pc } = r.scheduled_dispatch_id ? await sb.from("scheduled_dispatches").select("clients(name)").eq("id", r.scheduled_dispatch_id).maybeSingle() : { data: null }
+              const cliente = (pc as { clients?: { name?: string | null } | null } | null)?.clients?.name || "(sin cliente)"
+              const aviso = await avisarError(sb, `Remito hecho a mano: el robot no lo repitió · ${ref}`, [
+                `Cliente: ${cliente}`,
+                `Fecha: ${r.fecha} · ${r.m3} m³ · NP: ${d.np.numero || "?"} (renglón de ${plantaNp}, mismo hormigón)`,
+                `Remito que ya estaba en Zomatik: ${aManoEquiv.join(", ")}`,
+                `Lo remitido del renglón coincide con estos m³. La OF del robot (${r.of_numero || "OF"}) es la de estos m³.`,
+                `Marca: ${r.marca}`,
+              ])
+              if (!aviso.enviado) console.error("[zomatik-z1] aviso de remito a mano (equivalente):", aviso.motivo)
+            } catch (e) {
+              console.error("[zomatik-z1] aviso de remito a mano (equivalente):", (e as Error)?.message)
+            }
+            continue
+          }
+          await revisarEquiv(msjRemitoEquivalente(d.np.numero, plantaNp, r.of_numero), "Remito a mano: la NP es del mismo hormigón de la otra planta")
+          continue
+        }
         // El número es una entrada aparte: el que ya se eligió (y se guardó) o el más alto del talonario + 1
         let numero = r.remito_numero ? r.remito_numero.replace(/^RM2?\s+/i, "") : null
         if (!numero) {
@@ -1033,7 +1178,7 @@ export async function procesarZ1(o: { usuario: string; inicio: number; pedidoId?
         if (sinPendientesDeNp(rm)) {
           if (d.np.paso === PASO_AUTORIZADA && !yaReautorizada) {
             const m = msjReautorizarNp(d.np.numero)
-            const { error: en } = await sb.from("zomatik_np").update({ paso: PASO_SIN_AUTORIZAR, mensaje: "NP sin autorizar en Zomatik (no vinieron sus pendientes al remitir). Se reintenta.", updated_at: new Date().toISOString() } as never).eq("id", d.np.id).eq("estado", "ok").eq("paso", PASO_AUTORIZADA)
+            const { error: en } = await deLasHermanas(sb.from("zomatik_np").update({ paso: PASO_SIN_AUTORIZAR, mensaje: "NP sin autorizar en Zomatik (no vinieron sus pendientes al remitir). Se reintenta.", updated_at: new Date().toISOString() } as never), d.np).eq("estado", "ok").eq("paso", PASO_AUTORIZADA)
             if (en) {
               // No se pudo marcar la NP: la fila NO queda en reautorizar_np (la vuelta siguiente daría "error" sin haber
               // autorizado nada). Queda pendiente en el paso del remito y el próximo intento prueba la red otra vez
