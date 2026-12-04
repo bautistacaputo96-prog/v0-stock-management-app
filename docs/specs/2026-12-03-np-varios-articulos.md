@@ -486,11 +486,13 @@ H21; los pedidos salieron con NP nuevas de lista (duplicadas en Zomatik).
   pedido activo (o tiene remitos) no frena: `npsConSaldo` la marca `formula_fija` y el aviso la muestra al final del
   mismo artículo con «Es de otra fórmula (X): para usarla, cambiá la fórmula del pedido a X.», sin «Usar esta NP».
   `otra_formula` con solo remitos dice «Esa NP ya tiene remitos con la fórmula X: elegí esa fórmula.».
-- **Ajuste en "revisar" (cambia la decisión 16 solo para "revisar"):** si el ajuste no llegó a Grabar (paso fuera
-  de `grabar_np` / `verificar_np` / `aplicar`), la NP va a «NP con saldo» con su libre según lo despachado, frena y se
-  puede usar (`npUsable`). Así queda la de varios hormigones por E2. Al reintentar ese ajuste, el plan se vuelve a armar
-  con lo que comprometen los otros pedidos (decisión 16). Siguen afuera: `pendiente`, `generando` y el "revisar" que pudo
-  grabar en Zomatik. «Devolver el saldo» sigue bloqueado con cualquier ajuste en curso.
+- **Ajuste en "revisar" (cambia la decisión 16 solo para ese caso):** SOLO el "revisar" de la NP con varios renglones
+  (paso `leer_np` y mensaje «La NP tiene N renglones…», que no tocó Zomatik: el de E2) deja la NP en «NP con saldo» con su
+  libre según lo despachado; frena y se puede usar (`npUsable`). Al reintentar ese ajuste, el plan se vuelve a armar con lo
+  que comprometen los otros pedidos (decisión 16). Cualquier otro "revisar" (`devol_a_mano`, `adicional_a_mano`, un
+  Grabar cortado, otro motivo de `leer_np`), `pendiente` y `generando` siguen bloqueando como antes (segunda revisión: con
+  `devol_a_mano`, «Ya hice la devolución» aplica un objetivo calculado antes de la reserva y dejaría saldo negativo).
+  «Devolver el saldo» sigue bloqueado con cualquier ajuste en curso.
 - **Aviso:** las claves y los errores van por NP (id; las hermanas comparten el número). Si frena, el aviso aparece
   apenas llegan las NP del sistema, sin esperar las pendientes de Zomatik. Las que se pueden usar van primero (son las
   que frenan).

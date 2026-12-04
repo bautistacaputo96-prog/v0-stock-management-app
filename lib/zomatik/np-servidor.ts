@@ -26,7 +26,7 @@ import {
   pedidoConNp, planificarNp, saldoProyectoEnUso, controlDespacho, npConSaldo, saldoNp, esNpTraida, msjTraidaDevolver, MSJ_TRAER, msjHaySaldo, type EstadoNp, type FilaNp, type ModoNp, type PlantaNp, type SaldoNp, type TipoNp, type UsoPlan, type UsoSaldo,
 } from "@/lib/zomatik/np"
 import {
-  AJUSTE_EN_CURSO, EDICION_ABIERTA, MIN_JUNTAR_EDICION, MSJ_EDICION_CANCELADO, MSJ_EDICION_YA_NO_HACE_FALTA, MSJ_NP_AJUSTANDOSE, ORIGEN_FINALIZAR, ORIGEN_PEDIDO, PASOS_EDICION_FIJA, PASO_NP_SIN_USO, TOL_AJUSTE,
+  AJUSTE_EN_CURSO, EDICION_ABIERTA, MIN_JUNTAR_EDICION, MSJ_EDICION_CANCELADO, MSJ_EDICION_YA_NO_HACE_FALTA, MSJ_NP_AJUSTANDOSE, ORIGEN_FINALIZAR, ORIGEN_PEDIDO, PASO_NP_SIN_USO, TOL_AJUSTE,
   edicionFija, marcaEdicion, msjEdicionPendiente, npEditable, objetivoEdicion, type EntradaEdicion, type UsoAjuste,
 } from "@/lib/zomatik/ajuste"
 import { MSJ_PRECIO_BLOQUEADO, precioBloqueado, precioValido, textoPrecio } from "@/lib/zomatik/np"
@@ -528,17 +528,23 @@ async function articuloDe(sb: SB, formulaIds: string[]): Promise<Map<string, num
  */
 export async function npsAjustandose(sb: SB, ids: string[], o: { soloEnMarcha?: boolean } = {}): Promise<Set<string>> {
   if (!ids.length) return new Set()
-  const { data, error } = await sb.from("zomatik_np_ajustes").select("np_id, estado, paso").in("np_id", ids).in("estado", AJUSTE_EN_CURSO)
+  const { data, error } = await sb.from("zomatik_np_ajustes").select("np_id, estado, paso, mensaje").in("np_id", ids).in("estado", AJUSTE_EN_CURSO)
   if (error) {
     if (/zomatik_np_ajustes|does not exist|schema cache/i.test(String((error as { message?: string }).message || ""))) return new Set()
     throw error
   }
-  // `soloEnMarcha` (03/12, spec 2026-12-03 "Desvíos"): uno en "revisar" que no llegó a Grabar no cuenta (la NP de varios
-  // hormigones queda así hasta la fase 2, E2): su saldo es lo que no se despachó y se puede usar. Al reintentarlo, el plan
-  // se arma de nuevo con lo que comprometen los otros pedidos. Uno en "revisar" que pudo grabar en Zomatik sí cuenta
-  const filas = ((data as { np_id: string; estado: string; paso: string | null }[]) || []).filter((x) => x.paso !== PASO_NP_SIN_USO)
-  return new Set(filas.filter((x) => !o.soloEnMarcha || x.estado !== "revisar" || PASOS_EDICION_FIJA.includes(x.paso || "")).map((x) => x.np_id))
+  // `soloEnMarcha` (03/12, spec 2026-12-03 "Desvíos"): SOLO el "revisar" de la NP con varios renglones (paso leer_np, «La
+  // NP tiene N renglones»: no se tocó Zomatik; así quedan las de varios hormigones hasta la fase 2, E2) no cuenta: su saldo
+  // es lo que no se despachó y se puede usar. Al reintentarlo, el plan se arma de nuevo con lo que comprometen los otros
+  // pedidos. Cualquier otro "revisar" (devol_a_mano, adicional_a_mano, un Grabar cortado…) sigue bloqueando: su objetivo ya
+  // está decidido y se aplicaría encima de una reserva nueva
+  const filas = ((data as { np_id: string; estado: string; paso: string | null; mensaje?: string | null }[]) || []).filter((x) => x.paso !== PASO_NP_SIN_USO)
+  return new Set(filas.filter((x) => !o.soloEnMarcha || !esRevisarVariosRenglones(x)).map((x) => x.np_id))
 }
+
+/** El "revisar" del ajuste de una NP con varios renglones (E2): paso leer_np y «La NP tiene N renglones…». */
+export const esRevisarVariosRenglones = (a: { estado: string; paso: string | null; mensaje?: string | null }) =>
+  a.estado === "revisar" && a.paso === "leer_np" && /^La NP tiene \d+ renglones\b/.test(String(a.mensaje ?? ""))
 
 // ---------------------------------------------------------------------------
 // Editar la NP cuando el pedido cambia de m³ (docs/specs/2026-11-18-editar-np-al-cambiar-pedido.md)
@@ -1250,7 +1256,11 @@ export async function npsConSaldo(o: { clientId?: string | null; formulaId?: str
   }
   // Otra fórmula del mismo artículo que ya usa otro pedido o tiene remitos: no puede tomar la del pedido (`npUsable`)
   const fija = new Set<string>()
-  if (o.clientId && o.formulaId) for (const x of elegidas) if (x.formula_id && x.formula_id !== o.formulaId && (await usadaConSuFormula(sb, x.id, null))) fija.add(x.id)
+  if (o.clientId && o.formulaId) {
+    const otras = elegidas.filter((x) => x.formula_id && x.formula_id !== o.formulaId)
+    const usadas = await Promise.all(otras.map((x) => usadaConSuFormula(sb, x.id, null)))
+    otras.forEach((x, i) => usadas[i] && fija.add(x.id))
+  }
   if (!elegidas.length) return []
   const pedIds = [...new Set(elegidas.map((x) => x.scheduled_dispatch_id).filter(Boolean) as string[])]
   const [{ data: cli }, { data: frm }, { data: peds }] = await Promise.all([
