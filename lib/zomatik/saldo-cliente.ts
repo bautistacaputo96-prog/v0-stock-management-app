@@ -250,6 +250,9 @@ export const MSJ_SALDO = {
   cerrada: "para devolver",
   usar: "Usar",
   usar_todo: "Usar todo el saldo",
+  /** El botón de la caja: con «NP nueva», «Usar el saldo marcado»; con marcadas sin traer, cuántas trae de Zomatik. */
+  usar_marcadas: (aTraer: number) => (aTraer > 0 ? `Traer ${aTraer === 1 ? "la marcada y usarla" : `las ${aTraer} marcadas y usarlas`}` : "Usar el saldo marcado"),
+  ninguna: "Ninguna marcada: va NP nueva",
   no_usar_todo: "No, hacer NP nueva",
   con_que_formula: "¿Con qué fórmula?",
   trayendo: (numero: string, i: number, n: number) => `Trayendo ${numero} (${i} de ${n})…`,
