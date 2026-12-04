@@ -161,7 +161,7 @@ export async function prepararRemitos(pedidoId: string, diaPantalla: string | nu
   const fs = await formulasZ1(sb, [...fDesp, ...((ns as { formula_id: string | null }[]) || []).map((n) => n.formula_id || "")])
   const nps: NpZ1[] = usos.filter((u) => porId.has(u.np_id)).map((u) => {
     const n = porId.get(u.np_id)
-    const deSaldo = n.scheduled_dispatch_id !== ped.id && !!n.plant_id && n.plant_id !== ped.plant_id
+    const deSaldo = n.scheduled_dispatch_id !== ped.id
     const equivalentes = deSaldo ? fDesp.filter((f) => formulasEquivalentes(fs.get(f), fs.get(n.formula_id || ""))) : []
     return { np_id: n.id, n: n.n, estado: n.estado, numero: n.numero, zomatik_codigo: n.zomatik_codigo, formula_id: n.formula_id, plant_id: n.plant_id, m3_uso: Number(u.m3), ...(equivalentes.length ? { equivalentes } : {}) }
   })
@@ -516,7 +516,7 @@ async function remitosNuestros(sb: SB, npId: string, filaId: string, o: { conAMa
  * planta y su fórmula es la equivalente de la del despacho (`formulasEquivalentes`).
  */
 async function esUsoEquivalente(sb: SB, r: RemitoDB, np: { scheduled_dispatch_id: string | null; plant_id: string | null; formula_id?: string | null } | null): Promise<boolean> {
-  if (r.tipo !== "pedido" || !np?.plant_id || np.plant_id === r.plant_id || np.scheduled_dispatch_id === r.scheduled_dispatch_id || !np.formula_id || !r.formula_id) return false
+  if (r.tipo !== "pedido" || !np || np.scheduled_dispatch_id === r.scheduled_dispatch_id || !np.formula_id || !r.formula_id || np.formula_id === r.formula_id) return false
   const fs = await formulasZ1(sb, [np.formula_id, r.formula_id])
   return formulasEquivalentes(fs.get(r.formula_id), fs.get(np.formula_id))
 }
@@ -1101,7 +1101,9 @@ export async function procesarZ1(o: { usuario: string; inicio: number; pedidoId?
         // Renglón de la otra planta (04/12): la OF ya está hecha y remitida; el remito, a mano. Con el remito a mano ya en
         // la NP, la fila se cierra; si no, "revisar" (un solo mail por fila) y «Remitir en Zomatik» la vuelve a mirar
         if (equivalente) {
-          const plantaNp = (await plantasDeFibra() as Record<string, PlantaNpDB>)[d.np.plant_id!]?.name || "otra planta"
+          // La planta del ARTÍCULO del renglón (la de la fórmula de la NP), no la del depósito
+          const plantaFormula = (await formulasZ1(sb, [d.np.formula_id || ""])).get(d.np.formula_id || "")?.plant_id || d.np.plant_id
+          const plantaNp = (await plantasDeFibra() as Record<string, PlantaNpDB>)[plantaFormula || ""]?.name || "otra planta"
           /** «revisar» con un mail por episodio (no se repite al volver a «revisar» con el mismo texto). */
           const revisarEquiv = async (m: string, titulo: string) => {
             if (!(await guardarSi(sb, r.id, { estado: "revisar", remito_estado: "revisar", en_curso_desde: null, mensaje: m, paso: PASO_REMITO_EQUIVALENTE, proximo_intento: null })))

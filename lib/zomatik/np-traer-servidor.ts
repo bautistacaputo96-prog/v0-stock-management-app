@@ -33,7 +33,7 @@ import { sbServicio } from "@/lib/auth/servidor"
 import { navegadorLectura, navegadorLecturaNp } from "@/lib/zomatik/cliente"
 import { buscarNpPorNumero, leerNpParaTraer, type FilaTraer, type NavegadorNp } from "@/lib/zomatik/np-robot"
 import {
-  COLUMNAS_NP, PASO_AUTORIZADA, actividadNp, esFallaDeAcceso, llaveDe, npUsable, npsConSaldo, plantasNp, saldosDe, type FilaNpDB, type NpSaldo, type PlantaNpDB,
+  COLUMNAS_NP, PASO_AUTORIZADA, actividadNp, esFallaDeAcceso, llaveDe, npUsable, npUsableParaPedido, npsConSaldo, plantasNp, saldosDe, type FilaNpDB, type NpSaldo, type PlantaNpDB,
 } from "@/lib/zomatik/np-servidor"
 import {
   MSJ_TRAER, SUCURSAL_REBUCRET, comprobanteDeNumero, esSerieRebucret, evaluarNpTraida, marcaTraida, numeroCompleto, numeroNpTipeado,
@@ -43,6 +43,7 @@ import {
 import { MSJ_NP_AJUSTANDOSE } from "@/lib/zomatik/ajuste"
 import { claveRemito } from "@/lib/zomatik/z1"
 import { hayPrevios, leerPendDet } from "@/lib/zomatik/saldo-cliente-servidor"
+import { equivalentesDe, formulasEquivalentes, type FormulaEquiv } from "@/lib/zomatik/saldo-cliente"
 import { numeroNormalizado } from "@/lib/zomatik/np"
 
 type SB = ReturnType<typeof sbServicio>
@@ -403,6 +404,11 @@ async function leerYRegistrar(
   let formula = o.formula
   let articulo = formula ? await articuloDe(formula) : null
   let ev = evaluar(cliente, articulo)
+  if (!ev.ok && ev.motivo === "otro_articulo" && o.formula && cliente) {
+    // Saldo del cliente (04/12): el renglón es del MISMO hormigón de la otra planta (fórmula equivalente)
+    const eq = await porEquivalente(sb, { ...o, cliente, formula: o.formula, filaZ, leida, previos, remitosPropios, grupo, listaPlantas, planta })
+    if (eq) return eq
+  }
   if (!ev.ok) return rechazo(ev, cliente)
   if (!cliente) {
     const { data } = await sb.from("clients").select("id, name, zomatik_codigo").eq("zomatik_codigo", Number(leida.campos.idcliente) || -1).maybeSingle()
@@ -498,6 +504,72 @@ async function leerYRegistrar(
   return { ok: true, yaEstaba: false, np, remito: ev.remito, avisos }
 }
 
+/** «Es del mismo hormigón de Canning: la OF la hace el sistema y el remito de esos m³ va a mano.» (traer por equivalente) */
+export const msjTraidaEquivalente = (planta: string) => `Es del mismo hormigón de ${planta}: la OF la hace el sistema y el remito de esos m³ va a mano.`
+
+/**
+ * Traer una NP cuyo renglón es del MISMO hormigón de la otra planta (04/12, docs/specs/2026-12-04-saldo-cliente.md): la
+ * fórmula del pedido no está en la NP, pero sí la equivalente de otra planta (`formulasEquivalentes`). Se registra UNA fila
+ * con la fórmula equivalente (la del artículo del renglón) y la planta del DEPÓSITO de la NP (REAL 04/12: una NP de
+ * depósito Hudson con el renglón del artículo de Canning), si esa planta es la del pedido o la de la fórmula y tiene la
+ * llave. Los controles de siempre con ese artículo y ese depósito. null si no hay equivalente en la NP (sigue el rechazo
+ * de siempre); el rechazo real de la NP si no pasa.
+ */
+async function porEquivalente(
+  sb: SB,
+  o: {
+    usuario: string; remito?: "R" | "X" | null; t: { numero: string; comprobante: "15" | "16" | null }; cliente: ClienteDB; formula: FormulaDB
+    filaZ: FilaTraer; leida: Omit<NpLeidaTraer, "fila">; previos: Record<string, { pendiente: number; entregado: number }> | null; remitosPropios: string[]; grupo: FilaNpDB[]
+    listaPlantas: PlantaNpDB[]; planta: PlantaTraer
+  },
+): Promise<ResultadoTraer | null> {
+  const { data: otras, error: eo } = await sb.from("formulas").select("id, code, plant_id, zomatik_articulo_codigo, zomatik_articulo_nombre").neq("plant_id", o.formula.plant_id || "")
+  if (eo) throw eo
+  const eqs = equivalentesDe(o.formula as FormulaEquiv, (otras as FormulaDB[] | null) || []) as FormulaDB[]
+  const enNp = eqs.filter((e) => o.leida.renglones.some((r) => String(r.codigoArticulo ?? "").trim() === String(e.zomatik_articulo_codigo)))
+  if (!enNp.length) return null
+  const eq = enNp.sort((a, b) => a.code.localeCompare(b.code))[0]
+  // La planta del depósito de la NP: la del pedido o la de la fórmula equivalente, con la llave prendida
+  const deLaNp = plantaDelDepositoNp(o.listaPlantas, o.leida.campos.deposito)
+  if (!deLaNp || (deLaNp.id !== o.planta.id && deLaNp.id !== eq.plant_id)) return null
+  if (!llaveDe(deLaNp)) return no("apagada", MSJ_TRAER.apagada_planta(deLaNp.name))
+  const { data: a } = await sb.from("zomatik_articulos").select("codigo, nombre").eq("codigo", eq.zomatik_articulo_codigo).maybeSingle()
+  const art = { codigo: eq.zomatik_articulo_codigo, nombre: (a as { nombre?: string } | null)?.nombre || eq.zomatik_articulo_nombre || eq.code }
+  const ev = evaluarNpTraida({
+    fila: o.filaZ, ...o.leida, remitosPropios: o.remitosPropios, previos: o.previos,
+    pedido: { clienteCodigo: Number(o.cliente.zomatik_codigo), articulo: art, depositoPlanta: deLaNp.zomatik_deposito ?? null, nombrePlanta: deLaNp.name, remito: o.remito ?? null },
+  })
+  if (!ev.ok) return no(ev.motivo, ev.error)
+  const comprobante = comprobanteDeNumero(o.filaZ.numero)
+  const fecha = o.leida.campos.fecha_entrega
+  if (!comprobante || ev.m3 === null || !fecha) return no("no_se_entiende", MSJ_TRAER.no_se_entiende)
+  const numero = numeroCompleto(comprobante, o.t.numero)
+  const marca = o.grupo.length || o.leida.renglones.length > 1 ? marcaTraida(comprobante, o.t.numero, eq.zomatik_articulo_codigo) : marcaTraida(comprobante, o.t.numero)
+  const ahora = new Date().toISOString()
+  const plantaEq = o.listaPlantas.find((p) => p.id === eq.plant_id)?.name || "otra planta"
+  const { data: alta, error: eA } = await sb.from("zomatik_np").insert({
+    ...(ev.previos ? { remitos_previos: ev.previos.remitos, m3_entregado_previo: ev.previos.entregado } : {}),
+    scheduled_dispatch_id: null, n: 1, marca, tipo: ev.proyecto ? "proyecto" : "nueva", proyecto_codigo: ev.proyecto ?? null, es_adicional: false,
+    plant_id: deLaNp.id, client_id: o.cliente.id, formula_id: eq.id, fecha, fecha_zomatik: fecha, m3: ev.m3,
+    estado: "ok", paso: PASO_AUTORIZADA, numero, zomatik_codigo: o.filaZ.codigo, sucursal: SUCURSAL_REBUCRET, ok_at: ahora, saldo_desde: ahora,
+    created_by: o.usuario, intentos: 0, proximo_intento: null, mensaje: null, vendedor_usuario_id: null,
+  } as never).select("id")
+  let id: string | null = ((alta as { id: string }[] | null) || [])[0]?.id ?? null
+  if (eA) {
+    if ((eA as { code?: string }).code !== "23505") throw eA
+    const { data: otra } = await sb.from("zomatik_np").select("id").eq("marca", marca).maybeSingle()
+    id = (otra as { id: string } | null)?.id ?? null
+    if (!id) throw eA
+    return { ok: true, yaEstaba: true, np: await comoNpSaldo(sb, id, o.cliente.id), remito: ev.remito, avisos: [msjTraidaEquivalente(plantaEq)] }
+  }
+  if (!id) throw new Error("No se pudo registrar la NP traída")
+  await actividadNp(sb, {
+    usuario: o.usuario, action: "crear", pedidoId: null, plantId: deLaNp.id, referencia: numero,
+    detalle: { "Qué pasó": "NP traída de Zomatik (mismo hormigón de la otra planta)", NP: numero, Cliente: o.cliente.name, Hormigón: art.nombre, Fórmula: eq.code, "m³": ev.m3, Entrega: fecha, Planta: deLaNp.name, Marca: marca },
+  })
+  return { ok: true, yaEstaba: false, np: await comoNpSaldo(sb, id, o.cliente.id), remito: ev.remito, avisos: [...ev.avisos, msjTraidaEquivalente(plantaEq)] }
+}
+
 /** La NP con su saldo, como la lista de "NP con saldo" (sin montos). */
 async function comoNpSaldo(sb: SB, id: string, clientId: string | null): Promise<NpSaldo> {
   const x = (await npsConSaldo({ sb, clientId: clientId || undefined })).find((n) => n.id === id)
@@ -507,6 +579,15 @@ async function comoNpSaldo(sb: SB, id: string, clientId: string | null): Promise
 
 /** Estados de una fila que ya no cuenta como hermana (anulada o vaciada). */
 const CERRADAS = ["anulada", "vaciada", "vaciar", "vaciando"]
+
+/** Las fórmulas (para el equivalente), por id. */
+async function formulasPorId(sb: SB, ids: string[]): Promise<Map<string, FormulaEquiv>> {
+  const xs = [...new Set(ids.filter(Boolean))]
+  if (!xs.length) return new Map()
+  const { data, error } = await sb.from("formulas").select("id, code, plant_id, zomatik_articulo_codigo").in("id", xs)
+  if (error) throw error
+  return new Map(((data as FormulaEquiv[] | null) || []).map((f) => [f.id, f]))
+}
 
 /** Fórmula → código del artículo de Zomatik. */
 async function articulosDe(sb: SB, formulaIds: string[]): Promise<Map<string, number | null>> {
@@ -558,6 +639,10 @@ async function desdeElSistema(
     const art = await articulosDe(sb, vivas.map((x) => x.formula_id || ""))
     const h = hermanaDelArticulo(vivas, art, o.formula.zomatik_articulo_codigo)
     if (h) return usar(h)
+    // La fila del mismo hormigón de la otra planta (04/12): se usa esa
+    const fs = await formulasPorId(sb, [o.formula.id, ...vivas.map((x) => x.formula_id || "")])
+    const eqFila = vivas.find((x) => x.estado === "ok" && formulasEquivalentes(fs.get(o.formula!.id), fs.get(x.formula_id || "")))
+    if (eqFila) return usar(eqFila)
     // Una fila sin fórmula (p. ej. corregida a mano con los m³ de varios hormigones) no se sabe de qué artículo es: no se
     // agrega otra (duplicaría el saldo); queda como siempre
     if (vivas.length && vivas.every((x) => esNpTraida(x.marca) && !!x.formula_id)) return "agregar"
@@ -603,7 +688,7 @@ async function usarExistente(
   if (["anulada", "vaciada", "vaciar", "vaciando"].includes(fila.estado)) return no("anulada_sistema", MSJ_TRAER.anulada_sistema)
   if (["revisar", "error", "pendiente", "generando"].includes(fila.estado)) return no("revisar", MSJ_TRAER.revisar)
   const ped = { client_id: o.cliente?.id ?? fila.client_id ?? "", formula_id: o.formula?.id ?? fila.formula_id ?? "", plant_id: o.plantId }
-  const u = await npUsable(sb, fila, ped)
+  const u = await npUsableParaPedido(sb, fila, ped)
   if ("error" in u) {
     switch (u.motivo) {
       case "otro_cliente": {

@@ -257,8 +257,16 @@ export const MSJ_SALDO = {
   pie: (sirven: number, m3: number) =>
     m3 > 0 ? `Sirven ${m3t(sirven)} m³ de ${m3t(m3)} · ${sirven + 0.001 >= m3 ? "alcanza, sin NP nueva" : `NP nueva por ${m3t(m3 - sirven)}`}` : `Sirven ${m3t(sirven)} m³`,
   motivo: "Motivo: por qué no se usa el saldo",
+  /** «Toma 15 de la NP …4101 + 1 de la …4230 + NP nueva por 8» (el reparto que hace el servidor al guardar) */
+  reparto: (usa: { numero: string; m3: number }[], resto: number) =>
+    `Toma ${usa.map((x, i) => `${m3t(x.m3)} de ${i === 0 ? "la NP " : "la "}${x.numero.replace(/^NP2? 0001-0000/, "…")}`).join(" + ")}${resto > 0.001 ? ` + NP nueva por ${m3t(resto)}` : " · alcanza, sin NP nueva"}`,
+  faltan_traer: (n: number, m3: number) => `${n === 1 ? "Falta traer 1 NP" : `Faltan traer ${n} NP`} (${m3t(m3)} m³): tocá «Usar todo el saldo».`,
+  elegida: "elegida",
+  no_usar: "No usar",
+  cambiar: "Cambiar",
+  /** El motivo que va solo con «No usar» de una fila (con «Traer NP de Zomatik» no frena nada: no se le pide a nadie) */
+  motivo_no_usar: "No se usa: se eligió así al programar",
   descarte: (motivo: string) => `NP nueva aunque hay saldo. Motivo: ${motivo}`,
-  precio: "Precio: en Zomatik",
   leido: (hora: string) => `leído ${hora}`,
   leer_de_nuevo: "actualizar",
   no_se_entiende: "Zomatik mostró el saldo de una forma que no se entiende. Avisale a Bautista.",
@@ -371,7 +379,9 @@ export function clasificarSaldo(o: {
       continue
     }
     if (eqFila) {
-      enSis(eqFila, { equivalente: true, planta: (eqFila.plant_id && o.plantas[eqFila.plant_id]) || "otra planta" }, 1)
+      // La planta del artículo del renglón (la de su fórmula), aunque la fila sea de la planta del depósito
+      const pf = fPorId.get(eqFila.formula_id || "")?.plant_id || eqFila.plant_id
+      enSis(eqFila, { equivalente: true, planta: (pf && o.plantas[pf]) || "otra planta" }, 1)
       continue
     }
     // El renglón del mismo artículo; si no, el del equivalente de la otra planta
@@ -464,4 +474,14 @@ export function cuentaAlertaSaldo(pendientesZomatik: { numero: string }[] | null
 export function textoAlertaSaldo(n: number): string {
   if (n > 0) return `Ojo: este cliente tiene saldo a favor en Zomatik (${n} NP pendiente${n === 1 ? "" : "s"}).`
   return "Ojo: mirá el saldo de este cliente en Zomatik antes de elegir la NP."
+}
+
+/** El error de traer una NP, corto para la fila de la caja (el texto completo queda en el título). */
+export function motivoCortoTraer(motivo: string, error: string): string {
+  const cortos: Record<string, string> = {
+    otro_deposito: "es de otro depósito: va a mano", con_remitos: "tiene remitos: va a mano", sin_autorizar: "sin autorizar en Zomatik", apagada: "esa planta: NP a mano",
+    ocupado: "Zomatik ocupado: probá de nuevo", zomatik: "Zomatik no responde", otro_remito: "otro R/X", otro_articulo: "otro hormigón", renglon_doble: "dos renglones iguales",
+    sin_m3: "sin m³", usada: "ya la usa otro pedido", anulada: "anulada en Zomatik", inactiva: "inactiva en Zomatik", sin_conexion: "sin conexión",
+  }
+  return cortos[motivo] || error
 }

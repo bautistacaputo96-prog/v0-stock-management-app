@@ -16,7 +16,8 @@
 import { useEffect, useRef, useState } from "react"
 import { Input } from "@/components/ui/input"
 import { cargarSaldoCliente, traerNpDeZomatik, type RespuestaSaldoCliente } from "@/lib/zomatik/np-cliente"
-import { MSJ_SALDO, formulasEquivalentes, type FormulaEquiv, type NpSaldoCliente } from "@/lib/zomatik/saldo-cliente"
+import { MSJ_SALDO, formulasEquivalentes, motivoCortoTraer, type FormulaEquiv, type NpSaldoCliente } from "@/lib/zomatik/saldo-cliente"
+import { npsParaUsar, repartoSaldo } from "@/lib/zomatik/np"
 import { MOTIVO_DESCARTE_MAX, motivoDescarteValido } from "@/lib/zomatik/np-aviso-saldo"
 
 const hora = (iso: string) => new Date(iso).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", timeZone: "America/Argentina/Buenos_Aires" })
@@ -28,7 +29,7 @@ const m3De = (x: NpSaldoCliente) => Number(x.libre ?? x.pendiente ?? 0)
 /** La NP elegida para el pedido: su id y la planta y la fórmula con que quedó (para completar el pedido sin fórmula). */
 export type NpUsada = { id: string; remito: "R" | "X"; plant_id: string | null; formula_id: string | null }
 
-export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, remito, m3, deshabilitado, precio, pideMotivo, descarte, onUsar, onNoUsar, onCambiarDescarte, onEstado }: {
+export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, remito, m3, deshabilitado, pideMotivo, descarte, elegida, onUsar, onNoUsar, onCambiarDescarte, onEstado, onFuera }: {
   clientId: string
   clienteNombre?: string | null
   formulaId: string
@@ -37,8 +38,10 @@ export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, re
   /** m³ del pedido (para el pie) */
   m3: number
   deshabilitado?: boolean
-  /** Con precios_np.editar: «Precio: en Zomatik» (el reporte no trae precios). */
-  precio?: boolean
+  /** La NP elegida del pedido (con «Traer NP de Zomatik»): se marca y el pie dice el reparto que va a hacer el servidor. */
+  elegida?: string | null
+  /** «No usar» de filas (solo con una elegida): las NP del sistema que no se usan (van al descarte del pedido). */
+  onFuera?: (npIds: string[], numeros: string[]) => void
   /** «No, hacer NP nueva» pide motivo (hay NP del sistema con saldo del mismo hormigón). */
   pideMotivo?: boolean
   /** «No, hacer NP nueva» confirmado: el motivo (la caja queda en una línea gris con «Cambiar»). */
@@ -61,6 +64,8 @@ export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, re
   // «¿Con qué fórmula?» de una fila (sin fórmula en el pedido); `todo`: era para «Usar todo»
   const [eligiendo, setEligiendo] = useState<{ numero: string; todo: boolean } | null>(null)
   const [noUsar, setNoUsar] = useState(false)
+  // «No usar» por fila (número de NP)
+  const [fuera, setFuera] = useState<Set<string>>(new Set())
   const [motivo, setMotivo] = useState("")
   // El R/X del pedido al leer: si lo pone «Usar» (el de la NP), no se vuelve a leer Zomatik por eso
   const remitoRef = useRef(remito)
@@ -72,7 +77,10 @@ export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, re
   useEffect(() => {
     let vivo = true
     // Otro cliente: se borra lo anterior; misma persona con otra fórmula o planta: queda a la vista mientras se relee
-    if (clienteAntes.current !== clientId) setResp(null)
+    if (clienteAntes.current !== clientId) {
+      setResp(null)
+      setFuera(new Set())
+    }
     clienteAntes.current = clientId
     setCargando(true)
     setErrores({})
@@ -94,12 +102,29 @@ export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, re
   if (!resp.ok) return null
   if (!resp.nps.length) return null
 
+  const todas: NpSaldoCliente[] = resp.nps
   const idDe = (x: NpSaldoCliente) => x.np_id || traidas[x.numero] || null
   // Sin R/X en el pedido: el de la primera que se puede usar (nunca NP y NP2 juntas, como el servidor)
   const remitoUsar = remito === "R" || remito === "X" ? remito : resp.nps.find((x) => x.usable)?.remito ?? null
-  const usables = resp.nps.filter((x) => x.usable && (!remitoUsar || x.remito === remitoUsar))
+  const usables = resp.nps.filter((x) => x.usable && (!remitoUsar || x.remito === remitoUsar) && !fuera.has(x.numero))
   const sirven = usables.reduce((t, x) => t + m3De(x), 0)
   const ocupado = !!trayendo || !!deshabilitado || cargando
+
+  // El reparto que va a hacer el servidor al guardar (las NP del sistema, la elegida primero): qué toma de cada una
+  const enSistema = usables.filter((x) => idDe(x)).map((x) => ({ id: idDe(x)!, numero: x.numero, libre: m3De(x), fecha: x.fecha || "", fecha_zomatik: x.fecha, saldo_decision: null, remito: x.remito, equivalente: x.equivalente }))
+  const orden = elegida && enSistema.some((x) => x.id === elegida) ? npsParaUsar({ saldos: enSistema, elegida, remito: remitoUsar }) : []
+  const reparto = repartoSaldo(m3, orden)
+  const toma = new Map(reparto.usa.map((u) => [u.numero, u.m3]))
+  const sinTraer = usables.filter((x) => !idDe(x))
+
+  function alternarFuera(x: NpSaldoCliente) {
+    const n = new Set(fuera)
+    if (n.has(x.numero)) n.delete(x.numero)
+    else n.add(x.numero)
+    setFuera(n)
+    const filas = todas.filter((y) => n.has(y.numero) && idDe(y))
+    onFuera?.(filas.map((y) => idDe(y)!), filas.map((y) => y.numero))
+  }
 
   /** Trae una NP (si no está en el sistema) con esa fórmula y planta; su id, o null (el error queda en su línea). */
   async function traer(x: NpSaldoCliente, f: { id: string | null; plant_id: string | null }, i: number, n: number): Promise<string | null> {
@@ -108,7 +133,7 @@ export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, re
     setTrayendo(MSJ_SALDO.trayendo(corto(x.numero), i, n))
     const r = await traerNpDeZomatik({ numero: x.numero, plantId: f.id ? f.plant_id : null, clientId, formulaId: f.id, remito: remitoUsar })
     if (!r.ok) {
-      setErrores((e) => ({ ...e, [x.numero]: r.error }))
+      setErrores((e) => ({ ...e, [x.numero]: motivoCortoTraer(r.motivo, r.error) }))
       return null
     }
     setTraidas((t) => ({ ...t, [x.numero]: r.np.id }))
@@ -118,7 +143,11 @@ export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, re
   /** La fórmula con que se usa una fila: la del servidor, la elegida en «¿Con qué fórmula?», o null (hay que elegir). */
   const formulaDe = (x: NpSaldoCliente, elegida?: FormulaEquiv | null): { id: string | null; plant_id: string | null } | null => {
     if (elegida) return { id: elegida.id, plant_id: elegida.plant_id }
-    if (x.formula_id || formulaId || x.np_id) return { id: x.formula_id, plant_id: x.plant_id }
+    if (x.np_id) return { id: x.formula_id, plant_id: x.plant_id }
+    // Con fórmula en el pedido, se trae con la del pedido: el servidor resuelve el mismo hormigón de la otra planta (planta
+    // del depósito de la NP y fórmula equivalente)
+    if (formulaId) return { id: formulaId, plant_id: plantId || null }
+    if (x.formula_id) return { id: x.formula_id, plant_id: x.plant_id }
     return x.formulas.length === 1 ? { id: x.formulas[0].id, plant_id: x.formulas[0].plant_id } : null
   }
 
@@ -145,7 +174,7 @@ export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, re
     const lista: { x: NpSaldoCliente; f: { id: string | null; plant_id: string | null } }[] = []
     for (const x of usables) {
       if (x === primera) lista.push({ x, f: f0 })
-      else if (formulaId) lista.push({ x, f: { id: x.formula_id, plant_id: x.plant_id } })
+      else if (formulaId) lista.push({ x, f: x.np_id ? { id: x.formula_id, plant_id: x.plant_id } : { id: formulaId, plant_id: plantId || null } })
       else if (x.articuloCodigo && x.articuloCodigo === primera.articuloCodigo) lista.push({ x, f: x.np_id ? { id: x.formula_id, plant_id: x.plant_id } : f0 })
       else {
         const eq = fPrimera ? x.formulas.find((y) => formulasEquivalentes(fPrimera, y)) : null
@@ -176,24 +205,36 @@ export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, re
         </span>
       </div>
       {resp.nps.map((x) => {
+        const quitada = fuera.has(x.numero)
         const sirve = usables.includes(x)
         const traida = !!traidas[x.numero] && !x.np_id
+        const id = idDe(x)
+        const esElegida = !!elegida && id === elegida
+        const tomado = toma.get(x.numero)
+        // ✔ = el pedido toma de esta NP (con la elegida); – = no sirve
+        const marca = tomado ? "✔" : sirve || quitada ? "" : "–"
         return (
-          <div key={x.numero}>
+          <div key={x.numero} className={esElegida ? "rounded bg-white ring-1 ring-amber-400" : undefined}>
             <div className={sirve ? "flex items-center gap-1.5" : "flex items-center gap-1.5 text-muted-foreground"}>
-              <span className={sirve ? "w-3 shrink-0 text-green-700" : "w-3 shrink-0"}>{sirve ? "✔" : "–"}</span>
-              <span className="w-[5.5rem] shrink-0 font-medium tabular-nums">{corto(x.numero)}</span>
+              <span className="w-3 shrink-0 text-green-700">{marca}</span>
+              <span className={quitada ? "w-[5.5rem] shrink-0 font-medium tabular-nums line-through" : "w-[5.5rem] shrink-0 font-medium tabular-nums"}>{corto(x.numero)}</span>
               <span className="w-9 shrink-0 tabular-nums">{diaMes(x.fecha)}</span>
-              <span className="min-w-0 flex-1 truncate" title={[x.articuloCodigo, x.articulo, x.formula && `fórmula ${x.formula}`, x.texto].filter(Boolean).join(" · ")}>
+              <span className={quitada ? "min-w-0 flex-1 truncate line-through" : "min-w-0 flex-1 truncate"} title={[x.articuloCodigo, x.articulo, x.formula && `fórmula ${x.formula}`, x.texto, errores[x.numero]].filter(Boolean).join(" · ")}>
                 {[x.articuloCodigo, x.articulo].filter(Boolean).join(" ")}
                 {x.formula ? <span className="text-muted-foreground"> · {x.formula}</span> : null}
                 {x.texto ? <span className={x.equivalente ? "text-blue-800" : ""}> · {x.texto}</span> : null}
                 {traida ? <span className="text-green-700"> · traída</span> : null}
               </span>
-              {sirve && <span className="w-12 shrink-0 text-right tabular-nums">{m3t(m3De(x))} m³</span>}
-              {sirve && (
+              {esElegida && <span className="shrink-0 rounded bg-amber-200 px-1 font-medium">{MSJ_SALDO.elegida}</span>}
+              {(sirve || quitada) && <span className="w-16 shrink-0 text-right tabular-nums">{tomado !== undefined ? `toma ${m3t(tomado)}` : `${m3t(m3De(x))} m³`}</span>}
+              {sirve && !esElegida && (
                 <button type="button" disabled={ocupado} className="shrink-0 rounded border border-amber-400 bg-white px-1.5 py-0.5 font-medium disabled:opacity-50" onClick={() => usar(x)}>
                   {MSJ_SALDO.usar}
+                </button>
+              )}
+              {elegida && (sirve || quitada) && !esElegida && (
+                <button type="button" disabled={ocupado} className="shrink-0 rounded border border-amber-300 bg-white px-1.5 py-0.5 disabled:opacity-50" onClick={() => alternarFuera(x)}>
+                  {quitada ? MSJ_SALDO.cambiar : MSJ_SALDO.no_usar}
                 </button>
               )}
             </div>
@@ -211,7 +252,6 @@ export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, re
           </div>
         )
       })}
-      {precio && usables.length > 0 && <p className="text-[11px] text-amber-800">{MSJ_SALDO.precio}</p>}
       {descarte ? (
         <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
           <span className="min-w-0 flex-1">{MSJ_SALDO.descarte(descarte)}</span>
@@ -219,10 +259,15 @@ export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, re
         </div>
       ) : usables.length > 0 ? (
         <div className="flex flex-wrap items-center gap-1.5 border-t border-amber-200 pt-1">
-          <span className="min-w-0 flex-1 font-medium">{MSJ_SALDO.pie(sirven, m3)}</span>
-          <button type="button" disabled={ocupado} className="rounded border border-amber-500 bg-white px-2 py-0.5 font-medium disabled:opacity-50" onClick={() => usarTodo()}>
-            {MSJ_SALDO.usar_todo}
-          </button>
+          <span className="min-w-0 flex-1 font-medium">
+            {orden.length ? MSJ_SALDO.reparto(reparto.usa, reparto.resto) : MSJ_SALDO.pie(sirven, m3)}
+            {orden.length > 0 && sinTraer.length > 0 && <span className="block font-normal text-amber-800">{MSJ_SALDO.faltan_traer(sinTraer.length, sinTraer.reduce((t, x) => t + m3De(x), 0))}</span>}
+          </span>
+          {(!orden.length || sinTraer.length > 0) && (
+            <button type="button" disabled={ocupado} className="rounded border border-amber-500 bg-white px-2 py-0.5 font-medium disabled:opacity-50" onClick={() => usarTodo()}>
+              {MSJ_SALDO.usar_todo}
+            </button>
+          )}
           {!noUsar && (
             <button type="button" disabled={ocupado} className="rounded border border-amber-300 bg-white px-2 py-0.5 disabled:opacity-50" onClick={() => (pideMotivo ? setNoUsar(true) : onNoUsar(null))}>
               {MSJ_SALDO.no_usar_todo}

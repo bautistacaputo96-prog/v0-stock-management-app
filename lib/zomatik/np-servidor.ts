@@ -833,10 +833,11 @@ async function formulasEquiv(sb: SB, ids: string[]): Promise<Map<string, Formula
 export async function npUsableParaPedido(sb: SB, np: FilaNpDB, ped: { id?: string | null; client_id: string; formula_id: string; plant_id: string }): Promise<{ error: string; motivo: string } | { libre: number; comprometido: number; conPedidoActivo: boolean; equivalente: boolean }> {
   const u = await npUsable(sb, np, ped)
   if (!("error" in u)) return { ...u, equivalente: false }
-  if ((u.motivo !== "otro_articulo" && u.motivo !== "otra_planta") || !np.formula_id || !np.plant_id || np.plant_id === ped.plant_id) return u
+  // (la planta de la fila puede ser la del pedido: una NP de depósito Hudson con el renglón del artículo de Canning, REAL 04/12)
+  if ((u.motivo !== "otro_articulo" && u.motivo !== "otra_planta") || !np.formula_id) return u
   const fs = await formulasEquiv(sb, [np.formula_id, ped.formula_id])
   if (!formulasEquivalentes(fs.get(ped.formula_id), fs.get(np.formula_id))) return u
-  const v = await npUsable(sb, np, { ...ped, formula_id: np.formula_id, plant_id: np.plant_id })
+  const v = await npUsable(sb, np, { ...ped, formula_id: np.formula_id, plant_id: np.plant_id || ped.plant_id })
   return "error" in v ? v : { ...v, equivalente: true }
 }
 
@@ -858,8 +859,10 @@ export async function saldosParaPedido(sbIn: SB | undefined, o: { clientId: stri
   const out: (NpSaldo & { equivalente?: boolean; planta?: string | null })[] = [...mismos]
   const ya = new Set(mismos.map((x) => x.id))
   for (const e of eqs) {
-    for (const x of await npsConSaldo({ sb, clientId: o.clientId, formulaId: e.id, plantId: e.plant_id })) {
-      if (ya.has(x.id) || x.plant_id !== e.plant_id) continue
+    // En la planta de esa fórmula y también en la del pedido (una NP de depósito Hudson con el renglón de Canning, REAL 04/12)
+    const deLasDos = [...(await npsConSaldo({ sb, clientId: o.clientId, formulaId: e.id, plantId: e.plant_id })), ...(await npsConSaldo({ sb, clientId: o.clientId, formulaId: e.id, plantId: o.plantId }))]
+    for (const x of deLasDos) {
+      if (ya.has(x.id) || !x.plant_id) continue
       ya.add(x.id)
       out.push({ ...x, equivalente: true, planta: plantas[e.plant_id!]?.name ?? null })
     }
@@ -1016,7 +1019,7 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
   const fsUso = await formulasEquiv(sb, [ped.formula_id, ...npsUso.map((x) => x.formula_id || "")])
   // Solo una NP de saldo (no propia del pedido): un pedido con NP propia que cambia de planta sigue como siempre (se
   // desvincula y va NP de la planta nueva)
-  const esEquivalente = (np: FilaNpDB) => np.scheduled_dispatch_id !== ped.id && !!np.plant_id && np.plant_id !== ped.plant_id && formulasEquivalentes(fsUso.get(ped.formula_id), fsUso.get(np.formula_id || ""))
+  const esEquivalente = (np: FilaNpDB) => np.scheduled_dispatch_id !== ped.id && formulasEquivalentes(fsUso.get(ped.formula_id), fsUso.get(np.formula_id || ""))
   // La edición de la NP (spec 2026-11-18): con la llave de la planta y la migración, cada NP dice si se puede editar y
   // si ya tiene una edición abierta de este pedido
   const ctxEd = llaveEdicion(planta) ? await contextoEdicion(sb, npsUso.map((x) => x.id)) : { ajustes: null, activos: new Map<string, Set<string>>() }

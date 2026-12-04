@@ -45,6 +45,7 @@ import { NpAvisoSaldo } from "@/components/zomatik/np-aviso-saldo"
 import { NpElegirFormula } from "@/components/zomatik/np-elegir-formula"
 import { NpSaldoCliente } from "@/components/zomatik/np-saldo-cliente"
 import { NpAlertaSaldo, useCuentaSaldo } from "@/components/zomatik/np-alerta-saldo"
+import { MSJ_SALDO } from "@/lib/zomatik/saldo-cliente"
 import { lineaRepartoSaldo, npsParaUsar } from "@/lib/zomatik/np"
 import { bloqueoDe, candidatosAvisoNp, debeAvisarNpConSaldo, descarteCubre, npsQueFrenan, type BloqueoSaldo, type CandidatoAvisoNp, type DescarteSaldoForm } from "@/lib/zomatik/np-aviso-saldo"
 import { avisoProyectoNp, propuestaDeProyecto } from "@/lib/zomatik/np-aviso-proyecto"
@@ -483,8 +484,9 @@ export function NpBloque({
       remito={remito}
       m3={m3}
       deshabilitado={deshabilitado}
-      precio={puedeCon(usuario, "precios_np", "editar")}
       pideMotivo={idsFreno.length > 0}
+      elegida={valor.tipo === "saldo" ? valor.np_id ?? null : null}
+      onFuera={(ids, numeros) => setDescarteSaldo(ids.length ? { motivo: MSJ_SALDO.motivo_no_usar, np_ids: ids, numeros } : null)}
       descarte={descarteVale?.motivo ?? null}
       onCambiarDescarte={() => setDescarte(null)}
       onEstado={setEstadoCaja}
