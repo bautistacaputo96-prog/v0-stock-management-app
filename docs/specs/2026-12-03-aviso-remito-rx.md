@@ -334,3 +334,73 @@ Decisiones de la sección 13 tomadas como recomienda la spec: la NP de otro comp
    resuelto (D8), cierra el selector (igual que «No cambiar»).
 7. Toast al «Cambiar a …» en Programación: título `Remito cambiado a R.` y descripción `Revisá y tocá Guardar.`
 8. Edición sin otros cambios (`logCambio` devuelve `false`): la entrada de Actividad lleva solo las dos claves del aviso.
+
+## 14. Pedido distinto de lo habitual: descarga, bomba y obra (pedido del dueño, 04/12/2026)
+
+Misma lógica de historial que el R/X (D2): últimos 10 pedidos **con el dato cargado**, sin cancelados ni el que se
+edita, las dos plantas; predomina un valor con **≥ 4** pedidos y **≥ 80 %**. Obra primero; obra con menos de 4 → el
+cliente (todas sus obras); obra con 4 o más sin predominio → sin aviso. El R/X sigue como está (secciones 1–13).
+**Sin cambios de base.** Lee `scheduled_dispatches` (`metodo_descarga`, `bomba_la_pone`, `construction_site_id`,
+`remito_tipo`) desde el navegador, como la fibra. Escribe solo claves nuevas en la entrada de Actividad que ya existe.
+
+### 14.1 Comportamiento
+
+- **Al elegir cliente y obra**, el formulario lee los últimos 50 pedidos de la obra y los últimos 50 del cliente (dos
+  consultas, tope 5 s cada una; de ahí salen los 10 con cada dato). Si fallan, no hay avisos ni precarga.
+- **Descarga** (`metodo_descarga`) y **quién pone la bomba** (`bomba_la_pone`, solo con bomba): si lo elegido no es lo
+  habitual, caja ámbar chica debajo de los botones, apenas se elige. Al editar, solo si cambió respecto de lo guardado.
+- **Al guardar**, después del control del R/X: si la descarga o la bomba siguen distintas, diálogo «Pedido distinto de
+  lo habitual» con los textos, motivo (`CampoMotivo`, ≥ 5 letras) y botones «Cambiar a lo habitual» (pone los valores,
+  no guarda, toast) / «Guardar así» (deshabilitado sin motivo). Lo aceptado se recuerda para esa combinación
+  (obra|cliente|descarga|bomba) hasta cerrar el formulario. Sin historial leído, guarda sin preguntar.
+- **Obra**: si los últimos 10 pedidos del cliente son ≥ 80 % de una obra (mínimo 4) y se elige otra (o una nueva),
+  caja ámbar suave debajo de la obra. **No pide motivo** ni frena al guardar. Al editar, solo si cambió la obra.
+- **Precarga (solo alta)**: al elegir la obra, descarga, quién pone la bomba y R/X del **último pedido** de esa obra,
+  solo en los campos vacíos (o con lo precargado de la obra anterior, si no se tocaron). El R/X no se precarga si la
+  obra o el cliente están marcados «siempre R/X» (ya vienen con ese). Línea chica debajo de la obra:
+  `Tomado del último pedido de esta obra (dd/mm): descarga, bomba y R/X.` «Traer NP» (¿Qué NP? › NP con saldo) puede
+  pisar el R/X precargado, como si estuviera vacío.
+
+### 14.2 Textos
+
+| Caso | Texto (la caja suma « ¿Seguro?») |
+|---|---|
+| descarga, obra | `Esta obra suele ir con bomba (9 de 10). Elegiste directo / canaleta.` |
+| descarga, cliente | `{Cliente} suele ir directo / canaleta (8 de 10). Elegiste con bomba.` (sin nombre: «Este cliente») |
+| bomba, obra | `En esta obra, la bomba suele ser «La trae el cliente» (8 de 10). Elegiste «Rebucret la contrata».` |
+| bomba, cliente | `Con {Cliente}, la bomba suele ser «Rebucret la contrata» (4 de 4). Elegiste «La trae el cliente».` |
+| obra | `Este cliente viene pidiendo para la obra «{obra}» (9 de sus últimos 10 pedidos).` |
+
+Actividad (alta o edición del pedido): `Aviso de descarga aceptado` (`obra: 9 de 10 con bomba; se eligió directo /
+canaleta`), `Aviso de bomba aceptado` (`obra: 8 de 10 «La trae el cliente»; se eligió «Rebucret la contrata»`) y
+`Motivo (distinto de lo habitual)`. Sin montos.
+
+### 14.3 Archivos
+
+| Archivo | Qué cambia |
+|---|---|
+| `lib/pedido-habitual.ts` (nuevo) | `valorPredominante`, `valorHabitual`, `avisoHabitual`, `avisoObraHabitual`, `ultimoPedido`, `precargaDelUltimo`, `textoPrecarga` (usa las constantes de `lib/remito-aviso.ts`) |
+| `lib/__tests__/pedido-habitual.test.mjs` (nuevo) | Dentro de `npm run test:remito-aviso` |
+| `components/dispatch-scheduling.tsx` | Lectura de los pedidos al elegir obra/cliente, precarga, cajas ámbar, control al guardar, diálogo y Actividad |
+
+No se tocan los archivos de NP (`np-bloque.tsx`, `np-aviso-saldo.*`, `np-saldo-cliente.tsx`).
+
+### 14.4 Criterios de aceptación (preview)
+
+1. Obra con 9 de 10 pedidos con bomba: elegir «Directo / canaleta» → caja ámbar al instante; Guardar → diálogo con
+   motivo; con motivo guarda y Actividad muestra `Aviso de descarga aceptado` y `Motivo (distinto de lo habitual)`.
+2. Mismo caso, «Cambiar a lo habitual»: queda «Con bomba», no guarda, toast. Volver a elegir «Con bomba» saca la caja.
+3. Obra nueva (0–3 pedidos) de un cliente que casi siempre trae la bomba: elegir «Rebucret la contrata» → aviso del cliente.
+4. Cliente con 9 de 10 pedidos en una obra: elegir otra obra o crear una → caja suave; guarda sin motivo.
+5. Alta, elegir una obra con pedidos: descarga, bomba y R/X del último pedido, con la línea «Tomado del último pedido…».
+   Cambiar de obra reemplaza lo precargado que no se tocó.
+6. Editar un pedido sin tocar descarga/bomba/obra (cambio de hora): sin avisos.
+7. Sin red: guarda sin avisos.
+
+### 14.5 Decisiones tomadas por el obrero (a confirmar)
+
+1. La obra es aviso **suave** (sin motivo al guardar), como dice el pedido; la descarga y la bomba piden motivo.
+2. Lectura de 50 pedidos por obra y por cliente para sacar los 10 con cada dato (una consulta por cada uno en vez de
+   una por dato). En una obra con muchos directos, el historial de «quién pone la bomba» puede tener menos de 10.
+3. El R/X **no** tiene caja al elegir (sigue solo al guardar, como pide «R/X sigue como está»).
+4. La precarga no copia la empresa de bomba ni la fibra (eso lo hace «Repetir el último pedido de esta obra»).

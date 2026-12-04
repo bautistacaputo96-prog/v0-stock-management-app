@@ -54,6 +54,10 @@ import { puedeVincularDesdePedido } from "@/lib/permisos"
 import { normalizarLocalidad } from "@/lib/geo-direccion"
 import { BOLSITA_FIBRA_KG, errorFibraKgM3, fibraKgM3, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
 import { FIBRA_AVISO_ULTIMOS, avisoPedidoSinFibra, type AvisoSinFibra } from "@/lib/fibra-aviso"
+import {
+  HABITUAL_LEER, avisoHabitual, avisoObraHabitual, precargaDelUltimo, textoPrecarga, ultimoPedido, valorHabitual,
+  type AvisoHabitual, type DatosPrecarga, type PedidoHabitual,
+} from "@/lib/pedido-habitual"
 import { REMITO_AVISO_ULTIMOS, avisoRemitoPedido, tipoEsperado, type AvisoRemitoPedido, type NpDelPedido, type ProyectoObraRemito, type TipoRx } from "@/lib/remito-aviso"
 
 type Plant = { id: string; name: string }
@@ -308,6 +312,18 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   const [motivoRemito, setMotivoRemito] = useState("")
   const remitoConfirmado = useRef<string | null>(null)
   const remitoAceptado = useRef<{ corto: string; motivo: string } | null>(null)
+  // Pedido distinto de lo habitual (descarga, quién pone la bomba, obra; spec 2026-12-03 sección 14): los últimos
+  // pedidos de la obra y del cliente (filas null = la consulta falló), la precarga del último pedido de la obra (alta),
+  // el aviso al guardar (con motivo) y para qué combinación ya se aceptó
+  const [histObra, setHistObra] = useState<{ id: string; filas: PedidoHabitual[] | null } | null>(null)
+  const [histCliente, setHistCliente] = useState<{ id: string; filas: PedidoHabitual[] | null } | null>(null)
+  const [precargaTexto, setPrecargaTexto] = useState<{ obraId: string; texto: string } | null>(null)
+  const precargaObra = useRef<string | null>(null)
+  const precargaAnterior = useRef<Partial<DatosPrecarga> | null>(null)
+  const [avisoHabitualDlg, setAvisoHabitualDlg] = useState<{ avisos: AvisoHabitual[]; clave: string } | null>(null)
+  const [motivoHabitual, setMotivoHabitual] = useState("")
+  const habitualConfirmado = useRef<string | null>(null)
+  const habitualAceptado = useRef<{ avisos: AvisoHabitual[]; motivo: string } | null>(null)
   // Formulario abierto en modo lectura (pedido ajeno sin permiso de editar)
   const soloLectura = !!editingDispatch && !ajustaPedido(editingDispatch)
   // Fase 2: viajes, solo para los usuarios con el interruptor de funciones nuevas
@@ -458,6 +474,72 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   const selectedClient = clients.find((c) => c.id === form.client_id)
   const selectedSite = selectedClient?.construction_sites?.find((s) => s.id === form.construction_site_id)
 
+  // Pedido distinto de lo habitual: los últimos pedidos de la obra y del cliente (las dos plantas), al elegirlos
+  useEffect(() => {
+    const id = isDialogOpen ? form.construction_site_id : ""
+    if (!id) { setHistObra(null); return }
+    let vivo = true
+    leerPedidosHabitual("construction_site_id", id).then((filas) => { if (vivo) setHistObra({ id, filas }) })
+    return () => { vivo = false }
+  }, [isDialogOpen, form.construction_site_id])
+  useEffect(() => {
+    const id = isDialogOpen ? form.client_id : ""
+    if (!id) { setHistCliente(null); return }
+    let vivo = true
+    leerPedidosHabitual("client_id", id).then((filas) => { if (vivo) setHistCliente({ id, filas }) })
+    return () => { vivo = false }
+  }, [isDialogOpen, form.client_id])
+  // Alta: al elegir la obra, descarga, quién pone la bomba y R/X del último pedido de esa obra (editable). Solo los
+  // campos vacíos o con lo precargado de la obra anterior; el R/X no, si la obra o el cliente están marcados
+  useEffect(() => {
+    if (!isDialogOpen || editingDispatch || !histObra || histObra.id !== form.construction_site_id || precargaObra.current === histObra.id) return
+    precargaObra.current = histObra.id
+    if (!histObra.filas) return // la consulta falló: no se toca nada
+    const ultimo = ultimoPedido(histObra.filas)
+    const { cambios, tomados } = precargaDelUltimo({
+      ultimo,
+      actual: { metodo_descarga: form.metodo_descarga, bomba_la_pone: form.bomba_la_pone, remito_tipo: form.remito_tipo },
+      anterior: precargaAnterior.current,
+      rxMarcado: !!(selectedSite?.remito_tipo || selectedClient?.remito_tipo),
+    })
+    precargaAnterior.current = tomados
+    const texto = textoPrecarga(tomados, ultimo?.scheduled_arrival_time)
+    setPrecargaTexto(texto ? { obraId: histObra.id, texto } : null)
+    if (Object.keys(cambios).length)
+      setForm((f) => ({
+        ...f,
+        ...cambios,
+        ...(cambios.metodo_descarga === "bomba" && !f.bomba_hora ? { bomba_hora: f.arrival_time } : {}),
+        ...(cambios.bomba_la_pone === "cliente" ? { bomba_empresa_id: "" } : {}),
+      }))
+  }, [histObra, isDialogOpen, editingDispatch, form.construction_site_id]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Lo leído de la obra y del cliente elegidos (undefined = todavía leyendo; null = falló)
+  const filasObraHab = form.construction_site_id && histObra?.id === form.construction_site_id ? histObra.filas : undefined
+  const filasClienteHab = form.client_id && histCliente?.id === form.client_id ? histCliente.filas : undefined
+  /** Descarga y quién pone la bomba distintos de lo habitual (al editar, solo lo que cambió). Sin historial leído, nada. */
+  function avisosHabituales(): AvisoHabitual[] {
+    if (!form.construction_site_id || filasObraHab === undefined || filasClienteHab === undefined) return []
+    const base = { pedidosObra: filasObraHab, pedidosCliente: filasClienteHab, excluirId: editingDispatch?.id || null }
+    const cambio = (antes: string | null | undefined, ahora: string) => !editingDispatch || (antes || "") !== ahora
+    const out: AvisoHabitual[] = []
+    if (form.metodo_descarga && cambio(editingDispatch?.metodo_descarga, form.metodo_descarga)) {
+      const a = avisoHabitual({ dato: "descarga", elegido: form.metodo_descarga, habitual: valorHabitual({ ...base, campo: "metodo_descarga" }), clienteNombre: selectedClient?.name })
+      if (a) out.push(a)
+    }
+    if (form.metodo_descarga === "bomba" && form.bomba_la_pone && cambio(editingDispatch?.bomba_la_pone, form.bomba_la_pone)) {
+      const a = avisoHabitual({ dato: "bomba", elegido: form.bomba_la_pone, habitual: valorHabitual({ ...base, campo: "bomba_la_pone" }), clienteNombre: selectedClient?.name })
+      if (a) out.push(a)
+    }
+    return out
+  }
+  const avisosHab = isDialogOpen && !soloLectura ? avisosHabituales() : []
+  const avisoHabDe = (dato: AvisoHabitual["dato"]) => avisosHab.find((a) => a.dato === dato) || null
+  // Obra (aviso suave, sin motivo): el cliente viene pidiendo casi siempre para otra obra
+  const avisoObra =
+    isDialogOpen && !soloLectura && filasClienteHab && form.construction_site_id && (!editingDispatch || editingDispatch.construction_site_id !== form.construction_site_id)
+      ? avisoObraHabitual({ obraElegida: form.construction_site_id, pedidosCliente: filasClienteHab, excluirId: editingDispatch?.id || null, nombreObra: (id) => selectedClient?.construction_sites?.find((s) => s.id === id)?.name })
+      : null
+
   // Fase 2: "Empieza a cargar a las…" y choque en la boca de carga con otro pedido de la misma planta
   /** Parámetros de una planta con lo real del GPS (descarga y espera en planta) */
   const prmGps = (plantaId: string) => (paramsPorPlanta[plantaId] ? parametrosConGps(paramsPorPlanta[plantaId], plantaId, tiempos) : undefined)
@@ -605,6 +687,11 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     sinFibraConfirmada.current = null
     remitoConfirmado.current = null
     remitoAceptado.current = null
+    habitualConfirmado.current = null
+    habitualAceptado.current = null
+    precargaObra.current = null
+    precargaAnterior.current = null
+    setPrecargaTexto(null)
     pedidoAbierto.current = null
     setIsDialogOpen(true)
   }
@@ -652,6 +739,11 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     sinFibraConfirmada.current = null
     remitoConfirmado.current = null
     remitoAceptado.current = null
+    habitualConfirmado.current = null
+    habitualAceptado.current = null
+    precargaObra.current = null
+    precargaAnterior.current = null
+    setPrecargaTexto(null)
     const deLaSemana = np.porPedido[dispatch.id] || null
     const aplicar = (est: EstadoPedidoNp) => {
       const el = est.eleccion
@@ -750,6 +842,18 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
         return
       }
     }
+    // Descarga y quién pone la bomba distintos de lo habitual: si sigue distinto, pide motivo (sección 14)
+    const avisosHabGuardar = avisosHabituales()
+    if (!avisosHabGuardar.length) habitualAceptado.current = null
+    else {
+      const claveHab = [form.construction_site_id, form.client_id, form.metodo_descarga, form.metodo_descarga === "bomba" ? form.bomba_la_pone : ""].join("|")
+      if (habitualConfirmado.current !== claveHab) {
+        habitualAceptado.current = null
+        setMotivoHabitual("")
+        setAvisoHabitualDlg({ avisos: avisosHabGuardar, clave: claveHab })
+        return
+      }
+    }
     const faltaVincular = debeVincularAntes() && !opciones.sinVincular
     if (faltaVincular || obraSinLocalidad) {
       setVincular({ modo: "form", conVinculos: faltaVincular })
@@ -814,8 +918,17 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       const datosFase3 = (editingDispatch ? (editingDispatch.remito_tipo || null) !== remitoTipo : remitoTipo != null) ? { remito_tipo: remitoTipo } : {}
       let pedidoId: string | null = editingDispatch?.id || null
       // Aviso de remito aceptado con motivo: va en la misma entrada de Actividad del alta o la edición
-      const avisoRemitoActividad = remitoAceptado.current
-        ? { "Aviso de remito aceptado": remitoAceptado.current.corto, "Motivo del remito": remitoAceptado.current.motivo }
+      const avisoRemitoActividad = remitoAceptado.current || habitualAceptado.current
+        ? {
+            ...(remitoAceptado.current ? { "Aviso de remito aceptado": remitoAceptado.current.corto, "Motivo del remito": remitoAceptado.current.motivo } : {}),
+            // Descarga / bomba distintas de lo habitual (sección 14)
+            ...(habitualAceptado.current
+              ? {
+                  ...Object.fromEntries(habitualAceptado.current.avisos.map((a) => [a.dato === "descarga" ? "Aviso de descarga aceptado" : "Aviso de bomba aceptado", a.corto])),
+                  "Motivo (distinto de lo habitual)": habitualAceptado.current.motivo,
+                }
+              : {}),
+          }
         : undefined
 
       if (editingDispatch) {
@@ -1200,6 +1313,30 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       return avisoPedidoSinFibra({ kgM3Actual: form.fiber_kg_per_m3, previos: (data as any[]) || [], excluirId: editingDispatch?.id || null, porObra })
     } catch (err) {
       console.error("[programacion] No se pudo revisar la fibra de los últimos pedidos:", err)
+      return null
+    } finally {
+      clearTimeout(reloj)
+    }
+  }
+
+  /** Últimos pedidos de una obra o un cliente (las dos plantas, sin cancelados) para lo habitual. Tope 5 s; si falla, null. */
+  async function leerPedidosHabitual(campo: "construction_site_id" | "client_id", valor: string): Promise<PedidoHabitual[] | null> {
+    let reloj: ReturnType<typeof setTimeout> | undefined
+    try {
+      const consulta = createClient()
+        .from("scheduled_dispatches")
+        .select("id, status, construction_site_id, metodo_descarga, bomba_la_pone, remito_tipo, scheduled_arrival_time, created_at")
+        .eq(campo, valor)
+        .neq("status", "cancelled")
+        .order("scheduled_arrival_time", { ascending: false })
+        .order("created_at", { ascending: false })
+        .limit(HABITUAL_LEER)
+      const tope = new Promise<never>((_, rechazar) => { reloj = setTimeout(() => rechazar(new Error("la consulta tardó más de 5 s")), 5000) })
+      const { data, error } = await Promise.race([consulta, tope])
+      if (error) throw error
+      return ((data as any[]) || []) as PedidoHabitual[]
+    } catch (err) {
+      console.error("[programacion] No se pudieron leer los últimos pedidos (lo habitual):", err)
       return null
     } finally {
       clearTimeout(reloj)
@@ -1656,7 +1793,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                       ...f, ...(x.plant_id ? { plant_id: x.plant_id } : {}), client_id: x.client_id || "", construction_site_id: x.construction_site_id || "",
                       formula_id: x.formula_id || "", quantity_m3: String(x.libre),
                       // NP traída de Zomatik: si el formulario no tiene R/X, el de la NP (NP → R, NP2 → X)
-                      ...(remito && !f.remito_tipo ? { remito_tipo: remito } : {}),
+                      // (también pisa el R/X precargado del último pedido de la obra, sección 14)
+                      ...(remito && (!f.remito_tipo || f.remito_tipo === precargaAnterior.current?.remito_tipo) ? { remito_tipo: remito } : {}),
                       ...(entrega ? { arrival_date: entrega } : {}),
                     }))
                     setNpEleccion({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: x.id })
@@ -1746,6 +1884,12 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                     emptyText="No hay obras con ese nombre"
                     disabled={!selectedClient}
                   />
+                  {avisoObra && (
+                    <p className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] text-amber-900">⚠ {avisoObra.texto}</p>
+                  )}
+                  {precargaTexto && precargaTexto.obraId === form.construction_site_id && !editingDispatch && (
+                    <p className="text-[11px] text-muted-foreground">{precargaTexto.texto}</p>
+                  )}
                   {selectedSite && (
                     <p className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
                       <span className="inline-flex items-center gap-1"><Clock className="h-3 w-3" />Viaje {selectedSite.travel_time_minutes} min · descarga {selectedSite.unload_time_minutes} min</span>
@@ -1921,6 +2065,9 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                   {!form.metodo_descarga && selectedSite?.requires_pump && (
                     <p className="text-[11px] text-muted-foreground">Esta obra suele trabajar con bomba.</p>
                   )}
+                  {avisoHabDe("descarga") && (
+                    <p className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] text-amber-900">⚠ {avisoHabDe("descarga")!.texto} ¿Seguro?</p>
+                  )}
                 </div>
                 {/* Finalidad (fase 1), opcional, junto a la fórmula */}
                 <div className="space-y-1">
@@ -1957,6 +2104,9 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                           </button>
                         ))}
                       </div>
+                      {avisoHabDe("bomba") && (
+                        <p className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] text-amber-900">⚠ {avisoHabDe("bomba")!.texto} ¿Seguro?</p>
+                      )}
                     </div>
                     {form.bomba_la_pone === "rebucret" && (
                       <div className="space-y-1">
@@ -2256,6 +2406,55 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
               }}
             >
               Cambiar a {avisoRemito?.sugerido}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Pedido distinto de lo habitual (sección 14): "Cambiar a lo habitual" lo corrige y NO guarda; "Guardar así" pide
+          el motivo (queda en Actividad) */}
+      <Dialog open={!!avisoHabitualDlg} onOpenChange={(v) => !v && setAvisoHabitualDlg(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <AlertTriangle className="h-4 w-4 text-amber-500" />
+              Pedido distinto de lo habitual
+            </DialogTitle>
+          </DialogHeader>
+          {avisoHabitualDlg?.avisos.map((a) => <p key={a.dato} className="text-sm">{a.texto}</p>)}
+          <p className="text-sm text-muted-foreground">Si está bien, escribí por qué. Queda en Actividad.</p>
+          <CampoMotivo id="motivo-habitual" value={motivoHabitual} onChange={setMotivoHabitual} ejemplo="Ej: esta vez el cliente trae su bomba" />
+          <DialogFooter className="gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!motivoValido(motivoHabitual)}
+              onClick={() => {
+                if (!avisoHabitualDlg) return
+                habitualConfirmado.current = avisoHabitualDlg.clave
+                habitualAceptado.current = { avisos: avisoHabitualDlg.avisos, motivo: motivoHabitual.trim() }
+                setAvisoHabitualDlg(null)
+                handleSave()
+              }}
+            >
+              Guardar así
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => {
+                if (!avisoHabitualDlg) return
+                const descarga = avisoHabitualDlg.avisos.find((a) => a.dato === "descarga")?.sugerido as "bomba" | "directo" | undefined
+                const bomba = avisoHabitualDlg.avisos.find((a) => a.dato === "bomba")?.sugerido as "rebucret" | "cliente" | undefined
+                setForm((f) => ({
+                  ...f,
+                  ...(descarga ? { metodo_descarga: descarga, bomba_hora: descarga === "bomba" && !f.bomba_hora ? f.arrival_time : f.bomba_hora } : {}),
+                  ...(bomba ? { bomba_la_pone: bomba, bomba_empresa_id: bomba === "cliente" ? "" : f.bomba_empresa_id } : {}),
+                }))
+                setAvisoHabitualDlg(null)
+                toast({ title: "Cambiado a lo habitual.", description: "Revisá y tocá Guardar." })
+              }}
+            >
+              Cambiar a lo habitual
             </Button>
           </DialogFooter>
         </DialogContent>
