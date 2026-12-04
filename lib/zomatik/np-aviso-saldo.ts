@@ -13,6 +13,10 @@
  * Con «NP de un proyecto» (02/12/2026, docs/specs/2026-12-02-aviso-np-proyecto.md): también avisa, pero solo con las NP
  * con saldo de nuestra base de ESE proyecto (para no generar otra NP del proyecto teniendo una con m³ libres). Las
  * pendientes de Zomatik no se muestran: la copia no dice de qué proyecto son.
+ *
+ * Freno (03/12/2026, docs/specs/2026-12-03-np-varios-articulos.md 3.7): si alguna NP con saldo del sistema es del MISMO
+ * hormigón (`npsQueFrenan`), el pedido no se guarda con «NP nueva» (o «de un proyecto») hasta tocar «Usar esta NP» o
+ * «No sirve» con el motivo. Las pendientes de la copia nocturna no frenan (no se sabe el artículo ni los m³).
  */
 import { nombreNormalizado } from "@/lib/zomatik/parseo"
 import { comprobanteDeNumero, esSerieRebucret, numeroNormalizado } from "@/lib/zomatik/np"
@@ -38,6 +42,9 @@ export type CandidatoAvisoNp = {
   mismoArticulo: boolean | null
   /** Lo que queda ya está facturado (01/12/2026: una NP pagada por adelantado con m³ sin remitir). */
   facturada: boolean
+  /** Mismo artículo pero otra fórmula que ya usa otro pedido o tiene remitos (03/12): el código de esa fórmula. No frena:
+   *  para usarla hay que cambiar la fórmula del pedido. null = se puede usar con la fórmula del pedido. */
+  otraFormula?: string | null
   remito: "R" | "X" | null
 }
 
@@ -101,6 +108,7 @@ export function candidatosAvisoNp(o: { sistema: NpSaldo[]; otras?: NpSaldo[]; zo
     todos.push({
       origen: "sistema", numero: x.numero || "NP", fecha: soloDia(x.fecha_zomatik) || soloDia(x.fecha), np_id: x.id, formula_id: x.formula_id, formula: x.formula,
       libre: Number(x.libre), mismoArticulo: o.formulaId ? delArticulo.has(x.id) : null, remito: x.remito ?? null, facturada: saldoFacturado(x.saldo_mensaje),
+      otraFormula: o.formulaId && delArticulo.has(x.id) && x.formula_fija && x.formula_id !== o.formulaId ? x.formula || "otra" : null,
     })
   }
   for (const p of conProyecto ? [] : o.zomatik) {
@@ -110,7 +118,8 @@ export function candidatosAvisoNp(o: { sistema: NpSaldo[]; otras?: NpSaldo[]; zo
     const c = comprobanteDeNumero(p.numero)
     todos.push({ origen: "zomatik", numero: p.numero, fecha: soloDia(p.fecha), np_id: null, formula_id: null, formula: null, libre: null, mismoArticulo: null, facturada: false, remito: c === "16" ? "X" : c === "15" ? "R" : null })
   }
-  const rango = (c: CandidatoAvisoNp) => (c.mismoArticulo === true ? 0 : c.mismoArticulo === null ? 1 : 2)
+  // Las que se pueden usar con la fórmula del pedido primero (son las que frenan); las de otra fórmula fija, después
+  const rango = (c: CandidatoAvisoNp) => (c.mismoArticulo === true ? (c.otraFormula ? 1 : 0) : c.mismoArticulo === null ? 2 : 3)
   todos.sort((a, b) => rango(a) - rango(b) || (a.fecha ?? "9999").localeCompare(b.fecha ?? "9999") || a.numero.localeCompare(b.numero))
   const max = o.max ?? MAX_AVISO_NP
   return { lista: todos.slice(0, max), resto: Math.max(0, todos.length - max) }
@@ -141,3 +150,61 @@ export function textoCandidato(c: CandidatoAvisoNp): string {
   const partes = [diaMes(c.fecha), c.formula, c.libre !== null ? `${m3t(c.libre)} m³ libres${c.facturada ? " ya facturados" : ""}` : ""].filter(Boolean)
   return `${c.numero}${partes.length ? ` (${partes.join(", ")})` : ""}`
 }
+
+// ---------------------------------------------------------------------------
+// Freno: NP nueva con una NP con saldo del mismo hormigón (03/12/2026)
+// ---------------------------------------------------------------------------
+
+/**
+ * Las candidatas que frenan «NP nueva»: del sistema, del mismo artículo (se sabe), con algo libre y que no están entre
+ * las descartadas con «No sirve». Las de `candidatosAvisoNp` ya vienen sin las cerradas o para devolver y, con proyecto,
+ * solo las de ese proyecto (pedir la lista sin tope: `max` grande).
+ */
+export function npsQueFrenan(lista: CandidatoAvisoNp[], o: { descartadas?: string[] | null } = {}): CandidatoAvisoNp[] {
+  const fuera = new Set(o.descartadas ?? [])
+  return lista.filter((c) => c.origen === "sistema" && c.mismoArticulo === true && !c.otraFormula && !!c.np_id && Number(c.libre) > 0.001 && !fuera.has(c.np_id))
+}
+
+/** La línea de una NP con saldo de otra fórmula del mismo artículo que ya se usa con la suya (no se puede usar así). */
+export const msjOtraFormulaAviso = (formula: string) => `Es de otra fórmula (${formula}): para usarla, cambiá la fórmula del pedido a ${formula}.`
+
+/** Clave única de una candidata (las hermanas comparten el número): el id de la NP, o el número si es de Zomatik. */
+export const claveCandidato = (c: CandidatoAvisoNp) => c.np_id || `z:${c.numero}`
+
+/** Lo que frena el guardado: las NP (id, número y libres). */
+export type BloqueoSaldo = { np_ids: string[]; numeros: string[]; libres: number[] }
+/** «No sirve» confirmado: el motivo y las NP que se descartaron. */
+export type DescarteSaldoForm = { motivo: string; np_ids: string[] }
+
+export const MOTIVO_DESCARTE_MIN = 5
+export const MOTIVO_DESCARTE_MAX = 200
+/** El motivo de «No sirve»: de 5 a 200 caracteres (sin contar los espacios de los costados). */
+export const motivoDescarteValido = (m: unknown) => {
+  const t = String(m ?? "").trim()
+  return t.length >= MOTIVO_DESCARTE_MIN && t.length <= MOTIVO_DESCARTE_MAX
+}
+
+/** ¿El descarte cubre todas las NP que frenan? (otra NP con saldo vuelve a frenar). */
+export function descarteCubre(b: BloqueoSaldo | null, d: DescarteSaldoForm | null): boolean {
+  if (!b || !b.np_ids.length) return true
+  if (!d || !motivoDescarteValido(d.motivo)) return false
+  return b.np_ids.every((id) => d.np_ids.includes(id))
+}
+
+/** El bloqueo a partir de las candidatas que frenan (null si ninguna). */
+export function bloqueoDe(frenan: CandidatoAvisoNp[]): BloqueoSaldo | null {
+  if (!frenan.length) return null
+  return { np_ids: frenan.map((c) => c.np_id!), numeros: frenan.map((c) => c.numero), libres: frenan.map((c) => Number(c.libre) || 0) }
+}
+
+export const TITULO_FRENO_SALDO = "Este cliente tiene NP con saldo de este hormigón. Usala o decí por qué no sirve."
+
+/** «NP X, 21 m³ libres» (una o varias). */
+const conLibres = (b: BloqueoSaldo) => b.numeros.map((n, i) => `${n}, ${m3t(b.libres[i] ?? 0)} m³ libres`).join("; ")
+
+/** El cartel al tocar Guardar con el freno sin resolver. */
+export const msjNoGuardaHaySaldo = (b: BloqueoSaldo) =>
+  `${b.numeros.length > 1 ? "Hay NP" : "Hay una NP"} con saldo de este hormigón (${conLibres(b)}): tocá «Usar esta NP» o «No sirve» con el motivo.`
+
+/** La línea gris del descarte confirmado. */
+export const textoDescarte = (numeros: string[], motivo: string) => `NP nueva aunque había ${numeros.join(", ") || "NP"} con saldo. Motivo: ${motivo.trim()}`
