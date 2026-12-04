@@ -10,13 +10,8 @@ import { useEffect, useState } from "react"
 import { cargarNpPendientesZomatik, cargarNpSaldos } from "@/lib/zomatik/np-cliente"
 import { MSJ_SALDO, cuentaAlertaSaldo, textoAlertaSaldo } from "@/lib/zomatik/saldo-cliente"
 
-export function NpAlertaSaldo({ clientId, siempre, deshabilitado, onVer }: {
-  clientId: string
-  /** Mostrarla aunque no haya NP pendientes (con «Traer NP de Zomatik»). */
-  siempre?: boolean
-  deshabilitado?: boolean
-  onVer: () => void
-}) {
+/** Cuántas NP con saldo tiene el cliente (copia nocturna de Zomatik + sistema). null mientras se lee o sin cliente. */
+export function useCuentaSaldo(clientId: string): number | null {
   const [n, setN] = useState<number | null>(null)
   useEffect(() => {
     setN(null)
@@ -27,6 +22,17 @@ export function NpAlertaSaldo({ clientId, siempre, deshabilitado, onVer }: {
       vivo = false
     }
   }, [clientId])
+  return n
+}
+
+export function NpAlertaSaldo({ clientId, siempre, deshabilitado, onVer }: {
+  clientId: string
+  /** Mostrarla aunque no haya NP pendientes (con «Traer NP de Zomatik»). */
+  siempre?: boolean
+  deshabilitado?: boolean
+  onVer: () => void
+}) {
+  const n = useCuentaSaldo(clientId)
   if (!clientId || n === null || (n === 0 && !siempre)) return null
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900">

@@ -204,8 +204,13 @@ export type NpSaldoCliente = {
   pendiente: number | null
   /** m³ libres en el sistema (solo en_sistema) */
   libre: number | null
-  /** El artículo del renglón que sirve (o de los renglones, si ninguno sirve) */
+  /** El artículo del renglón que sirve (o de los renglones, si ninguno sirve): nombre y código de Zomatik */
   articulo: string | null
+  articuloCodigo: string | null
+  /** La fórmula con que se usa (su código), si el artículo está vinculado a una fórmula */
+  formula: string | null
+  /** Sin fórmula en el pedido: las fórmulas vinculadas al artículo del renglón (con más de una, «¿Con qué fórmula?») */
+  formulas: FormulaEquiv[]
   /** La NP del sistema (en_sistema). */
   np_id: string | null
   /** Para traerla: la fórmula y la planta con que se trae (la del pedido o, si es equivalente, la de la otra planta). */
@@ -223,34 +228,39 @@ export type FilaEnSistema = { numero: string; np_id: string; libre: number; form
 
 const m3t = (n: number) => String(Math.round(Number(n) * 1000) / 1000).replace(".", ",")
 
-/** Textos del saldo del cliente (7 de la spec). Sin montos. */
+/** Textos del saldo del cliente (7 de la spec, cortos para la gente de planta, 04/12). Sin montos. */
 export const MSJ_SALDO = {
   boton: "Ver todo el saldo del cliente",
-  buscando: "Buscando en Zomatik…",
-  titulo: (cliente: string) => `Saldo en Zomatik de ${cliente}`,
-  vacio: "El cliente no tiene NP pendientes en Zomatik.",
-  sirve: (pendiente: number) => `${m3t(pendiente)} m³ pendientes`,
-  en_sistema: (libre: number) => `${m3t(libre)} m³ libres (ya en el sistema)`,
-  equivalente: (pendiente: number, planta: string) => `${m3t(pendiente)} m³ · Es de ${planta} (mismo hormigón): cuenta como saldo; su remito va a mano.`,
-  equivalente_en_sistema: (libre: number, planta: string) => `${m3t(libre)} m³ libres (ya en el sistema) · Es de ${planta} (mismo hormigón): su remito va a mano.`,
-  otro_hormigon: (articulo: string) => `Es de otro hormigón: ${articulo}.`,
-  otra_planta: (planta: string, delPedido: string) => `Es de ${planta}: no sirve para ${delPedido}.`,
-  solo_bombeo: (detalle: string) => `Solo bombeo (${detalle}): no es hormigón.`,
-  con_remitos: "Tiene remitos de antes: por ahora se usa a mano.",
-  con_remitos_sin_migracion: "Tiene remitos de antes: falta activarlo en la base (avisale a Bautista); por ahora se usa a mano.",
-  con_remitos_sirve: "tiene remitos de antes",
-  otro_remito: (deLaNp: "R" | "X") => (deLaNp === "X" ? "Es NP2 (remito X) y el pedido es R." : "Es NP (remito R) y el pedido es X."),
-  sin_pendiente: "No le quedan m³ pendientes de ese hormigón.",
-  cerrada: "En el sistema está para devolver o ya se devolvió: no se usa.",
-  renglon_doble: (articulo: string) => `Tiene dos renglones de ${articulo}: se usa a mano.`,
-  sin_formula: "Elegí la fórmula del pedido para usar el saldo.",
-  usar_todo: (m3: number) => `Usar todo el saldo (${m3t(m3)} m³)`,
+  buscando: "Buscando el saldo en Zomatik…",
+  titulo: (cliente: string) => `Saldo a favor de ${cliente} en Zomatik`,
+  vacio: "No tiene NP pendientes en Zomatik.",
+  en_sistema: "ya en el sistema",
+  equivalente: (planta: string) => `${planta} · mismo hormigón`,
+  con_remitos_sirve: "tiene remitos",
+  otro_hormigon: "otro hormigón",
+  otra_planta: (planta: string) => `otra planta (${planta})`,
+  solo_bombeo: "solo bombeo",
+  con_remitos: "tiene remitos: va a mano",
+  con_remitos_sin_migracion: "tiene remitos: va a mano",
+  otro_remito: (deLaNp: "R" | "X") => (deLaNp === "X" ? "es NP2 (X)" : "es NP (R)"),
+  sin_pendiente: "sin m³ pendientes",
+  renglon_doble: "dos renglones iguales: va a mano",
+  varios_hormigones: "varios hormigones: elegí la fórmula",
+  sin_formula: "sin fórmula vinculada",
+  cerrada: "para devolver",
+  usar: "Usar",
+  usar_todo: "Usar todo el saldo",
+  no_usar_todo: "No, hacer NP nueva",
+  con_que_formula: "¿Con qué fórmula?",
   trayendo: (numero: string, i: number, n: number) => `Trayendo ${numero} (${i} de ${n})…`,
-  alcanza: "Alcanza con el saldo: no se hace NP nueva.",
-  resto: (m3: number, n: number, lista: string, resto: number) => `Toma ${m3t(m3)} m³ de ${n} NP (${lista}) y ${m3t(resto)} m³ van en una NP nueva.`,
-  no_usar: "No usar esta",
-  motivo: "Motivo: por qué no se usa esta NP",
+  /** «Sirven 18 m³ de 24 · NP nueva por 6» / «Sirven 18 m³ de 16 · alcanza» / «Sirven 18 m³» */
+  pie: (sirven: number, m3: number) =>
+    m3 > 0 ? `Sirven ${m3t(sirven)} m³ de ${m3t(m3)} · ${sirven + 0.001 >= m3 ? "alcanza, sin NP nueva" : `NP nueva por ${m3t(m3 - sirven)}`}` : `Sirven ${m3t(sirven)} m³`,
+  motivo: "Motivo: por qué no se usa el saldo",
+  descarte: (motivo: string) => `NP nueva aunque hay saldo. Motivo: ${motivo}`,
   precio: "Precio: en Zomatik",
+  leido: (hora: string) => `leído ${hora}`,
+  leer_de_nuevo: "actualizar",
   no_se_entiende: "Zomatik mostró el saldo de una forma que no se entiende. Avisale a Bautista.",
 } as const
 
@@ -277,10 +287,14 @@ export function clasificarSaldo(o: {
   conPrevios: boolean
 }): NpSaldoCliente[] {
   const formula = o.formulas.find((f) => f.id === o.pedido.formulaId) ?? null
-  const plantaPedido = o.pedido.plantId ? o.plantas[o.pedido.plantId] || "la planta del pedido" : "la planta del pedido"
   const equivs = equivalentesDe(formula, o.formulas)
   const porCodigo = new Map<string, FormulaEquiv[]>()
   for (const f of o.formulas) if (f.zomatik_articulo_codigo) porCodigo.set(String(f.zomatik_articulo_codigo), [...(porCodigo.get(String(f.zomatik_articulo_codigo)) || []), f])
+  const fPorId = new Map(o.formulas.map((f) => [f.id, f]))
+  const artDe = (fId: string | null) => {
+    const f = fPorId.get(fId || "")
+    return f?.zomatik_articulo_codigo ? Number(f.zomatik_articulo_codigo) : null
+  }
   const out: (NpSaldoCliente & { rango: number })[] = []
   for (const np of o.nps) {
     if (!esSerieRebucret(np.numero)) continue
@@ -288,48 +302,76 @@ export function clasificarSaldo(o: {
     const hormigon = np.renglones.filter((r) => !esRenglonServicio(r, o.servicios))
     const base = {
       numero: np.numero, comprobante: np.comprobante, remito, fecha: np.fecha, usable: false, equivalente: false, pendiente: null as number | null, libre: null as number | null,
-      articulo: hormigon.map((r) => r.nombre || r.codigo).join(", ") || null, np_id: null as string | null, formula_id: null as string | null, plant_id: null as string | null,
-      planta: null as string | null, conRemitos: np.renglones.some((r) => r.entregado > 0.001), remitos: np.remitos,
+      articulo: hormigon.map((r) => r.nombre || r.codigo).join(", ") || null, articuloCodigo: hormigon[0]?.codigo ?? null, formula: null as string | null, formulas: [] as FormulaEquiv[],
+      np_id: null as string | null, formula_id: null as string | null, plant_id: null as string | null, planta: null as string | null,
+      conRemitos: np.renglones.some((r) => r.entregado > 0.001), remitos: np.remitos,
     }
     const fila = (estado: EstadoSaldo, texto: string, extra: Partial<NpSaldoCliente> = {}, rango = 3) => out.push({ ...base, estado, texto, ...extra, rango })
     if (!hormigon.length) {
-      fila("solo_bombeo", MSJ_SALDO.solo_bombeo(np.renglones.map((r) => `${r.nombre || r.codigo} ${m3t(r.pendiente)}`).join(", ")))
+      fila("solo_bombeo", MSJ_SALDO.solo_bombeo, { articulo: np.renglones.map((r) => r.nombre || r.codigo).join(", "), articuloCodigo: np.renglones[0]?.codigo ?? null })
       continue
     }
-    if (!formula) {
-      fila("sin_formula", `${hormigon.map((r) => `${r.nombre || r.codigo} ${m3t(r.pendiente)} m³`).join(", ")}`)
-      continue
-    }
-    // ¿Ya está en el sistema con el mismo hormigón (o el equivalente)? Se muestra lo libre del sistema
+    // Lo que ya está en el sistema (con lo libre del sistema)
     const todasFilas = o.enSistema.filter((x) => numeroNormalizado(x.numero) === numeroNormalizado(np.numero) && x.estado === "ok")
     const filas = todasFilas.filter((x) => x.saldo_decision !== "cerrada" && x.saldo_decision !== "devolver")
-    const delArticulo = (fId: string | null) => {
-      const f = o.formulas.find((y) => y.id === fId)
-      return f?.zomatik_articulo_codigo ? Number(f.zomatik_articulo_codigo) : null
+    const deRenglon = (cod: number | null | undefined) => hormigon.find((r) => r.codigo === String(cod ?? ""))
+    const enSis = (x: FilaEnSistema, extra: Partial<NpSaldoCliente>, rango: number) => {
+      const libre = Math.max(0, Number(x.libre) || 0)
+      const r = deRenglon(artDe(x.formula_id))
+      const art = { articulo: r?.nombre || base.articulo, articuloCodigo: r?.codigo ?? base.articuloCodigo, formula: fPorId.get(x.formula_id || "")?.code ?? null, np_id: x.np_id, formula_id: x.formula_id, plant_id: x.plant_id }
+      if (libre > 0.001) fila("en_sistema", extra.equivalente ? `${MSJ_SALDO.equivalente(extra.planta || "otra planta")} · ${MSJ_SALDO.en_sistema}` : MSJ_SALDO.en_sistema, { usable: true, libre, ...art, ...extra }, rango)
+      else fila("sin_pendiente", MSJ_SALDO.sin_pendiente, art)
     }
-    const mismo = filas.find((x) => delArticulo(x.formula_id) === Number(formula.zomatik_articulo_codigo))
-    const eqFila = mismo ? null : filas.find((x) => equivs.some((e) => Number(e.zomatik_articulo_codigo) === delArticulo(x.formula_id)))
+
+    // Sin fórmula en el pedido (04/12): la NP sirve si UN hormigón suyo está vinculado a una fórmula (de cualquier planta);
+    // al usarla, el pedido toma la planta y la fórmula de esa NP
+    if (!formula) {
+      const sis = filas.find((x) => Number(x.libre) > 0.001)
+      if (sis) {
+        enSis(sis, {}, 0)
+        continue
+      }
+      if (todasFilas.length) {
+        fila("cerrada", MSJ_SALDO.cerrada, { np_id: todasFilas[0].np_id })
+        continue
+      }
+      const conF = hormigon.map((r) => ({ r, fs: porCodigo.get(r.codigo) || [] })).filter((x) => x.fs.length)
+      if (!conF.length) {
+        fila("sin_formula", MSJ_SALDO.sin_formula)
+        continue
+      }
+      if (conF.length > 1) {
+        fila("renglon_doble", MSJ_SALDO.varios_hormigones)
+        continue
+      }
+      const { r, fs } = conF[0]
+      const art = { articulo: r.nombre || r.codigo, articuloCodigo: r.codigo, formulas: fs, formula: fs.length === 1 ? fs[0].code : null, formula_id: fs.length === 1 ? fs[0].id : null, plant_id: new Set(fs.map((f) => f.plant_id)).size === 1 ? fs[0].plant_id : null }
+      if (o.pedido.remito && o.pedido.remito !== remito) fila("otro_remito", MSJ_SALDO.otro_remito(remito), art)
+      else if (!(r.pendiente > 0.001)) fila("sin_pendiente", MSJ_SALDO.sin_pendiente, art)
+      else if (r.entregado > 0.001 && !o.conPrevios) fila("con_remitos", MSJ_SALDO.con_remitos_sin_migracion, { ...art, pendiente: r.pendiente })
+      else fila("sirve", r.entregado > 0.001 ? MSJ_SALDO.con_remitos_sirve : "", { ...art, usable: true, pendiente: r.pendiente }, 0)
+      continue
+    }
+
+    const mismo = filas.find((x) => artDe(x.formula_id) === Number(formula.zomatik_articulo_codigo))
+    const eqFila = mismo ? null : filas.find((x) => equivs.some((e) => Number(e.zomatik_articulo_codigo) === artDe(x.formula_id)))
     // Para devolver o devuelta en el sistema (del mismo hormigón o el equivalente): no se usa, aunque Zomatik la muestre pendiente
     const cerrada = !mismo && !eqFila ? todasFilas.find((x) => x.saldo_decision === "cerrada" || x.saldo_decision === "devolver") : null
-    if (cerrada && [formula, ...equivs].some((f) => Number(f.zomatik_articulo_codigo) === delArticulo(cerrada.formula_id))) {
+    if (cerrada && [formula, ...equivs].some((f) => Number(f.zomatik_articulo_codigo) === artDe(cerrada.formula_id))) {
       fila("cerrada", MSJ_SALDO.cerrada, { np_id: cerrada.np_id })
       continue
     }
-    if (o.pedido.remito && o.pedido.remito !== remito && (mismo || eqFila || hormigon.some((r) => r.codigo === String(formula.zomatik_articulo_codigo) || equivs.some((e) => String(e.zomatik_articulo_codigo) === r.codigo)))) {
+    const nuestroRenglon = hormigon.some((r) => r.codigo === String(formula.zomatik_articulo_codigo) || equivs.some((e) => String(e.zomatik_articulo_codigo) === r.codigo))
+    if (o.pedido.remito && o.pedido.remito !== remito && (mismo || eqFila || nuestroRenglon)) {
       fila("otro_remito", MSJ_SALDO.otro_remito(remito))
       continue
     }
     if (mismo) {
-      const libre = Math.max(0, Number(mismo.libre) || 0)
-      if (libre > 0.001) fila("en_sistema", MSJ_SALDO.en_sistema(libre), { usable: true, libre, np_id: mismo.np_id, formula_id: mismo.formula_id, plant_id: mismo.plant_id }, 0)
-      else fila("sin_pendiente", MSJ_SALDO.sin_pendiente, { np_id: mismo.np_id })
+      enSis(mismo, {}, 0)
       continue
     }
     if (eqFila) {
-      const libre = Math.max(0, Number(eqFila.libre) || 0)
-      const planta = (eqFila.plant_id && o.plantas[eqFila.plant_id]) || "otra planta"
-      if (libre > 0.001) fila("en_sistema", MSJ_SALDO.equivalente_en_sistema(libre, planta), { usable: true, equivalente: true, libre, np_id: eqFila.np_id, formula_id: eqFila.formula_id, plant_id: eqFila.plant_id, planta }, 1)
-      else fila("sin_pendiente", MSJ_SALDO.sin_pendiente, { np_id: eqFila.np_id })
+      enSis(eqFila, { equivalente: true, planta: (eqFila.plant_id && o.plantas[eqFila.plant_id]) || "otra planta" }, 1)
       continue
     }
     // El renglón del mismo artículo; si no, el del equivalente de la otra planta
@@ -349,29 +391,32 @@ export function clasificarSaldo(o: {
     if (!mios.length) {
       // De una fórmula de otra planta (no equivalente) o de ningún hormigón nuestro
       const deOtra = hormigon.map((r) => (porCodigo.get(r.codigo) || []).find((f) => f.plant_id && f.plant_id !== o.pedido.plantId)).find(Boolean)
-      if (deOtra && !hormigon.some((r) => (porCodigo.get(r.codigo) || []).some((f) => f.plant_id === o.pedido.plantId)))
-        fila("otra_planta", MSJ_SALDO.otra_planta(o.plantas[deOtra.plant_id!] || "otra planta", plantaPedido), { planta: o.plantas[deOtra.plant_id!] || null })
-      else fila("otro_hormigon", MSJ_SALDO.otro_hormigon(base.articulo || "otro"))
-      continue
-    }
-    const nombre = mios[0].nombre || mios[0].codigo
-    if (mios.length > 1) {
-      fila("renglon_doble", MSJ_SALDO.renglon_doble(nombre), { articulo: nombre })
+      const fDeOtra = deOtra ? fPorId.get(deOtra.id)! : null
+      if (fDeOtra && !hormigon.some((r) => (porCodigo.get(r.codigo) || []).some((f) => f.plant_id === o.pedido.plantId)))
+        fila("otra_planta", MSJ_SALDO.otra_planta(o.plantas[fDeOtra.plant_id!] || "otra"), { planta: o.plantas[fDeOtra.plant_id!] || null, formula: fDeOtra.code })
+      else fila("otro_hormigon", MSJ_SALDO.otro_hormigon)
       continue
     }
     const r = mios[0]
-    const destino = eq ? { formula_id: eq.id, plant_id: eq.plant_id, planta: (eq.plant_id && o.plantas[eq.plant_id]) || "otra planta" } : { formula_id: formula.id, plant_id: o.pedido.plantId, planta: null }
+    const destino = eq
+      ? { formula_id: eq.id, plant_id: eq.plant_id, planta: (eq.plant_id && o.plantas[eq.plant_id]) || "otra planta", formula: eq.code }
+      : { formula_id: formula.id, plant_id: o.pedido.plantId, planta: null, formula: formula.code }
+    const art = { articulo: r.nombre || r.codigo, articuloCodigo: r.codigo }
+    if (mios.length > 1) {
+      fila("renglon_doble", MSJ_SALDO.renglon_doble, art)
+      continue
+    }
     if (!(r.pendiente > 0.001)) {
-      fila("sin_pendiente", MSJ_SALDO.sin_pendiente, { articulo: nombre })
+      fila("sin_pendiente", MSJ_SALDO.sin_pendiente, art)
       continue
     }
     if (r.entregado > 0.001 && !o.conPrevios) {
-      fila("con_remitos", MSJ_SALDO.con_remitos, { articulo: nombre, pendiente: r.pendiente, ...destino })
+      fila("con_remitos", MSJ_SALDO.con_remitos_sin_migracion, { ...art, pendiente: r.pendiente, ...destino })
       continue
     }
-    const previos = r.entregado > 0.001 ? ` (${MSJ_SALDO.con_remitos_sirve})` : ""
-    if (eq) fila("equivalente", `${MSJ_SALDO.equivalente(r.pendiente, destino.planta!)}${previos}`, { usable: true, equivalente: true, articulo: nombre, pendiente: r.pendiente, ...destino }, 1)
-    else fila("sirve", `${MSJ_SALDO.sirve(r.pendiente)}${previos}`, { usable: true, articulo: nombre, pendiente: r.pendiente, ...destino }, 0)
+    const previos = r.entregado > 0.001 ? MSJ_SALDO.con_remitos_sirve : ""
+    if (eq) fila("equivalente", [MSJ_SALDO.equivalente(destino.planta!), previos].filter(Boolean).join(" · "), { usable: true, equivalente: true, pendiente: r.pendiente, ...art, ...destino }, 1)
+    else fila("sirve", previos, { usable: true, pendiente: r.pendiente, ...art, ...destino }, 0)
   }
   out.sort((a, b) => a.rango - b.rango || (a.fecha ?? "9999").localeCompare(b.fecha ?? "9999") || a.numero.localeCompare(b.numero))
   return out.map(({ rango: _r, ...x }) => x)

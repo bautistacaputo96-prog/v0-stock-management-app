@@ -44,7 +44,7 @@ import { FibraNpAviso } from "@/components/despacho/fibra-np-aviso"
 import { NpAvisoSaldo } from "@/components/zomatik/np-aviso-saldo"
 import { NpElegirFormula } from "@/components/zomatik/np-elegir-formula"
 import { NpSaldoCliente } from "@/components/zomatik/np-saldo-cliente"
-import { NpAlertaSaldo } from "@/components/zomatik/np-alerta-saldo"
+import { NpAlertaSaldo, useCuentaSaldo } from "@/components/zomatik/np-alerta-saldo"
 import { lineaRepartoSaldo, npsParaUsar } from "@/lib/zomatik/np"
 import { bloqueoDe, candidatosAvisoNp, debeAvisarNpConSaldo, descarteCubre, npsQueFrenan, type BloqueoSaldo, type CandidatoAvisoNp, type DescarteSaldoForm } from "@/lib/zomatik/np-aviso-saldo"
 import { avisoProyectoNp, propuestaDeProyecto } from "@/lib/zomatik/np-aviso-proyecto"
@@ -187,6 +187,11 @@ export function NpBloque({
     return () => clearTimeout(t)
   }, [pedirVerSaldo])
   const [equivs, setEquivs] = useState<NpSaldo[]>([])
+  // La caja del saldo (04/12): cómo quedó la lectura de Zomatik y si se cerró con «No, hacer NP nueva» sin motivo
+  const [estadoCaja, setEstadoCaja] = useState<"cargando" | "ok" | "fallo" | "vacio" | null>(null)
+  const [cajaOculta, setCajaOculta] = useState(false)
+  // Cuántas NP con saldo tiene el cliente (copia nocturna de Zomatik + sistema): con «NP nueva», la caja sale sola si hay
+  const nCliente = useCuentaSaldo(activo && lista ? clientId : "")
   const [descarteSaldo, setDescarteSaldo] = useState<(DescarteSaldoForm & { numeros: string[] }) | null>(null)
 
   useEffect(() => {
@@ -270,6 +275,10 @@ export function NpBloque({
     setVerSaldo(false)
     setDescarteSaldo(null)
   }, [clientId, formulaId, plantId])
+  useEffect(() => {
+    setCajaOculta(false)
+    setEstadoCaja(null)
+  }, [clientId])
 
   // Otro cliente, fórmula o planta: lo de la búsqueda anterior ya no vale (salvo el cambio que hizo la NP traída)
   useEffect(() => {
@@ -458,7 +467,14 @@ export function NpBloque({
   // (solo con el pedido sin NP todavía: con NP propias, primero crecen esas y la cuenta la hace el servidor al guardar)
   const ordenSaldo = valor.tipo === "saldo" && saldos && !yaTiene.length ? npsParaUsar({ saldos: [...saldos, ...equivs], elegida: valor.np_id, descartadas: descarteSaldo?.np_ids, remito: remitoPed }) : []
   const lineaSaldo = ordenSaldo.length > 1 ? lineaRepartoSaldo(m3, ordenSaldo) : null
-  const panelSaldo = verSaldo && clientId ? (
+  // La caja del saldo del cliente (04/12, una sola): sale sola con «NP nueva» si el cliente tiene NP con saldo y con «Traer
+  // NP de Zomatik» (pedido sin NP todavía); si no, con el botón. Reemplaza al aviso viejo, que queda solo si no se pudo leer
+  const autoCaja = !cajaOculta && ((avisarSaldo && valor.tipo === "nueva" && (nCliente ?? 0) > 0) || (valor.tipo === "saldo" && !yaTiene.length && !soloLectura))
+  const mostrarCaja = !!clientId && !(estado && !estado.entra) && (verSaldo || autoCaja)
+  const cajaLeida = mostrarCaja && (estadoCaja === "ok" || estadoCaja === "cargando")
+  // Las NP del sistema que frenan «NP nueva» (mismo hormigón, con libre): «No, hacer NP nueva» pide el motivo por ellas
+  const idsFreno = formulaId && saldos ? npsQueFrenan(candidatosAvisoNp({ sistema: saldos, zomatik: [], formulaId, max: 1000 }).lista).map((c) => c.np_id!) : []
+  const panelSaldo = mostrarCaja ? (
     <NpSaldoCliente
       clientId={clientId}
       clienteNombre={clienteNombre}
@@ -468,19 +484,34 @@ export function NpBloque({
       m3={m3}
       deshabilitado={deshabilitado}
       precio={puedeCon(usuario, "precios_np", "editar")}
-      onUsar={(id, rem) => {
-        onCambio({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: id })
-        if (!remito && onRemito) onRemito(rem)
+      pideMotivo={idsFreno.length > 0}
+      descarte={descarteVale?.motivo ?? null}
+      onCambiarDescarte={() => setDescarte(null)}
+      onEstado={setEstadoCaja}
+      onUsar={(u) => {
+        // Sin fórmula en el pedido: la planta y la fórmula de la NP (como al traerla por número)
+        if (!formulaId && u.formula_id) {
+          despuesDeTraer.current = { clientId, formulaId: u.formula_id, plantId: u.plant_id || plantId || "" }
+          if (onTraida) onTraida({ plant_id: u.plant_id, formula_id: u.formula_id } as NpSaldo, u.remito)
+          else onCambiarFormula?.(u.formula_id)
+        }
+        onCambio({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: u.id })
+        if (!remito && onRemito) onRemito(u.remito)
         setVueltaSaldos((v) => v + 1)
       }}
-      onDescartar={(ids, numeros, motivo) => setDescarteSaldo({ motivo, np_ids: ids, numeros })}
-      onCerrar={() => setVerSaldo(false)}
+      onNoUsar={(motivo) => {
+        if (valor.tipo !== "nueva") onCambio({ tipo: "nueva", proyecto_codigo: null, tope_m3: null, np_id: null })
+        if (motivo && idsFreno.length) setDescarte({ motivo, np_ids: [...idsFreno].sort() })
+        else {
+          setVerSaldo(false)
+          setCajaOculta(true)
+        }
+      }}
     />
   ) : null
-  // «Ojo: este cliente tiene saldo a favor en Zomatik» (04/12): con «NP nueva» si hay NP pendientes; con «Traer NP de
-  // Zomatik», siempre. Abre el panel
-  // En el alta la alerta va arriba, en «¿Qué NP?» (una sola); acá, al editar
-  const alertaSaldo = !alta && clientId && !verSaldo && (valor.tipo === "nueva" || valor.tipo === "saldo") && !(estado && !estado.entra) ? (
+  // «Ojo: este cliente tiene saldo a favor en Zomatik» (04/12): al editar, cuando la caja no sale sola (en el alta va
+  // arriba, en «¿Qué NP?»)
+  const alertaSaldo = !alta && clientId && !mostrarCaja && (valor.tipo === "nueva" || valor.tipo === "saldo") && !(estado && !estado.entra) ? (
     <NpAlertaSaldo clientId={clientId} siempre={valor.tipo === "saldo"} deshabilitado={deshabilitado} onVer={() => setVerSaldo(true)} />
   ) : null
   const botonVincular = puedeVincular && !soloLectura ? (
@@ -506,7 +537,7 @@ export function NpBloque({
           )}
         </div>
       )}
-      {avisarSaldo && (
+      {avisarSaldo && !cajaLeida && nCliente !== null && (
         <NpAvisoSaldo
           clientId={clientId}
           formulaId={formulaId}
@@ -636,9 +667,10 @@ export function NpBloque({
           )}
           {npYaNoSirve && <p className="text-xs text-amber-700">Esta NP no es de este cliente, hormigón o planta: buscala de nuevo o elegí «NP nueva».</p>}
           {clientId && formulaId && saldos === null && <p className="text-xs text-muted-foreground">Buscando NP con saldo…</p>}
-          {saldos && !saldos.length && !busqueda && <p className="text-xs text-muted-foreground">No hay NP con saldo de este cliente y hormigón.</p>}
-          {saldos && saldos.length > 0 && <p className="text-xs text-muted-foreground">Con saldo de este cliente:</p>}
-          {[...(saldos || []), ...(saldos ? equivs : [])].map((x) => (
+          {!cajaLeida && saldos && !saldos.length && !busqueda && <p className="text-xs text-muted-foreground">No hay NP con saldo de este cliente y hormigón.</p>}
+          {!cajaLeida && saldos && saldos.length > 0 && <p className="text-xs text-muted-foreground">Con saldo de este cliente:</p>}
+          {/* Con la caja del saldo a la vista, la lista y las cuentas están ahí (una sola caja) */}
+          {(cajaLeida ? [] : [...(saldos || []), ...(saldos ? equivs : [])]).map((x) => (
             <button
               key={x.id}
               type="button"
@@ -651,8 +683,8 @@ export function NpBloque({
               <span className="shrink-0 tabular-nums">{m3t(x.libre)} m³ libres</span>
             </button>
           ))}
-          {lineaSaldo && <p className="text-xs">{lineaSaldo}</p>}
-          {!lineaSaldo && saldoElegido && m3 > saldoElegido.libre + 0.001 && <p className="text-xs">Toma {m3t(saldoElegido.libre)} m³ de esa NP y {m3t(m3 - saldoElegido.libre)} m³ van en {saldoElegido.proyecto_codigo && proyectos?.some((p) => p.codigo === saldoElegido.proyecto_codigo) ? "otra NP del mismo proyecto" : "una NP nueva"}.</p>}
+          {!cajaLeida && lineaSaldo && <p className="text-xs">{lineaSaldo}</p>}
+          {!cajaLeida && !lineaSaldo && saldoElegido && m3 > saldoElegido.libre + 0.001 && <p className="text-xs">Toma {m3t(saldoElegido.libre)} m³ de esa NP y {m3t(m3 - saldoElegido.libre)} m³ van en {saldoElegido.proyecto_codigo && proyectos?.some((p) => p.codigo === saldoElegido.proyecto_codigo) ? "otra NP del mismo proyecto" : "una NP nueva"}.</p>}
         </div>
       )}
 
@@ -666,14 +698,14 @@ export function NpBloque({
         </div>
       )}
 
-      {puedePrecio && usable && <LineaPrecio info={infoPrecio!} valor={valor} precio={precio!} onPrecio={onPrecio!} editable={editable} lista={precioLista} actualizando={actualizando} onActualizar={actualizarLista} aviso={avisoActualizar} />}
+      {puedePrecio && usable && valor.tipo !== "saldo" && <LineaPrecio info={infoPrecio!} valor={valor} precio={precio!} onPrecio={onPrecio!} editable={editable} lista={precioLista} actualizando={actualizando} onActualizar={actualizarLista} aviso={avisoActualizar} />}
       {/* La NP ya está hecha sin la fibra del pedido (spec 2026-11-25): a la vista de quien programa */}
       <FibraNpAviso estado={estado} kgM3={fibraKgM3 ?? 0} />
       {puedePrecio && usable && infoPrecio!.fibra && fibraValida(fibraKgM3 ?? 0) && valor.tipo !== "saldo" && (
         <LineaFibra fibra={infoPrecio!.fibra} kg={kgDeFibra(fibraKgM3 ?? 0, m3)} proyecto={valor.tipo === "proyecto"} actualizando={actualizando} onActualizar={actualizarLista} />
       )}
 
-      <p className="text-[11px] text-muted-foreground">Crear proyecto: por ahora los proyectos se cargan en Zomatik.</p>
+      {valor.tipo === "proyecto" && <p className="text-[11px] text-muted-foreground">Crear proyecto: por ahora los proyectos se cargan en Zomatik.</p>}
       {yaTiene.length > 0 && (
         <div className="flex flex-wrap items-center gap-1 text-xs">
           <span className="text-muted-foreground">Ya tiene:</span>

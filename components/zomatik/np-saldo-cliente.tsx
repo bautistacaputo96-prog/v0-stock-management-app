@@ -1,98 +1,112 @@
 "use client"
 /**
- * «Ver todo el saldo del cliente» (04/12/2026, docs/specs/2026-12-04-saldo-cliente.md 3.4): el reporte PEND ENT DET de
- * Zomatik del cliente, cada NP con su estado para el pedido. Una línea por NP, de ancho fijo:
- *   ✔ sirve / ya en el sistema / mismo hormigón de la otra planta («Es de Canning (mismo hormigón)»): se pueden usar;
- *   – el resto (otro hormigón, otra planta, solo bombeo, remitos de antes sin activar, NP2 contra R…), solo se muestra.
- * «Usar todo el saldo» trae DE A UNA las que sirven y no están en el sistema (el traer de siempre, con sus controles) y
- * deja elegida la más vieja: al guardar, el servidor usa todas en orden y hace NP nueva solo por el resto. Tocar una línea
- * ✔ = «Usar esta primero». «No usar» la saca (con motivo si ya está en el sistema). Sin montos (el reporte no los trae).
+ * La caja del saldo del cliente en Zomatik (04/12/2026, docs/specs/2026-12-04-saldo-cliente.md 3.4, rediseño del dueño):
+ * UNA sola caja con el reporte PEND ENT DET del cliente. Una fila por NP, con el artículo (código y nombre) de su renglón
+ * y la fórmula con que se usa:
+ *   ✔ NP …4101 · 14/03 · 10091114 H30-620-10 C (HUD) · H30 HUD · 15 m³ [Usar]
+ *   ✔ las del mismo hormigón de la otra planta, con «Canning · mismo hormigón»;
+ *   – las que no sirven, en gris con el motivo corto (solo bombeo, otra planta…).
+ * Pie: «Sirven 18 m³ de 24 · NP nueva por 6» + [Usar todo el saldo] + [No, hacer NP nueva] (con motivo si hay NP del
+ * sistema que frenan, como «No sirve»).
+ * Sin fórmula en el pedido los botones andan igual: [Usar] trae la NP con la fórmula vinculada a su artículo (con más de
+ * una, «¿Con qué fórmula?») y quien llama completa la planta y la fórmula del pedido con las de la NP. [Usar todo] toma
+ * la fórmula de la NP más vieja y usa las demás del mismo hormigón (o el de la otra planta).
+ * «Usar» trae de a una las que no están en el sistema (el traer de siempre, con sus controles). Sin montos.
  */
 import { useEffect, useRef, useState } from "react"
 import { Input } from "@/components/ui/input"
 import { cargarSaldoCliente, traerNpDeZomatik, type RespuestaSaldoCliente } from "@/lib/zomatik/np-cliente"
-import { MSJ_SALDO, type NpSaldoCliente } from "@/lib/zomatik/saldo-cliente"
-import { lineaRepartoSaldo } from "@/lib/zomatik/np"
+import { MSJ_SALDO, formulasEquivalentes, type FormulaEquiv, type NpSaldoCliente } from "@/lib/zomatik/saldo-cliente"
 import { MOTIVO_DESCARTE_MAX, motivoDescarteValido } from "@/lib/zomatik/np-aviso-saldo"
 
 const hora = (iso: string) => new Date(iso).toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit", timeZone: "America/Argentina/Buenos_Aires" })
 const diaMes = (f: string | null) => (f ? `${f.slice(8, 10)}/${f.slice(5, 7)}` : "")
 const corto = (n: string) => n.replace(/^(NP2?) 0001-0000/, "$1 …")
+const m3t = (n: number) => n.toLocaleString("es-AR", { maximumFractionDigits: 1 })
+const m3De = (x: NpSaldoCliente) => Number(x.libre ?? x.pendiente ?? 0)
 
-export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, remito, m3, deshabilitado, precio, onUsar, onDescartar, onCerrar }: {
+/** La NP elegida para el pedido: su id y la planta y la fórmula con que quedó (para completar el pedido sin fórmula). */
+export type NpUsada = { id: string; remito: "R" | "X"; plant_id: string | null; formula_id: string | null }
+
+export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, remito, m3, deshabilitado, precio, pideMotivo, descarte, onUsar, onNoUsar, onCambiarDescarte, onEstado }: {
   clientId: string
   clienteNombre?: string | null
   formulaId: string
   plantId?: string
   remito?: string | null
-  /** m³ del pedido (para «Toma … de N NP y … van en una NP nueva») */
+  /** m³ del pedido (para el pie) */
   m3: number
   deshabilitado?: boolean
   /** Con precios_np.editar: «Precio: en Zomatik» (el reporte no trae precios). */
   precio?: boolean
-  /** Deja elegida la NP (la primera que se usa) y, sin R/X en el pedido, el de esa NP. */
-  onUsar: (npId: string, remito: "R" | "X") => void
-  /** «No usar» de NP ya en el sistema, con el motivo (va al descarte del pedido). */
-  onDescartar: (npIds: string[], numeros: string[], motivo: string) => void
-  onCerrar: () => void
+  /** «No, hacer NP nueva» pide motivo (hay NP del sistema con saldo del mismo hormigón). */
+  pideMotivo?: boolean
+  /** «No, hacer NP nueva» confirmado: el motivo (la caja queda en una línea gris con «Cambiar»). */
+  descarte?: string | null
+  /** Deja elegida la primera NP que se usa; las demás las suma el servidor al guardar. */
+  onUsar: (np: NpUsada) => void
+  /** «No, hacer NP nueva» (con el motivo, o null si no hacía falta). */
+  onNoUsar: (motivo: string | null) => void
+  onCambiarDescarte?: () => void
+  /** Cómo quedó la lectura (quien llama muestra el aviso viejo si falla). */
+  onEstado?: (e: "cargando" | "ok" | "fallo" | "vacio") => void
 }) {
   const [resp, setResp] = useState<RespuestaSaldoCliente | null>(null)
+  const [cargando, setCargando] = useState(true)
   const [vuelta, setVuelta] = useState(0)
   const [trayendo, setTrayendo] = useState<string | null>(null)
   const [errores, setErrores] = useState<Record<string, string>>({})
   // Las traídas en esta pantalla: número → id en el sistema
   const [traidas, setTraidas] = useState<Record<string, string>>({})
-  const [fuera, setFuera] = useState<Set<string>>(new Set())
+  // «¿Con qué fórmula?» de una fila (sin fórmula en el pedido); `todo`: era para «Usar todo»
+  const [eligiendo, setEligiendo] = useState<{ numero: string; todo: boolean } | null>(null)
+  const [noUsar, setNoUsar] = useState(false)
   const [motivo, setMotivo] = useState("")
-  const [descartado, setDescartado] = useState<string | null>(null)
   // El R/X del pedido al leer: si lo pone «Usar» (el de la NP), no se vuelve a leer Zomatik por eso
   const remitoRef = useRef(remito)
   remitoRef.current = remito
+  const onEstadoRef = useRef(onEstado)
+  onEstadoRef.current = onEstado
+  const clienteAntes = useRef(clientId)
 
   useEffect(() => {
     let vivo = true
-    setResp(null)
+    // Otro cliente: se borra lo anterior; misma persona con otra fórmula o planta: queda a la vista mientras se relee
+    if (clienteAntes.current !== clientId) setResp(null)
+    clienteAntes.current = clientId
+    setCargando(true)
     setErrores({})
-    setTraidas({})
-    setFuera(new Set())
-    setDescartado(null)
-    cargarSaldoCliente({ clientId, plantId: formulaId ? plantId : null, formulaId: formulaId || null, remito: remitoRef.current || null }).then((r) => vivo && setResp(r))
+    setEligiendo(null)
+    onEstadoRef.current?.("cargando")
+    cargarSaldoCliente({ clientId, plantId: formulaId ? plantId : null, formulaId: formulaId || null, remito: remitoRef.current || null }).then((r) => {
+      if (!vivo) return
+      setResp(r)
+      setCargando(false)
+      onEstadoRef.current?.(!r.ok ? "fallo" : r.nps.length ? "ok" : "vacio")
+    })
     return () => {
       vivo = false
     }
   }, [clientId, formulaId, plantId, vuelta])
 
-  const caja = "space-y-1 rounded-md border border-border bg-muted/30 px-2 py-1.5 text-xs"
-  if (!resp) return <div className={caja}><p className="text-muted-foreground">{MSJ_SALDO.buscando}</p></div>
-  if (!resp.ok) {
-    return (
-      <div className={caja}>
-        <p className="text-amber-700">{resp.error}</p>
-        <div className="flex gap-1.5">
-          <button type="button" className="rounded border bg-white px-2 py-0.5" onClick={() => setVuelta((v) => v + 1)}>Probar de nuevo</button>
-          <button type="button" className="rounded border bg-white px-2 py-0.5" onClick={onCerrar}>Cerrar</button>
-        </div>
-      </div>
-    )
-  }
+  const caja = "space-y-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-950"
+  if (!resp) return <div className={caja}><p className="text-amber-800">{MSJ_SALDO.buscando}</p></div>
+  if (!resp.ok) return null
+  if (!resp.nps.length) return null
 
   const idDe = (x: NpSaldoCliente) => x.np_id || traidas[x.numero] || null
   // Sin R/X en el pedido: el de la primera que se puede usar (nunca NP y NP2 juntas, como el servidor)
-  const remitoUsar = remito === "R" || remito === "X" ? remito : resp.nps.find((x) => x.usable && !fuera.has(x.numero))?.remito ?? null
-  const usables = resp.nps.filter((x) => x.usable && !fuera.has(x.numero) && (!remitoUsar || x.remito === remitoUsar))
-  const aTraer = usables.filter((x) => !idDe(x))
-  const totalUsable = usables.reduce((s, x) => s + Number(x.libre ?? x.pendiente ?? 0), 0)
-  const linea = formulaId && usables.length ? lineaRepartoSaldo(m3, usables.map((x) => ({ numero: x.numero, libre: Number(x.libre ?? x.pendiente ?? 0) }))) : null
-  // «No usar» de una NP del sistema (o traída desde este panel): va al descarte del pedido, con motivo
-  const fueraEnSistema = resp.nps.filter((x) => fuera.has(x.numero) && idDe(x))
-  const ocupado = !!trayendo || !!deshabilitado
+  const remitoUsar = remito === "R" || remito === "X" ? remito : resp.nps.find((x) => x.usable)?.remito ?? null
+  const usables = resp.nps.filter((x) => x.usable && (!remitoUsar || x.remito === remitoUsar))
+  const sirven = usables.reduce((t, x) => t + m3De(x), 0)
+  const ocupado = !!trayendo || !!deshabilitado || cargando
 
-  /** Trae una NP (si no está en el sistema) y devuelve su id, o null si no se pudo (el error queda en su línea). */
-  async function traer(x: NpSaldoCliente, i: number, n: number): Promise<string | null> {
+  /** Trae una NP (si no está en el sistema) con esa fórmula y planta; su id, o null (el error queda en su línea). */
+  async function traer(x: NpSaldoCliente, f: { id: string | null; plant_id: string | null }, i: number, n: number): Promise<string | null> {
     const ya = idDe(x)
     if (ya) return ya
-    setTrayendo(MSJ_SALDO.trayendo(x.numero, i, n))
-    const r = await traerNpDeZomatik({ numero: x.numero, plantId: x.plant_id, clientId, formulaId: x.formula_id, remito: remito || null })
+    setTrayendo(MSJ_SALDO.trayendo(corto(x.numero), i, n))
+    const r = await traerNpDeZomatik({ numero: x.numero, plantId: f.id ? f.plant_id : null, clientId, formulaId: f.id, remito: remitoUsar })
     if (!r.ok) {
       setErrores((e) => ({ ...e, [x.numero]: r.error }))
       return null
@@ -101,103 +115,131 @@ export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, re
     return r.np.id
   }
 
-  async function usarTodo() {
+  /** La fórmula con que se usa una fila: la del servidor, la elegida en «¿Con qué fórmula?», o null (hay que elegir). */
+  const formulaDe = (x: NpSaldoCliente, elegida?: FormulaEquiv | null): { id: string | null; plant_id: string | null } | null => {
+    if (elegida) return { id: elegida.id, plant_id: elegida.plant_id }
+    if (x.formula_id || formulaId || x.np_id) return { id: x.formula_id, plant_id: x.plant_id }
+    return x.formulas.length === 1 ? { id: x.formulas[0].id, plant_id: x.formulas[0].plant_id } : null
+  }
+
+  async function usar(x: NpSaldoCliente, elegida?: FormulaEquiv) {
     if (ocupado) return
+    const f = formulaDe(x, elegida)
+    if (!f) return setEligiendo({ numero: x.numero, todo: false })
+    setEligiendo(null)
+    setErrores((e) => ({ ...e, [x.numero]: "" }))
+    const id = await traer(x, f, 1, 1)
+    setTrayendo(null)
+    if (id) onUsar({ id, remito: x.remito, plant_id: f.plant_id, formula_id: f.id })
+  }
+
+  async function usarTodo(elegida?: FormulaEquiv) {
+    if (ocupado || !usables.length) return
+    const primera = usables[0]
+    const f0 = formulaDe(primera, elegida)
+    if (!f0) return setEligiendo({ numero: primera.numero, todo: true })
+    setEligiendo(null)
     setErrores({})
-    const ids: Record<string, string> = {}
-    let i = 0
+    // Sin fórmula en el pedido: las del mismo hormigón que la primera (o su equivalente de la otra planta)
+    const fPrimera = elegida ?? primera.formulas.find((y) => y.id === f0.id) ?? null
+    const lista: { x: NpSaldoCliente; f: { id: string | null; plant_id: string | null } }[] = []
     for (const x of usables) {
+      if (x === primera) lista.push({ x, f: f0 })
+      else if (formulaId) lista.push({ x, f: { id: x.formula_id, plant_id: x.plant_id } })
+      else if (x.articuloCodigo && x.articuloCodigo === primera.articuloCodigo) lista.push({ x, f: x.np_id ? { id: x.formula_id, plant_id: x.plant_id } : f0 })
+      else {
+        const eq = fPrimera ? x.formulas.find((y) => formulasEquivalentes(fPrimera, y)) : null
+        if (eq) lista.push({ x, f: { id: eq.id, plant_id: eq.plant_id } })
+      }
+    }
+    const aTraer = lista.filter(({ x }) => !idDe(x)).length
+    let i = 0
+    let primeraId: string | null = null
+    for (const { x, f } of lista) {
       if (!idDe(x)) i++
-      const id = await traer(x, i, aTraer.length)
-      if (id) ids[x.numero] = id
+      const id = await traer(x, f, i, aTraer)
+      if (x === primera) primeraId = id
+      if (id && !primeraId) primeraId = id
     }
     setTrayendo(null)
-    // La primera que se usa: la más vieja del mismo hormigón (las equivalentes, después)
-    const primera = usables.find((x) => ids[x.numero] && !x.equivalente) || usables.find((x) => ids[x.numero])
-    if (primera) onUsar(ids[primera.numero], primera.remito)
+    if (primeraId) onUsar({ id: primeraId, remito: primera.remito, plant_id: f0.plant_id, formula_id: f0.id })
   }
 
-  async function usarPrimero(x: NpSaldoCliente) {
-    if (ocupado) return
-    setErrores((e) => ({ ...e, [x.numero]: "" }))
-    const id = await traer(x, 1, 1)
-    setTrayendo(null)
-    if (id) onUsar(id, x.remito)
-  }
-
-  function alternarFuera(x: NpSaldoCliente) {
-    setDescartado(null)
-    setFuera((f) => {
-      const n = new Set(f)
-      if (n.has(x.numero)) n.delete(x.numero)
-      else n.add(x.numero)
-      return n
-    })
-  }
-
+  const elegir = eligiendo ? resp.nps.find((x) => x.numero === eligiendo.numero) : null
   return (
     <div className={caja}>
-      <div className="flex items-center gap-2">
+      <div className="flex items-baseline gap-2">
         <span className="min-w-0 flex-1 font-medium">{MSJ_SALDO.titulo(clienteNombre || resp.cliente)}</span>
-        <span className="text-muted-foreground">leído {hora(resp.leido)}</span>
-        <button type="button" className="rounded border bg-white px-1.5 py-0.5" disabled={ocupado} onClick={() => setVuelta((v) => v + 1)}>Leer de nuevo</button>
-        <button type="button" className="rounded border bg-white px-1.5 py-0.5" onClick={onCerrar}>Cerrar</button>
+        <span className="shrink-0 text-[11px] text-amber-800">
+          {cargando ? "actualizando…" : MSJ_SALDO.leido(hora(resp.leido))} ·{" "}
+          <button type="button" className="underline disabled:opacity-50" disabled={ocupado} onClick={() => setVuelta((v) => v + 1)}>{MSJ_SALDO.leer_de_nuevo}</button>
+        </span>
       </div>
-      {!resp.nps.length && <p className="text-muted-foreground">{MSJ_SALDO.vacio}</p>}
-      {!formulaId && resp.nps.length > 0 && <p className="text-amber-700">{MSJ_SALDO.sin_formula}</p>}
       {resp.nps.map((x) => {
-        const quitada = fuera.has(x.numero)
-        const id = idDe(x)
+        const sirve = usables.includes(x)
+        const traida = !!traidas[x.numero] && !x.np_id
         return (
-          <div key={x.numero} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <button
-              type="button"
-              disabled={!x.usable || quitada || ocupado || !formulaId}
-              title={x.usable ? "Usar esta primero" : undefined}
-              onClick={() => usarPrimero(x)}
-              className={x.usable && !quitada ? "flex min-w-0 flex-1 items-center gap-2 rounded px-1 text-left hover:bg-muted/60" : "flex min-w-0 flex-1 items-center gap-2 px-1 text-left text-muted-foreground"}
-            >
-              <span className={x.usable && !quitada ? "w-3 text-green-700" : "w-3"}>{x.usable && !quitada ? "✔" : "–"}</span>
-              <span className="w-28 shrink-0 font-medium tabular-nums">{corto(x.numero)}</span>
-              <span className="w-10 shrink-0 tabular-nums">{diaMes(x.fecha)}</span>
-              <span className="w-40 shrink-0 truncate">{x.articulo || ""}</span>
-              <span className={quitada ? "min-w-0 flex-1 line-through" : x.equivalente ? "min-w-0 flex-1 text-blue-800" : "min-w-0 flex-1"}>{x.texto}{id && !x.np_id ? " · traída" : ""}</span>
-            </button>
-            {x.usable && !deshabilitado && formulaId && (
-              <button type="button" disabled={ocupado} className="rounded border bg-white px-1.5 py-0.5" onClick={() => alternarFuera(x)}>{quitada ? "Usar" : MSJ_SALDO.no_usar}</button>
+          <div key={x.numero}>
+            <div className={sirve ? "flex items-center gap-1.5" : "flex items-center gap-1.5 text-muted-foreground"}>
+              <span className={sirve ? "w-3 shrink-0 text-green-700" : "w-3 shrink-0"}>{sirve ? "✔" : "–"}</span>
+              <span className="w-[5.5rem] shrink-0 font-medium tabular-nums">{corto(x.numero)}</span>
+              <span className="w-9 shrink-0 tabular-nums">{diaMes(x.fecha)}</span>
+              <span className="min-w-0 flex-1 truncate" title={[x.articuloCodigo, x.articulo, x.formula && `fórmula ${x.formula}`, x.texto].filter(Boolean).join(" · ")}>
+                {[x.articuloCodigo, x.articulo].filter(Boolean).join(" ")}
+                {x.formula ? <span className="text-muted-foreground"> · {x.formula}</span> : null}
+                {x.texto ? <span className={x.equivalente ? "text-blue-800" : ""}> · {x.texto}</span> : null}
+                {traida ? <span className="text-green-700"> · traída</span> : null}
+              </span>
+              {sirve && <span className="w-12 shrink-0 text-right tabular-nums">{m3t(m3De(x))} m³</span>}
+              {sirve && (
+                <button type="button" disabled={ocupado} className="shrink-0 rounded border border-amber-400 bg-white px-1.5 py-0.5 font-medium disabled:opacity-50" onClick={() => usar(x)}>
+                  {MSJ_SALDO.usar}
+                </button>
+              )}
+            </div>
+            {elegir === x && (
+              <div className="flex flex-wrap items-center gap-1 pl-5">
+                <span>{MSJ_SALDO.con_que_formula}</span>
+                {x.formulas.map((f) => (
+                  <button key={f.id} type="button" disabled={ocupado} className="rounded border border-amber-400 bg-white px-1.5 py-0.5" onClick={() => (eligiendo?.todo ? usarTodo(f) : usar(x, f))}>
+                    {f.code}
+                  </button>
+                ))}
+              </div>
             )}
-            {errores[x.numero] && <span className="w-full pl-5 text-red-700">{errores[x.numero]}</span>}
+            {errores[x.numero] && <p className="pl-5 text-red-700">{errores[x.numero]}</p>}
           </div>
         )
       })}
-      {precio && resp.nps.some((x) => x.usable) && <p className="text-muted-foreground">{MSJ_SALDO.precio}</p>}
-      {fueraEnSistema.length > 0 && !descartado && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Input value={motivo} maxLength={MOTIVO_DESCARTE_MAX} disabled={ocupado} onChange={(e) => setMotivo(e.target.value)} placeholder={MSJ_SALDO.motivo} className="h-7 w-72 max-w-full bg-white text-xs" />
-          <button
-            type="button"
-            disabled={ocupado || !motivoDescarteValido(motivo)}
-            className="rounded border bg-white px-2 py-0.5 font-medium disabled:opacity-50"
-            onClick={() => {
-              onDescartar(fueraEnSistema.map((x) => idDe(x)!), fueraEnSistema.map((x) => x.numero), motivo.trim())
-              setDescartado(motivo.trim())
-            }}
-          >
-            Confirmar
-          </button>
+      {precio && usables.length > 0 && <p className="text-[11px] text-amber-800">{MSJ_SALDO.precio}</p>}
+      {descarte ? (
+        <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
+          <span className="min-w-0 flex-1">{MSJ_SALDO.descarte(descarte)}</span>
+          {onCambiarDescarte && <button type="button" disabled={deshabilitado} className="rounded border bg-white px-1.5 py-0.5" onClick={() => { setMotivo(descarte); setNoUsar(true); onCambiarDescarte() }}>Cambiar</button>}
         </div>
-      )}
-      {descartado && <p className="text-muted-foreground">No se usa{fueraEnSistema.length > 1 ? "n" : ""}: {fueraEnSistema.map((x) => corto(x.numero)).join(", ")}. Motivo: {descartado}</p>}
-      {formulaId && usables.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2">
-          <button type="button" disabled={ocupado} className="rounded border border-primary bg-white px-2 py-0.5 font-medium disabled:opacity-50" onClick={usarTodo}>
-            {MSJ_SALDO.usar_todo(totalUsable)}
+      ) : usables.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-amber-200 pt-1">
+          <span className="min-w-0 flex-1 font-medium">{MSJ_SALDO.pie(sirven, m3)}</span>
+          <button type="button" disabled={ocupado} className="rounded border border-amber-500 bg-white px-2 py-0.5 font-medium disabled:opacity-50" onClick={() => usarTodo()}>
+            {MSJ_SALDO.usar_todo}
           </button>
-          {trayendo && <span className="text-muted-foreground">{trayendo}</span>}
+          {!noUsar && (
+            <button type="button" disabled={ocupado} className="rounded border border-amber-300 bg-white px-2 py-0.5 disabled:opacity-50" onClick={() => (pideMotivo ? setNoUsar(true) : onNoUsar(null))}>
+              {MSJ_SALDO.no_usar_todo}
+            </button>
+          )}
+          {trayendo && <span className="w-full text-amber-800">{trayendo}</span>}
+          {noUsar && (
+            <div className="flex w-full flex-wrap items-center gap-1.5">
+              <Input value={motivo} maxLength={MOTIVO_DESCARTE_MAX} disabled={deshabilitado} onChange={(e) => setMotivo(e.target.value)} placeholder={MSJ_SALDO.motivo} className="h-7 w-72 max-w-full bg-white text-xs" />
+              <button type="button" disabled={deshabilitado || !motivoDescarteValido(motivo)} className="rounded border bg-white px-2 py-0.5 font-medium disabled:opacity-50" onClick={() => { setNoUsar(false); onNoUsar(motivo.trim()) }}>
+                Confirmar
+              </button>
+              <button type="button" className="underline" onClick={() => setNoUsar(false)}>cancelar</button>
+            </div>
+          )}
         </div>
-      )}
-      {linea && <p>{linea}</p>}
-      {formulaId && usables.length > 0 && !linea && m3 > 0 && totalUsable + 0.001 >= m3 && <p>{MSJ_SALDO.alcanza}</p>}
+      ) : null}
     </div>
   )
 }
