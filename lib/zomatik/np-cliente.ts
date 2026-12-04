@@ -55,6 +55,8 @@ export type NpSaldo = {
   traida?: boolean
   /** R si es NP, X si es NP2. */
   remito?: "R" | "X" | null
+  /** Otra fórmula del mismo artículo que ya usa otro pedido (o tiene remitos): para usarla hay que cambiar la fórmula. */
+  formula_fija?: boolean
 }
 
 export async function cargarNpSaldos(filtro: { clientId?: string; formulaId?: string; plantId?: string } = {}): Promise<NpSaldo[]> {

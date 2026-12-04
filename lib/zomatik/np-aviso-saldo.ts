@@ -42,6 +42,9 @@ export type CandidatoAvisoNp = {
   mismoArticulo: boolean | null
   /** Lo que queda ya está facturado (01/12/2026: una NP pagada por adelantado con m³ sin remitir). */
   facturada: boolean
+  /** Mismo artículo pero otra fórmula que ya usa otro pedido o tiene remitos (03/12): el código de esa fórmula. No frena:
+   *  para usarla hay que cambiar la fórmula del pedido. null = se puede usar con la fórmula del pedido. */
+  otraFormula?: string | null
   remito: "R" | "X" | null
 }
 
@@ -105,6 +108,7 @@ export function candidatosAvisoNp(o: { sistema: NpSaldo[]; otras?: NpSaldo[]; zo
     todos.push({
       origen: "sistema", numero: x.numero || "NP", fecha: soloDia(x.fecha_zomatik) || soloDia(x.fecha), np_id: x.id, formula_id: x.formula_id, formula: x.formula,
       libre: Number(x.libre), mismoArticulo: o.formulaId ? delArticulo.has(x.id) : null, remito: x.remito ?? null, facturada: saldoFacturado(x.saldo_mensaje),
+      otraFormula: o.formulaId && delArticulo.has(x.id) && x.formula_fija && x.formula_id !== o.formulaId ? x.formula || "otra" : null,
     })
   }
   for (const p of conProyecto ? [] : o.zomatik) {
@@ -114,7 +118,8 @@ export function candidatosAvisoNp(o: { sistema: NpSaldo[]; otras?: NpSaldo[]; zo
     const c = comprobanteDeNumero(p.numero)
     todos.push({ origen: "zomatik", numero: p.numero, fecha: soloDia(p.fecha), np_id: null, formula_id: null, formula: null, libre: null, mismoArticulo: null, facturada: false, remito: c === "16" ? "X" : c === "15" ? "R" : null })
   }
-  const rango = (c: CandidatoAvisoNp) => (c.mismoArticulo === true ? 0 : c.mismoArticulo === null ? 1 : 2)
+  // Las que se pueden usar con la fórmula del pedido primero (son las que frenan); las de otra fórmula fija, después
+  const rango = (c: CandidatoAvisoNp) => (c.mismoArticulo === true ? (c.otraFormula ? 1 : 0) : c.mismoArticulo === null ? 2 : 3)
   todos.sort((a, b) => rango(a) - rango(b) || (a.fecha ?? "9999").localeCompare(b.fecha ?? "9999") || a.numero.localeCompare(b.numero))
   const max = o.max ?? MAX_AVISO_NP
   return { lista: todos.slice(0, max), resto: Math.max(0, todos.length - max) }
@@ -157,8 +162,14 @@ export function textoCandidato(c: CandidatoAvisoNp): string {
  */
 export function npsQueFrenan(lista: CandidatoAvisoNp[], o: { descartadas?: string[] | null } = {}): CandidatoAvisoNp[] {
   const fuera = new Set(o.descartadas ?? [])
-  return lista.filter((c) => c.origen === "sistema" && c.mismoArticulo === true && !!c.np_id && Number(c.libre) > 0.001 && !fuera.has(c.np_id))
+  return lista.filter((c) => c.origen === "sistema" && c.mismoArticulo === true && !c.otraFormula && !!c.np_id && Number(c.libre) > 0.001 && !fuera.has(c.np_id))
 }
+
+/** La línea de una NP con saldo de otra fórmula del mismo artículo que ya se usa con la suya (no se puede usar así). */
+export const msjOtraFormulaAviso = (formula: string) => `Es de otra fórmula (${formula}): para usarla, cambiá la fórmula del pedido a ${formula}.`
+
+/** Clave única de una candidata (las hermanas comparten el número): el id de la NP, o el número si es de Zomatik. */
+export const claveCandidato = (c: CandidatoAvisoNp) => c.np_id || `z:${c.numero}`
 
 /** Lo que frena el guardado: las NP (id, número y libres). */
 export type BloqueoSaldo = { np_ids: string[]; numeros: string[]; libres: number[] }

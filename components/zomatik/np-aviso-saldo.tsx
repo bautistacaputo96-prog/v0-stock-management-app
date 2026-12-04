@@ -17,7 +17,7 @@ import { useEffect, useState } from "react"
 import { Input } from "@/components/ui/input"
 import { cargarNpPendientesZomatik, cargarNpSaldos, type NpSaldo } from "@/lib/zomatik/np-cliente"
 import {
-  MOTIVO_DESCARTE_MAX, TITULO_FRENO_SALDO, candidatosAvisoNp, motivoDescarteValido, textoCandidato, textoDescarte, type CandidatoAvisoNp, type DescarteSaldoForm, type NpPendienteZomatik,
+  MOTIVO_DESCARTE_MAX, TITULO_FRENO_SALDO, candidatosAvisoNp, claveCandidato, motivoDescarteValido, msjOtraFormulaAviso, textoCandidato, textoDescarte, type CandidatoAvisoNp, type DescarteSaldoForm, type NpPendienteZomatik,
 } from "@/lib/zomatik/np-aviso-saldo"
 
 export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, saldos, deshabilitado, trayendo, onUsarSistema, onUsarZomatik, frena, numerosFreno, descarte, onDescartar, onCambiarDescarte }: {
@@ -95,15 +95,17 @@ export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, sal
   }
 
   const sistema = formulaId ? saldos : propios
-  // Con proyecto no se usan las pendientes de Zomatik ni las de otro hormigón: no hace falta esperarlas
-  if ((descartado && !frena) || sistema === null || (!proyectoCodigo && (propios === null || zomatik === null))) return null
+  // Con proyecto no se usan las pendientes de Zomatik ni las de otro hormigón: no hace falta esperarlas. Si frena, se
+  // muestra apenas están las del sistema (lo demás se suma cuando llega): el guardado ya está frenado
+  if ((descartado && !frena) || sistema === null || (!frena && !proyectoCodigo && (propios === null || zomatik === null))) return null
   const { lista, resto } = candidatosAvisoNp({ sistema, otras: propios ?? [], zomatik: zomatik ?? [], formulaId: formulaId || null, proyectoCodigo: proyectoCodigo ?? null })
   if (!lista.length) return null
 
   async function usarZomatik(c: CandidatoAvisoNp) {
-    setErrores((e) => ({ ...e, [c.numero]: "" }))
+    const k = claveCandidato(c)
+    setErrores((e) => ({ ...e, [k]: "" }))
     const error = await onUsarZomatik(c)
-    if (error) setErrores((e) => ({ ...e, [c.numero]: error }))
+    if (error) setErrores((e) => ({ ...e, [k]: error }))
   }
 
   const motivoOk = motivoDescarteValido(motivo)
@@ -113,22 +115,25 @@ export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, sal
       {lista.map((c) => {
         const ocupado = !!trayendo
         const otroHormigon = c.mismoArticulo === false
+        const otraFormula = c.otraFormula || null
         const sinFormula = c.origen === "zomatik" && !formulaId
+        const k = claveCandidato(c)
         return (
-          <div key={c.numero} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <div key={k} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <span className="min-w-0 flex-1 tabular-nums">{textoCandidato(c)}</span>
-            {!otroHormigon && <button
+            {!otroHormigon && !otraFormula && <button
               type="button"
               disabled={deshabilitado || ocupado || sinFormula}
               title={sinFormula ? "Elegí la fórmula del pedido para usarla" : undefined}
               className="rounded border border-amber-400 bg-white px-2 py-0.5 font-medium disabled:opacity-50"
               onClick={() => (c.origen === "sistema" ? onUsarSistema(c) : usarZomatik(c))}
             >
-              {trayendo === c.numero ? "Buscando en Zomatik…" : "Usar esta NP"}
+              {c.origen === "zomatik" && trayendo === c.numero ? "Buscando en Zomatik…" : "Usar esta NP"}
             </button>}
             {otroHormigon && <span className="w-full text-amber-800">Es de otro hormigón: para usarla, cambiá la fórmula del pedido.</span>}
+            {otraFormula && <span className="w-full text-amber-800">{msjOtraFormulaAviso(otraFormula)}</span>}
             {sinFormula && <span className="w-full text-amber-800">Elegí la fórmula del pedido para usarla.</span>}
-            {errores[c.numero] && <span className="w-full text-red-700">{errores[c.numero]}</span>}
+            {errores[k] && <span className="w-full text-red-700">{errores[k]}</span>}
           </div>
         )
       })}

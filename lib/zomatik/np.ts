@@ -1289,7 +1289,8 @@ export const MSJ_TRAER = {
   apagada_planta: (planta: string) => `La NP es de ${planta}: ahí las NP se cargan a mano en Zomatik.`,
   sin_conexion: "Sin conexión.",
   /** La fila de la NP tiene otra fórmula del mismo artículo y otro pedido (o un remito) ya la usa con esa (03/12, D4). */
-  otra_formula: (formula: string) => `Esa NP la usa otro pedido con la fórmula ${formula}: elegí esa fórmula.`,
+  otra_formula: (formula: string, porRemito = false) =>
+    porRemito ? `Esa NP ya tiene remitos con la fórmula ${formula}: elegí esa fórmula.` : `Esa NP la usa otro pedido con la fórmula ${formula}: elegí esa fórmula.`,
 } as const
 
 /** Texto corto de un hormigón de la NP: «H21-620-10 C (CAN) 108 m³». */

@@ -479,3 +479,20 @@ H21; los pedidos salieron con NP nuevas de lista (duplicadas en Zomatik).
   "cancelar": «Usar esta NP» sigue disponible. «No sirve» y el freno solo aparecen con la fórmula elegida (sin fórmula no
   se sabe el artículo). La función del guardado es `handleSave` (la spec decía `handleSubmit`).
 - **Control de eliminadas:** las filas se agrupan por `zomatik_codigo` (sin código, por número).
+
+### 14.1 Arreglos de la revisión (03/12)
+
+- **El freno solo exige NP que se pueden usar.** Una NP con saldo de otra fórmula del mismo artículo que ya usa otro
+  pedido activo (o tiene remitos) no frena: `npsConSaldo` la marca `formula_fija` y el aviso la muestra al final del
+  mismo artículo con «Es de otra fórmula (X): para usarla, cambiá la fórmula del pedido a X.», sin «Usar esta NP».
+  `otra_formula` con solo remitos dice «Esa NP ya tiene remitos con la fórmula X: elegí esa fórmula.».
+- **Ajuste en "revisar" (cambia la decisión 16 solo para "revisar"):** si el ajuste no llegó a Grabar (paso fuera
+  de `grabar_np` / `verificar_np` / `aplicar`), la NP va a «NP con saldo» con su libre según lo despachado, frena y se
+  puede usar (`npUsable`). Así queda la de varios hormigones por E2. Al reintentar ese ajuste, el plan se vuelve a armar
+  con lo que comprometen los otros pedidos (decisión 16). Siguen afuera: `pendiente`, `generando` y el "revisar" que pudo
+  grabar en Zomatik. «Devolver el saldo» sigue bloqueado con cualquier ajuste en curso.
+- **Aviso:** las claves y los errores van por NP (id; las hermanas comparten el número). Si frena, el aviso aparece
+  apenas llegan las NP del sistema, sin esperar las pendientes de Zomatik. Las que se pueden usar van primero (son las
+  que frenan).
+- Pruebas nuevas: freno con otra fórmula fija (por pedido y por remito), freno con ajuste en "revisar", freno en
+  `pasadaNp` (no genera, Actividad una vez, con el descarte guardado sí genera) y las del aviso.

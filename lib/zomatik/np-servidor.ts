@@ -26,7 +26,7 @@ import {
   pedidoConNp, planificarNp, saldoProyectoEnUso, controlDespacho, npConSaldo, saldoNp, esNpTraida, msjTraidaDevolver, MSJ_TRAER, msjHaySaldo, type EstadoNp, type FilaNp, type ModoNp, type PlantaNp, type SaldoNp, type TipoNp, type UsoPlan, type UsoSaldo,
 } from "@/lib/zomatik/np"
 import {
-  AJUSTE_EN_CURSO, EDICION_ABIERTA, MIN_JUNTAR_EDICION, MSJ_EDICION_CANCELADO, MSJ_EDICION_YA_NO_HACE_FALTA, MSJ_NP_AJUSTANDOSE, ORIGEN_FINALIZAR, ORIGEN_PEDIDO, PASO_NP_SIN_USO, TOL_AJUSTE,
+  AJUSTE_EN_CURSO, EDICION_ABIERTA, MIN_JUNTAR_EDICION, MSJ_EDICION_CANCELADO, MSJ_EDICION_YA_NO_HACE_FALTA, MSJ_NP_AJUSTANDOSE, ORIGEN_FINALIZAR, ORIGEN_PEDIDO, PASOS_EDICION_FIJA, PASO_NP_SIN_USO, TOL_AJUSTE,
   edicionFija, marcaEdicion, msjEdicionPendiente, npEditable, objetivoEdicion, type EntradaEdicion, type UsoAjuste,
 } from "@/lib/zomatik/ajuste"
 import { MSJ_PRECIO_BLOQUEADO, precioBloqueado, precioValido, textoPrecio } from "@/lib/zomatik/np"
@@ -526,14 +526,18 @@ async function articuloDe(sb: SB, formulaIds: string[]): Promise<Map<string, num
  * a "NP con saldo" y no se devuelven ni se reservan (el ajuste va a bajar su libre). La NP que quedó sin uso (15.5,
  * `np_sin_uso`) no cuenta: el robot no la toca y la decide una persona desde "NP con saldo". Sin la migración: ninguna.
  */
-export async function npsAjustandose(sb: SB, ids: string[]): Promise<Set<string>> {
+export async function npsAjustandose(sb: SB, ids: string[], o: { soloEnMarcha?: boolean } = {}): Promise<Set<string>> {
   if (!ids.length) return new Set()
   const { data, error } = await sb.from("zomatik_np_ajustes").select("np_id, estado, paso").in("np_id", ids).in("estado", AJUSTE_EN_CURSO)
   if (error) {
     if (/zomatik_np_ajustes|does not exist|schema cache/i.test(String((error as { message?: string }).message || ""))) return new Set()
     throw error
   }
-  return new Set(((data as { np_id: string; paso: string | null }[]) || []).filter((x) => x.paso !== PASO_NP_SIN_USO).map((x) => x.np_id))
+  // `soloEnMarcha` (03/12, spec 2026-12-03 "Desvíos"): uno en "revisar" que no llegó a Grabar no cuenta (la NP de varios
+  // hormigones queda así hasta la fase 2, E2): su saldo es lo que no se despachó y se puede usar. Al reintentarlo, el plan
+  // se arma de nuevo con lo que comprometen los otros pedidos. Uno en "revisar" que pudo grabar en Zomatik sí cuenta
+  const filas = ((data as { np_id: string; estado: string; paso: string | null }[]) || []).filter((x) => x.paso !== PASO_NP_SIN_USO)
+  return new Set(filas.filter((x) => !o.soloEnMarcha || x.estado !== "revisar" || PASOS_EDICION_FIJA.includes(x.paso || "")).map((x) => x.np_id))
 }
 
 // ---------------------------------------------------------------------------
@@ -742,7 +746,7 @@ async function anularEdicionesSobrantes(sb: SB, ped: PedidoDB, pedidas: Set<stri
 export async function npUsable(sb: SB, np: FilaNpDB, ped: { id?: string | null; client_id: string; formula_id: string; plant_id: string }): Promise<{ error: string; motivo: string } | { libre: number; comprometido: number; conPedidoActivo: boolean }> {
   if (np.estado !== "ok") return { error: "Esa NP no está en Zomatik.", motivo: "revisar" }
   if (np.saldo_decision === "cerrada" || np.saldo_decision === "devolver") return { error: "Esa NP ya se cerró o se está devolviendo.", motivo: "cerrada" }
-  if ((await npsAjustandose(sb, [np.id])).has(np.id)) return { error: MSJ_NP_AJUSTANDOSE, motivo: "ajustandose" }
+  if ((await npsAjustandose(sb, [np.id], { soloEnMarcha: true })).has(np.id)) return { error: MSJ_NP_AJUSTANDOSE, motivo: "ajustandose" }
   if (np.client_id !== ped.client_id) return { error: "Esa NP es de otro cliente.", motivo: "otro_cliente" }
   const art = await articuloDe(sb, [np.formula_id || "", ped.formula_id])
   const a1 = art.get(np.formula_id || ""), a2 = art.get(ped.formula_id)
@@ -750,9 +754,10 @@ export async function npUsable(sb: SB, np: FilaNpDB, ped: { id?: string | null; 
   if (np.plant_id && np.plant_id !== ped.plant_id) return { error: "Esa NP es de otra planta.", motivo: "otra_planta" }
   // Otra fórmula del mismo artículo (03/12, D4): la NP toma la del pedido al usarla, salvo que otro pedido activo (o un
   // remito) ya la use con la suya
-  if (np.formula_id && np.formula_id !== ped.formula_id && (await usadaConSuFormula(sb, np.id, ped.id ?? null))) {
-    const { data: f } = await sb.from("formulas").select("code").eq("id", np.formula_id).maybeSingle()
-    return { error: MSJ_TRAER.otra_formula((f as { code?: string } | null)?.code || "otra"), motivo: "otra_formula" }
+  const usada = np.formula_id && np.formula_id !== ped.formula_id ? await usadaConSuFormula(sb, np.id, ped.id ?? null) : null
+  if (usada) {
+    const { data: f } = await sb.from("formulas").select("code").eq("id", np.formula_id!).maybeSingle()
+    return { error: MSJ_TRAER.otra_formula((f as { code?: string } | null)?.code || "otra", usada === "remito"), motivo: "otra_formula" }
   }
   const s = (await saldosDe(sb, [np])).get(np.id)
   return { libre: s?.libre ?? 0, comprometido: s?.comprometido ?? 0, conPedidoActivo: s?.conPedidoActivo ?? false }
@@ -762,17 +767,17 @@ export async function npUsable(sb: SB, np: FilaNpDB, ped: { id?: string | null; 
  * ¿La NP ya la usa con su fórmula otro pedido activo (ni completo ni cancelado), o tiene remitos (no anulados)? Entonces
  * no puede tomar la fórmula de otro pedido (03/12, D4).
  */
-async function usadaConSuFormula(sb: SB, npId: string, pedidoId: string | null): Promise<boolean> {
+async function usadaConSuFormula(sb: SB, npId: string, pedidoId: string | null): Promise<"pedido" | "remito" | null> {
   const otros = (await usosDe(sb, "np_id", [npId])).filter((u) => u.activo && u.scheduled_dispatch_id && u.scheduled_dispatch_id !== pedidoId)
   const ids = [...new Set(otros.map((u) => u.scheduled_dispatch_id!))]
   if (ids.length) {
     const { data, error } = await sb.from("scheduled_dispatches").select("id, status").in("id", ids)
     if (error) throw error
-    if (((data as { id: string; status: string }[] | null) || []).some((p) => p.status !== "completed" && p.status !== "cancelled")) return true
+    if (((data as { id: string; status: string }[] | null) || []).some((p) => p.status !== "completed" && p.status !== "cancelled")) return "pedido"
   }
   const { data: rs, error: er } = await sb.from("zomatik_remitos").select("id").eq("np_id", npId).neq("estado", "anulado").limit(1)
   if (er) throw er
-  return ((rs as unknown[] | null) || []).length > 0
+  return ((rs as unknown[] | null) || []).length > 0 ? "remito" : null
 }
 
 /**
@@ -1211,6 +1216,8 @@ export type NpSaldo = {
   traida: boolean
   /** R si es NP, X si es NP2 (null si no se sabe). */
   remito: "R" | "X" | null
+  /** Con `formulaId`: es de otra fórmula del mismo artículo y ya la usa otro pedido (o tiene remitos) con la suya. */
+  formula_fija?: boolean
 }
 
 /**
@@ -1228,7 +1235,7 @@ export async function npsConSaldo(o: { clientId?: string | null; formulaId?: str
   const vivas = ((data as unknown as FilaNpDB[]) || []).filter((x) => x.saldo_decision !== "cerrada")
   // Con el ajuste a lo despachado en marcha no se muestran (decisión 16): su libre está por bajar. Las que ya están
   // "para devolver" sí (el ajuste las deja en revisar y falta «Ya la devolví»)
-  const ajustandose = await npsAjustandose(sb, vivas.map((x) => x.id))
+  const ajustandose = await npsAjustandose(sb, vivas.map((x) => x.id), { soloEnMarcha: true })
   const nps = vivas.filter((x) => x.saldo_decision === "devolver" || !ajustandose.has(x.id))
   const saldos = await saldosDe(sb, nps)
   let elegidas = nps.filter((x) => {
@@ -1241,6 +1248,9 @@ export async function npsConSaldo(o: { clientId?: string | null; formulaId?: str
     const quiere = art.get(o.formulaId)
     elegidas = elegidas.filter((x) => x.formula_id === o.formulaId || (!!quiere && art.get(x.formula_id || "") === quiere))
   }
+  // Otra fórmula del mismo artículo que ya usa otro pedido o tiene remitos: no puede tomar la del pedido (`npUsable`)
+  const fija = new Set<string>()
+  if (o.clientId && o.formulaId) for (const x of elegidas) if (x.formula_id && x.formula_id !== o.formulaId && (await usadaConSuFormula(sb, x.id, null))) fija.add(x.id)
   if (!elegidas.length) return []
   const pedIds = [...new Set(elegidas.map((x) => x.scheduled_dispatch_id).filter(Boolean) as string[])]
   const [{ data: cli }, { data: frm }, { data: peds }] = await Promise.all([
@@ -1262,6 +1272,7 @@ export async function npsConSaldo(o: { clientId?: string | null; formulaId?: str
       proyecto_codigo: x.proyecto_codigo ?? null,
       traida: esNpTraida(x.marca),
       remito: comprobanteDeNumero(x.numero) === "16" ? "X" : comprobanteDeNumero(x.numero) === "15" ? "R" : null,
+      formula_fija: fija.has(x.id),
     }
   })
 }
