@@ -1,17 +1,36 @@
 # Saldo del cliente en Zomatik: traerlo entero, usarlo antes de hacer NP nueva y usar el renglón de la otra planta (04/12/2026)
 
-Estado: **propuesta, falta el OK del dueño** (preguntas en la sección 13). Rama `feat/saldo-cliente`, desde
-`feat/np-varios-articulos` (56cc8c9, sin publicar: hermanas, freno B, migración `202612031200_np_descarte_saldo.sql`).
-Se publica **después** de esa rama. Va como sección siguiente libre de `docs/migracion-loop/zomatik.md` (texto en la
-sección 14).
+Estado: **OK del dueño (04/12)**, decisiones abajo. Rama `feat/saldo-cliente`, desde `feat/np-varios-articulos` (56cc8c9,
+sin publicar: hermanas, freno B, migración `202612031200_np_descarte_saldo.sql`). Se publica **después** de esa rama.
+Texto para `docs/migracion-loop/zomatik.md`: sección 36.
 
 Fases:
 - **Fase 1** (esta rama, sin migración): ver el saldo del cliente, traer las que sirven, usar **todas** las del mismo
-  artículo y planta antes de la NP nueva.
-- **Fase E** (otra rama, con migración, después de `feat/bombeo-np`): hormigones **equivalentes** entre plantas
-  (CAN ↔ HUD): el renglón de la otra planta cuenta como saldo y Z1 lo remite.
-- **Fase 1b** (otra rama, migración chica): NP con remitos previos.
+  artículo y planta antes de la NP nueva **y, después, las del mismo hormigón de la otra planta** (decisión del 04/12,
+  ver «Decisiones del dueño 04/12»): cuentan como saldo; la OF la hace el robot y el remito de esos m³ va a mano.
+- **Fase 1b** (esta rama, migración chica SIN APLICAR): NP con remitos previos.
+- **Fase E** (otra rama, después de `feat/bombeo-np`): que Z1 remita solo el renglón de la otra planta (OF y remito con el
+  artículo del renglón).
 - **Fase 2** (otra rama): despacho atrasado colgado de un pedido.
+
+## Decisiones del dueño 04/12
+
+1. «Mismo nombre salvo (CAN)/(HUD)» es **siempre** el mismo hormigón. Los pares los confirma solo un gerencial.
+2. Lo que no alcanza con el saldo va en NP nueva con **la lista de hoy** (no el precio de la NP vieja).
+3. Fase E simplificada: la equivalencia sale de las **fórmulas ya cargadas en las dos plantas** (mismo código de fórmula
+   salvo el sufijo de planta, cada una con su `zomatik_articulo_codigo`), **sin tabla nueva de grupos**: el par se deduce
+   y se muestra. Se mantiene la prueba previa en Zomatik (E6) y la columna del artículo del renglón si sigue haciendo falta.
+4. Lo prueba HOY con el caso real (un pedido de un cliente con varias NP viejas con saldo): la fase 1 tiene que andar de
+   punta a punta en pantalla; el remito lo hacen a mano. La migración de 1b va como archivo (sin aplicar) y el código
+   anda sin ella (las NP con remitos previos no se usan hasta correrla, con aviso).
+5. (Mensaje del coordinador, 04/12) El renglón **equivalente de la otra planta cuenta como saldo ya en la fase 1**, después
+   de los del mismo artículo (caso: 15 + 1 del mismo artículo + 2 del equivalente + NP nueva por 6 = 24). En la lista y el
+   panel se ve «Es de Canning/Hudson (mismo hormigón)».
+6. (Precisión del dueño, 04/12) Para el uso equivalente, **la OF la hace el robot por todo lo despachado** (artículo de la
+   fórmula del pedido, depósito de la planta que despachó, con su materia prima), así Zomatik descuenta stock por los 24 m³.
+   **Solo el remito** de esos m³ contra el renglón equivalente queda a mano: Z1 deja la fila en «revisar» con
+   «Es de la NP X con el artículo de Canning (mismo hormigón): la OF … ya está hecha. Remití estos m³ a mano en Zomatik
+   contra esa NP y tocá «Remitir en Zomatik»: el sistema ve el remito y lo cierra.»
 
 ---
 
@@ -72,17 +91,17 @@ desparejar el stock de Zomatik.
 | S9 | **Precio:** solo con `precios_np.editar`, solo si el reporte trae precio unitario (se confirma en la captura). **No se guarda** ni va a Actividad. Si no lo trae: «Precio: en Zomatik»; el precio por NP se suma después con `conPrecio` de `leerNpParaTraer` (lo agrega `feat/np-aridos`) | No tocar `np-robot.ts` (lo tocan `feat/bombeo-np` y `feat/np-aridos`) | Abrir cada NP solo por el precio; guardar precios de traídas |
 | S10 | **Despacho atrasado:** fase 2 aparte. Fase 1 sí deja programar el pedido con fecha de ayer usando el saldo | Toca `add-dispatch-dialog.tsx` (lo toca `feat/np-aridos`), el estado del camión y la cola de carga | Meterlo acá |
 
-### 2.2 Fase E — Hormigón equivalente de la otra planta
+### 2.2 Fase E — que el robot remita el renglón de la otra planta (reescrita con la decisión 3 del 04/12)
 
 | # | Decisión | Por qué | Descartado |
 |---|---|---|---|
-| E1 | **Equivalencia explícita y editable**: tabla nueva `zomatik_articulo_grupo (codigo, grupo)`: dos artículos con el mismo `grupo` son el mismo hormigón en plantas distintas. La pantalla **sugiere** pares por nombre (mismo nombre sin el sufijo «(CAN)»/«(HUD)», normalizado) y alguien los **confirma** en «Vínculos con Zomatik». Solo cuenta lo confirmado | El nombre alcanza para sugerir, no para decidir: si un vendedor escribe distinto, o dos recetas comparten nombre y no son la misma, un par automático remite el hormigón que no es. Grupo (y no pares) sirve si mañana hay una tercera planta | Solo por nombre (una errata empareja mal y nadie lo ve); columna en `zomatik_articulos` (la pisa la copia nocturna); pares (no escala a 3 plantas y obliga a controlar ciclos) |
-| E2 | **La fila sabe su renglón**: columna nueva `zomatik_np.articulo_codigo` = el artículo del renglón de la NP **cuando es distinto** del de la fórmula (equivalente). NULL = el de la fórmula (todas las filas de hoy) | Hoy el artículo sale de la fórmula. Con el equivalente, la fila tiene la fórmula de **esta** planta (Z1 compara por fórmula y planta) y el renglón de la otra | Poner en la fila la fórmula de la otra planta (Z1 frena por planta; la OF saldría con la receta de la otra planta) |
-| E3 | **OF y remito con el artículo del renglón de la NP** (el CAN), en el **depósito de Hudson** | La OF fabrica el artículo en el depósito y el remito descuenta ese artículo de ese depósito: así el stock del producto en Zomatik queda parejo (CAN +X −X en Hudson). OF del HUD + remito del CAN deja HUD +X y CAN −X | OF del HUD y remito del CAN (stock desparejo, el que señaló el coordinador); pedir al vendedor que cambie el renglón (no escala) |
-| E4 | **La materia prima de esa OF es la del sistema** (lo que descontó nuestro stock de Hudson en esos despachos), **todas las filas**, no solo la arena: la «Composicion» que precarga Zomatik es la receta del CAN. Cada fila de la pantalla va con lo consumido de ese artículo de MP; fila sin consumo → 0; un material consumido sin fila en la pantalla → **"revisar" sin mandar** (no se puede agregar filas a ciegas). Generaliza `consumoArena`/`arenaDelSistema` y va aunque la llave de la arena esté apagada | Con la receta del CAN descontada en el depósito de Hudson, el stock de MP de Hudson queda mal (y si el CAN usa un árido que Hudson no tiene, queda negativo en Zomatik). Lo consumido de verdad ya está en el sistema | Dejar la composición de Zomatik (stock MP de Hudson mal por la diferencia de recetas); OF del HUD (E3) |
-| E5 | **Primero el mismo artículo, después el equivalente** (cada grupo por fecha). En el caso: X1, Y, X2 | Cada remito con equivalente es un remito "especial" (E4): se usa solo cuando hace falta | Solo por fecha (gastaría la X2 aunque alcance con las HUD) |
-| E6 | **Antes de prender, una prueba real en Zomatik** (con Bautista, como la del 22/10): OF del artículo CAN en el depósito de Hudson, «Composicion» con las filas cambiadas, y remito desde el depósito de Hudson contra una NP cuyo depósito es Canning. Si Zomatik no deja alguno de los tres pasos, la fase E no va | El robot nunca hizo nada de eso; `evaluarNpTraida` hoy exige depósito de la NP = planta | Prenderlo sin probar |
-| E7 | **Llave propia** `zomatik_np_config.equivalentes_activo` por planta (apagada) | Como `fibra_activo` y `remitir_activo`: se prende de a una planta después de E6 | Usar la de la NP |
+| E1 | **Equivalencia deducida de las fórmulas** (`formulasEquivalentes`, ya en la fase 1): dos fórmulas de plantas distintas, cada una vinculada con su artículo de Zomatik (artículos distintos), con el mismo código salvo «(CAN)»/«(HUD)». Sin tabla de grupos. El par lo arma quien carga y vincula las fórmulas (vincular es de gerenciales) y se muestra en la lista y el panel («Es de Canning (mismo hormigón)») | Decisión 1 y 3 del dueño: el nombre sin el sufijo es siempre el mismo hormigón | Tabla `zomatik_articulo_grupo` con confirmación aparte (descartada el 04/12) |
+| E2 | **La fila sabe su renglón**: la NP de la otra planta se registra con SU fórmula y planta (como cualquier traída) y el uso la marca como equivalente al planificar (`UsoPlan.equivalente`, `NpZ1.equivalente`). Si en la fase E hiciera falta guardar el artículo del renglón aparte, `zomatik_np.articulo_codigo` (NULL = el de la fórmula) | Así la fase 1 anda sin migración | Pasar la fila a la fórmula de la otra planta |
+| E3 | **Remito con el artículo del renglón de la NP** (el CAN) en el depósito de la planta que despacha; la OF ya sale en la fase 1 con el artículo de la fórmula del pedido (decisión 6). En la fase E hay que decidir, con la prueba E6, si la OF pasa al artículo del renglón (stock del producto parejo: CAN +X −X) | OF del HUD + remito del CAN deja HUD +X y CAN −X | Pedir al vendedor que cambie el renglón |
+| E4 | Si la OF pasa al artículo del renglón: **la materia prima de esa OF es la del sistema**, todas las filas (generaliza `arenaDelSistema`). Material sin fila → "revisar" sin mandar | La «Composicion» precargada sería la receta de la otra planta | Dejar la composición de Zomatik |
+| E5 | **Primero el mismo artículo, después el equivalente** (cada grupo por fecha) | Ya está en la fase 1 (`npsParaUsar`) | Solo por fecha |
+| E6 | **Antes de prender, una prueba real en Zomatik** (con Bautista, como la del 22/10): remito desde el depósito de la planta que despacha contra una NP cuyo depósito es el de la otra, y (si va) la OF del artículo del renglón con la «Composicion» cambiada. Si Zomatik no deja, la fase E no va y queda el remito a mano de la fase 1 | El robot nunca hizo nada de eso | Prenderlo sin probar |
+| E7 | **Llave propia** `zomatik_np_config.equivalentes_activo` por planta (apagada): sin ella, el remito equivalente sigue a mano | Como `fibra_activo` y `remitir_activo` | Usar la de la NP |
 
 ## 3. Fase 1 — alcance
 
@@ -172,75 +191,29 @@ Toma 16 m³ de 2 NP y 8 m³ van en una NP nueva.
 Equivalentes (fase E); NP con remitos previos (1b); despacho atrasado (2); bombeo de traídas; guardar precios; saldo de
 otro cliente (fideicomiso vs. obra).
 
-## 4. Fase E — alcance (otra rama, después de publicar `feat/bombeo-np` y la fase 1)
+## 4. Fase E — alcance (otra rama, después de publicar `feat/bombeo-np` y esta)
 
 1. **Prueba real E6** con Bautista. Sin eso no se programa.
-2. **Vínculos con Zomatik** (`lib/zomatik/vinculos.ts`, `vincular-servidor.ts` y su pantalla): sección «Hormigones
-   iguales en otra planta». Lista los pares sugeridos (`sugerirEquivalentes(articulos, formulas)`, pura: nombre sin
-   «(CAN)»/«(HUD)» al final, sin espacios dobles ni mayúsculas, y cada uno vinculado a fórmulas de plantas distintas) con
-   «Son el mismo» / «No son iguales», y un alta a mano (dos artículos). Permiso: el de vincular (gerencial). Actividad
-   «Hormigones equivalentes: A = B». Deshacer: «Separar» (si ninguna fila viva usa el equivalente).
-3. **Traer** (`np-traer-servidor.ts`, `np.ts`): `candidatasDeNp` acepta también renglones cuyo artículo es del mismo
-   grupo que una fórmula de la planta; la fila se registra con la fórmula de **esta** planta y `articulo_codigo` = el
-   del renglón. `evaluarNpTraida` recibe `equivalentes: number[]`: el renglón equivalente cuenta como "del artículo"; el
-   control de depósito acepta el depósito de la otra planta **solo** para un renglón equivalente con la llave E7
-   prendida. Hermanas: la marca lleva el código del renglón (D3 de la spec del 03/12), así H30 HUD y H30 CAN de la misma
-   NP son dos filas distintas.
-4. **Usar** (`np-servidor.ts`): `articuloDe` compara por **grupo** (`npUsable`, `npsConSaldo`, freno B, `tomarFormula`).
-   `tomarFormula` puede pasar la fila a la fórmula de la otra planta del mismo grupo (y su `plant_id`) si nadie más la
-   usa ni tiene remitos; así X2 sirve también para un pedido de Canning. `npsParaUsar` con E5.
-5. **Z1** (`z1-servidor.ts`): `datos()` usa `np.articulo_codigo ?? formula.zomatik_articulo_codigo` para la OF
-   (`codigo_sistema`) y el remito. Con `articulo_codigo` presente, la «Composicion» va con **la MP del sistema** (E4):
-   `consumoMp` (generaliza `consumoArena`: por despacho del remito, `dispatch_materials` → artículo de MP por el vínculo
-   material ↔ artículo; usa `materials.zomatik_articulo_codigo` si ya está publicada `feat/np-aridos`, si no
-   `CODIGOS_ARTICULO`) y `mpDelSistema` en `z1-robot.ts` (generaliza `arenaDelSistema`). Material sin vínculo o sin fila
-   → "revisar" sin mandar, con el texto de E4. Como hoy, si la MP queda en "revisar" el remito del cliente sale igual y
-   va el mail de la MP.
-6. **Ajuste al finalizar** (`ajuste-servidor.ts`): el artículo del renglón para `leerNpParaAjuste` es el de la fila
-   (`articulo_codigo ?? fórmula`). Sin otro cambio.
+2. Sin pantalla de pares (E1): la lista y el panel ya muestran «Es de … (mismo hormigón)». Si un par está mal, se corrige el
+   código de la fórmula o su vínculo (gerencial).
+3. **Z1** (`z1-servidor.ts`): con la llave E7, la fila del uso equivalente deja de quedar «revisar» y el robot remite el
+   renglón de la otra planta (`generarRemito` con el artículo del renglón y el depósito de la planta que despacha). Si E6
+   dice que la OF también va con el artículo del renglón, `datos()` lo toma y la «Composicion» va con la MP del sistema (E4).
+4. **Ajuste al finalizar** (`ajuste-servidor.ts`): sin cambio (el artículo del renglón es el de la fórmula de la fila).
 
 ### 4.1 Base de datos (fase E)
 
-`supabase/migrations/AAAAMMDDHHMM_articulos_equivalentes.sql` (SIN APLICAR; correr con el OK del dueño):
-
-```sql
--- Hormigones equivalentes entre plantas (spec docs/specs/2026-12-04-saldo-cliente.md, fase E). Se puede correr dos veces.
--- Datos ya cargados: la tabla nace vacía (nada es equivalente hasta que alguien lo confirme); zomatik_np.articulo_codigo
--- queda NULL en todas las filas (= el artículo de la fórmula, como hoy); la llave nace apagada.
-SET lock_timeout = '3s';
-SET statement_timeout = '60s';
-BEGIN;
-CREATE TABLE IF NOT EXISTS public.zomatik_articulo_grupo (
-  codigo      integer PRIMARY KEY,          -- artículo de Zomatik (zomatik_articulos.codigo)
-  grupo       uuid NOT NULL,                -- mismo grupo = mismo hormigón en otra planta
-  creado_por  text NOT NULL,
-  creado_at   timestamptz NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS zomatik_articulo_grupo_grupo_idx ON public.zomatik_articulo_grupo (grupo);
-COMMENT ON TABLE public.zomatik_articulo_grupo IS 'Hormigones equivalentes entre plantas (CAN = HUD), confirmados por una persona. Solo el servidor.';
-REVOKE ALL ON TABLE public.zomatik_articulo_grupo FROM anon, authenticated;
-GRANT ALL ON TABLE public.zomatik_articulo_grupo TO service_role;
-ALTER TABLE public.zomatik_np ADD COLUMN IF NOT EXISTS articulo_codigo integer;
-COMMENT ON COLUMN public.zomatik_np.articulo_codigo IS 'Artículo del renglón de la NP cuando es el equivalente de otra planta. NULL = el de la fórmula.';
-ALTER TABLE public.zomatik_np_config ADD COLUMN IF NOT EXISTS equivalentes_activo boolean NOT NULL DEFAULT false;
-COMMIT;
-RESET lock_timeout;
-RESET statement_timeout;
-```
-
-Sin la migración, todo como la fase 1 (`faltaMigracion` suma `articulo_codigo` y `zomatik_articulo_grupo`).
+Solo `zomatik_np_config.equivalentes_activo boolean NOT NULL DEFAULT false` y, si E6 lo pide, `zomatik_np.articulo_codigo`.
+Sin tabla de grupos. Script aparte, SIN APLICAR, en esa rama.
 
 ### 4.2 Riesgos de la fase E
 
-- **Stock de MP en Zomatik:** si E4 no puede mandar la MP (material sin vínculo o sin fila), la OF queda con la MP sin
-  descontar y "revisar" + mail (hoy pasa igual con cualquier OF que no pasa «Composicion»). Lo que nunca pasa: mandar la
-  receta del CAN en Hudson.
-- **Costo en Zomatik:** el m³ sale como artículo CAN con la MP de Hudson. El costo por artículo en Zomatik mezcla plantas
-  por esos m³ (pocos). Se acepta: el costo real del sistema sigue por planta.
-- **Un par mal confirmado** remite un hormigón por otro: por eso E1 exige confirmar, con Actividad y «Separar».
-- **Choques:** `z1-robot.ts` / `z1-servidor.ts` / `ajuste-servidor.ts` con `feat/bombeo-np` (por eso va después);
-  `np-traer-servidor.ts` / `np.ts` con `feat/np-aridos`; los vínculos de MP con `feat/np-aridos` (si se publica antes,
-  E4 usa su columna).
+- **Stock del producto en Zomatik** mientras tanto (fase 1): la OF es del artículo del pedido y el remito a mano es del
+  renglón de la otra planta → hasta la fase E, el artículo del pedido queda +X y el de la otra planta −X en el depósito de
+  la planta que despacha. Lo aceptó el dueño (decisión 6): el stock de MP y el total de m³ quedan bien.
+- **Un par mal armado** (dos fórmulas con el mismo nombre que no son el mismo hormigón): se ve en la lista y el panel; se
+  corrige el código de la fórmula.
+- **Choques:** `z1-robot.ts` / `z1-servidor.ts` / `ajuste-servidor.ts` con `feat/bombeo-np` (por eso va después).
 
 ## 5. Archivos (fase 1)
 
@@ -319,11 +292,13 @@ Los errores de `traerNp` se muestran tal cual en la línea de cada NP.
 | Usuario sin `precios_np` | Sin precio en pantalla ni en el JSON | Igual |
 | Renglón antes del primer encabezado | `no_se_entiende` | Igual |
 
-## 9. Fase 1b — NP con remitos previos (otra rama, migración chica)
+## 9. Fase 1b — NP con remitos previos (esta rama; migración `supabase/migrations/202612041200_np_remitos_previos.sql`, SIN APLICAR)
 
 - `zomatik_np.remitos_previos text[]` y `m3_entregado_previo numeric` (NULL en lo cargado = como hoy).
 - `evaluarNpTraida`: con remitos, ok si el reporte da el pendiente del renglón; la fila va con `m3 = pendiente` y guarda
-  los remitos leídos.
+  los remitos leídos. `traerNp` lee PEND ENT DET del cliente en el mismo turno solo si la NP tiene remitos y está la
+  migración; si el reporte no se entiende, "con_remitos" como siempre.
+- Sin la migración: el panel dice «Tiene remitos de antes: por ahora se usa a mano.» y esas NP no se usan.
 - Z1 `remitosNuestros` suma `remitos_previos`; `gateAjuste` ya cierra (m3 = pendiente).
 - Ajuste al finalizar: con `m3_entregado_previo > 0`, "revisar" («La NP tenía remitos de antes de traerla: ajustala a
   mano.»). Va después de `feat/bombeo-np`.
@@ -390,30 +365,24 @@ Riesgos (fase 1):
 - **Choques:** con `feat/np-aridos` en `np.ts` (zonas distintas); fase 1 no toca `np-robot.ts` ni Z1;
   `feat/aviso-remito-rx` no comparte archivos con la fase 1.
 
-Preguntas para el dueño:
-1. ¿Las NP viejas como X1 suelen tener **remitos parciales**? Si sí, la fase 1b es necesaria para el caso real.
-2. Equivalentes: ¿«mismo nombre salvo (CAN)/(HUD)» es siempre el mismo hormigón (para sugerir), y quién confirma los
-   pares (recomiendo: solo gerencial)? ¿Agendamos la prueba E6 en Zomatik?
-3. El resto (8 o 6 m³) sale **a precio de lista** (con «saldo» el precio manual se borra). ¿Lista, o poder poner el
-   precio de la NP vieja (con `precios_np`)?
+Preguntas para el dueño: respondidas el 04/12 (ver «Decisiones del dueño 04/12»). La 1b va en esta rama; la prueba E6
+queda para la rama de la fase E.
 
-## 14. Texto para `docs/migracion-loop/zomatik.md` (sección siguiente libre)
+## 14. Texto para `docs/migracion-loop/zomatik.md`
 
-```markdown
-## NN. Saldo del cliente en Zomatik y hormigón equivalente de la otra planta (04/12/2026) — cambia 28 y 35
+Va como sección 36 de `docs/migracion-loop/zomatik.md` (copiado ahí en esta rama).
 
-Spec: `docs/specs/2026-12-04-saldo-cliente.md`. Motivo: un pedido usó 1 m³ de la única NP registrada y el cliente tenía
-17 m³ más en otras NP de Zomatik que nadie veía.
+## 15. Desvíos de la implementación (fases 1 y 1b, 04/12)
 
-- «Ver todo el saldo del cliente»: el reporte PEND ENT DET (una lectura, solo lectura, turno del robot), cada NP con sus
-  renglones y lo pendiente. Precio solo con precios_np, sin guardarlo.
-- «Usar todo el saldo»: trae de a una las que sirven (el traer de siempre).
-- Con «Usar NP con saldo», el plan usa la elegida y después las demás NP con saldo del cliente (mismo artículo, planta y
-  R/X; la más vieja primero) antes de la NP nueva. «No usar esta» con motivo (el descarte de la 35).
-- Fase E: hormigones equivalentes entre plantas confirmados por una persona (`zomatik_articulo_grupo`). La fila guarda
-  el artículo del renglón (`zomatik_np.articulo_codigo`); la OF y el remito van con ese artículo en el depósito de la
-  planta que despacha, y la materia prima de esa OF es la que descontó el sistema. Llave `equivalentes_activo`.
-- Aparte: NP con remitos previos (1b) y despacho atrasado colgado de un pedido (2).
-- Descartado: guardar la lista de NP del pedido; abrir cada NP para el saldo; equivalencia solo por nombre; OF del
-  artículo propio con remito del equivalente (stock desparejo).
-```
+| # | Qué | Por qué |
+|---|---|---|
+| 1 | **El equivalente de la otra planta va en la fase 1** (S3 decía «en fase 1 nunca»): `clasificarSaldo` lo marca `equivalente`, `npsParaUsar` lo pone después del mismo artículo, `planificarNp` no lo desvincula (`UsoPlan.equivalente`) y Z1 lo acepta como apto (`NpZ1.equivalente`) | Decisiones 5 y 6 del 04/12 (mensaje del coordinador) |
+| 2 | **Z1 sí se toca en la fase 1** (la 5 decía «no se toca: z1*, ajuste*»): `planificarRemitos` (equivalente apto), `procesarZ1` (OF + MP + remitir la OF como siempre y el remito en «revisar», paso `remito_equivalente`; con el remito a mano ya en la NP, se cierra `a_mano` sin repetir la OF), `remitosNuestros` (remitos previos de 1b) y `ajuste-servidor.ts` (1b: «revisar» con `m3_entregado_previo > 0`) | Decisión 6 y fase 1b en esta rama |
+| 3 | **No hay botón «Hecho a mano»**: el camino de remito a mano que ya existe es que el robot lea los comprobantes de la NP. La fila «revisar» del equivalente vuelve a mirarse con «Remitir en Zomatik» (el paso está en `PASOS_ANTES_DE_GRABAR`): si ya está el remito a mano, la cierra (`Remito hecho a mano (renglón de la otra planta): RM …`); si no, vuelve a «revisar» sin otra OF ni otro mail | Pedido del coordinador: «usá el camino de remito a mano que ya existe» |
+| 4 | **Captura real del reporte (3.1)**: no la hay. El fixture `lib/__fixtures__/zomatik-saldo-cliente/pend-det.html` está ARMADO a mano con la forma que dio el dueño (encabezado «NP …, Fecha: …, CLIENTE, , , F.Entrega: …, RM 1-2178 \| …», renglón «código descripción cantidad entregados diferencia», «Total: N»), anonimizado. El parser acepta código y descripción en celdas separadas o juntas. **SUPUESTOS** del POST: `bus_sucursal=18` (si no, se mezclarían NP de RUTA 25 con la misma serie) y `bus_pendauto` vacío; el reporte no trae precio (S9: «Precio: en Zomatik» para quien tiene `precios_np`) y no se detecta paginado más allá de «Siguiente» / `pagina=`. Si la primera lectura real da «no se entiende» o vacío, mirar estos dos campos primero | Sin captura (decisión 4: probarlo hoy) |
+| 5 | **Sin migración de 1b, `traerNp` no lee el reporte** (`hayPrevios` mira si están las columnas). Con ella, solo lo lee si la NP tiene remitos (una lectura más en el mismo turno, dentro de los 50 s) | La 1b decía «el reporte da el pendiente», sin decir cuándo leerlo |
+| 6 | El descarte con «saldo» viaja por `onBloqueoSaldo` como un descarte que se cubre solo (sin tocar `dispatch-scheduling.tsx`). «No usar» de una NP que todavía no está en el sistema solo la saca de «Usar todo» (no hay id para guardar) | La 5 dice que `dispatch-scheduling.tsx` no se toca |
+| 7 | La línea «Toma … de N NP» de la pantalla se muestra solo con el pedido sin NP propia (en el alta o la primera vez); con NP propias, la cuenta la hace el servidor al guardar (primero crecen las propias) | Evitar una cuenta distinta a la del servidor |
+| 8 | El panel no se vuelve a leer cuando «Usar» pone el R/X del pedido (sí con «Leer de nuevo» o si cambia cliente, fórmula o planta), y está en un solo lugar del bloque (no se relee al pasar de «NP nueva» a «Traer NP de Zomatik») | Cada lectura es una sesión del robot (10–20 s) |
+| 9 | Visto en las pruebas (no cambia): con «saldo», la NP nueva/adicional que todavía no salió se anula y se rehace en cada sincronización hasta que el robot la genera (`planificarNp` paso 2 exige `!quedan.length` para dejarla). Pasaba igual con una sola NP con saldo | Comportamiento previo; queda anotado |
+| 10 | Archivos que la 5 no listaba: `lib/zomatik/z1.ts`, `z1-servidor.ts`, `ajuste-servidor.ts`, `np-traer-servidor.ts`, `app/api/zomatik/np/saldos/route.ts` (`equivalentes=1`), `package.json` (script), las pruebas de traer, Z1 y ajuste | Por 1, 2 y 1b |

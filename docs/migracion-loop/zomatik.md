@@ -2237,3 +2237,26 @@ H21; los pedidos salieron con NP nuevas de lista (duplicadas en Zomatik).
 - Bombeo de traídas: remito final al cerrarse la NP (fase 2, sobre `feat/bombeo-np`).
 - Descartado: tabla de renglones con usos por renglón (reescribe saldo, Z1 y ajuste); cambiar la fórmula de la fila
   única; no dejar traer NP con varios hormigones.
+
+## 36. Saldo del cliente en Zomatik, el mismo hormigón de la otra planta y NP con remitos de antes (04/12/2026) — cambia 26, 28 y 35
+
+Spec: `docs/specs/2026-12-04-saldo-cliente.md`. Motivo: un pedido usó 1 m³ de la única NP registrada y el cliente tenía
+17 m³ más en otras NP de Zomatik que nadie veía.
+
+- «Ver todo el saldo del cliente»: VENTAS › PEND ENT DET (`reporte_pendientesentregadetallado.php`, solo lectura, POST
+  exacto controlado por `cuerpoPendDetValido`, turno del robot). Cada NP con su renglón, lo pendiente y su estado (sirve,
+  ya en el sistema, mismo hormigón de la otra planta, otro hormigón, solo bombeo, remitos de antes, NP2 contra R). Sin
+  montos (el reporte no los trae). No registra nada.
+- «Usar todo el saldo»: trae de a una las que sirven (el traer de siempre) y deja elegida la más vieja.
+- Con «Traer NP de Zomatik» (saldo), el plan usa la elegida, después las demás NP con saldo del cliente del mismo
+  artículo y planta (la más vieja primero) y al final las del **mismo hormigón de la otra planta** (fórmulas con el mismo
+  código salvo «(CAN)»/«(HUD)», cada una vinculada); recién después NP nueva, con la lista de hoy. Mismo R/X. «No usar»
+  con motivo (el descarte de la 35). La pasada hace lo mismo.
+- Z1 con el uso de la otra planta: OF, materia prima y remitir la OF como siempre (artículo del pedido, depósito de la
+  planta que despachó); **el remito queda a mano** («revisar», paso `remito_equivalente`). Hecho el remito a mano en
+  Zomatik, «Remitir en Zomatik» lo ve y cierra la fila. La fase E hará que el robot lo remita (prueba en Zomatik antes).
+- 1b: una NP con remitos de antes se trae con lo pendiente del renglón (PEND ENT DET) y guarda esos remitos (no cuentan
+  como "a mano"); al finalizar, su ajuste queda para hacer a mano. Migración `202612041200_np_remitos_previos.sql`; sin
+  ella, «Tiene remitos de antes» y no se usan.
+- Aparte: despacho atrasado colgado de un pedido (fase 2).
+- Descartado: guardar la lista de NP del pedido; abrir cada NP para el saldo; tabla de grupos de hormigones equivalentes.
