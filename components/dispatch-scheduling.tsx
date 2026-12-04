@@ -55,12 +55,14 @@ import { normalizarLocalidad } from "@/lib/geo-direccion"
 import { BOLSITA_FIBRA_KG, errorFibraKgM3, fibraKgM3, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
 import { FIBRA_AVISO_ULTIMOS, avisoPedidoSinFibra, type AvisoSinFibra } from "@/lib/fibra-aviso"
 import {
-  HABITUAL_LEER, avisoHabitual, avisoObraHabitual, precargaDelUltimo, textoPrecarga, ultimoPedido, valorHabitual,
-  type AvisoHabitual, type DatosPrecarga, type PedidoHabitual,
+  HABITUAL_LEER, avisoHabitual, avisoObraHabitual, precargaPedido, textoPrecarga, ultimoPedido, valorHabitual,
+  type AvisoHabitual, type CampoPrecarga, type PedidoHabitual,
 } from "@/lib/pedido-habitual"
-import { REMITO_AVISO_ULTIMOS, avisoRemitoPedido, tipoEsperado, type AvisoRemitoPedido, type NpDelPedido, type ProyectoObraRemito, type TipoRx } from "@/lib/remito-aviso"
+import { avisoRemitoPedido, tipoEsperado, type AvisoRemitoPedido, type NpDelPedido, type ProyectoObraRemito, type TipoRx } from "@/lib/remito-aviso"
 
 type Plant = { id: string; name: string }
+/** Un proyecto abierto del cliente, como lo devuelve /api/zomatik/np/proyectos (para el R/X) */
+type ProyectoHab = { codigo: number; numero: string; obra: string | null; remito?: "R" | "X" | null; de_la_obra?: boolean }
 type Client = { id: string; name: string; cuit?: string | null; construction_sites?: ConstructionSite[]; remito_tipo?: "R" | "X" | null; zomatik_codigo?: number | null }
 type ConstructionSite = {
   id: string; name: string; address: string | null; client_id: string;
@@ -315,11 +317,15 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   // Pedido distinto de lo habitual (descarga, quién pone la bomba, obra; spec 2026-12-03 sección 14): los últimos
   // pedidos de la obra y del cliente (filas null = la consulta falló), la precarga del último pedido de la obra (alta),
   // el aviso al guardar (con motivo) y para qué combinación ya se aceptó
-  const [histObra, setHistObra] = useState<{ id: string; filas: PedidoHabitual[] | null } | null>(null)
+  const [histObra, setHistObra] = useState<{ id: string; filas: PedidoHabitual[] | null; proyectos: ProyectoHab[] | null } | null>(null)
   const [histCliente, setHistCliente] = useState<{ id: string; filas: PedidoHabitual[] | null } | null>(null)
   const [precargaTexto, setPrecargaTexto] = useState<{ obraId: string; texto: string } | null>(null)
   const precargaObra = useRef<string | null>(null)
-  const precargaAnterior = useRef<Partial<DatosPrecarga> | null>(null)
+  // R/X que puso la precarga (mientras nadie lo toque, el bloque de la NP lo ve vacío y la NP puede poner el suyo)
+  const precargaRx = useRef<"" | "R" | "X">("")
+  // Campos que tocó la persona (botones) o la NP elegida: la precarga no los pisa
+  const tocados = useRef<Partial<Record<CampoPrecarga, boolean>>>({})
+  const tocar = (...campos: CampoPrecarga[]) => campos.forEach((c) => { tocados.current[c] = true })
   const [avisoHabitualDlg, setAvisoHabitualDlg] = useState<{ avisos: AvisoHabitual[]; clave: string } | null>(null)
   const [motivoHabitual, setMotivoHabitual] = useState("")
   const habitualConfirmado = useRef<string | null>(null)
@@ -481,9 +487,10 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     const id = isDialogOpen ? form.construction_site_id : ""
     if (!id) { setHistObra(null); return }
     let vivo = true
-    leerPedidosHabitual("construction_site_id", id).then((filas) => { if (vivo) setHistObra({ id, filas }) })
+    Promise.all([leerPedidosHabitual("construction_site_id", id), form.client_id ? leerProyectosObra(form.client_id, id) : Promise.resolve(null)])
+      .then(([filas, proyectos]) => { if (vivo) setHistObra({ id, filas, proyectos }) })
     return () => { vivo = false }
-  }, [isDialogOpen, form.construction_site_id])
+  }, [isDialogOpen, form.construction_site_id]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const id = isDialogOpen ? form.client_id : ""
     if (!id) { setHistCliente(null); return }
@@ -491,20 +498,35 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     leerPedidosHabitual("client_id", id).then((filas) => { if (vivo) setHistCliente({ id, filas }) })
     return () => { vivo = false }
   }, [isDialogOpen, form.client_id])
-  // Alta: al elegir la obra, descarga, quién pone la bomba y R/X del último pedido de esa obra (editable). Solo los
-  // campos vacíos o con lo precargado de la obra anterior; el R/X no, si la obra o el cliente están marcados
+  // Alta: al elegir la obra, descarga, quién pone la bomba y R/X (editables): lo habitual (misma regla del aviso: nunca
+  // se precarga algo que avisa) y, si no hay predominio, el último pedido de esa obra. Solo los campos que nadie tocó;
+  // el R/X tampoco si la NP elegida (saldo o proyecto) lo define. Espera lo leído de la obra y del cliente
   useEffect(() => {
     if (!isDialogOpen || editingDispatch || !histObra || histObra.id !== form.construction_site_id || precargaObra.current === histObra.id) return
+    if (!histCliente || histCliente.id !== form.client_id) return
     precargaObra.current = histObra.id
     if (!histObra.filas) return // la consulta falló: no se toca nada
     const ultimo = ultimoPedido(histObra.filas)
-    const { cambios, tomados } = precargaDelUltimo({
-      ultimo,
-      actual: { metodo_descarga: form.metodo_descarga, bomba_la_pone: form.bomba_la_pone, remito_tipo: form.remito_tipo },
-      anterior: precargaAnterior.current,
-      rxMarcado: !!(selectedSite?.remito_tipo || selectedClient?.remito_tipo),
+    const base = { pedidosObra: histObra.filas, pedidosCliente: histCliente.filas }
+    const rx = tipoEsperado({
+      proyectosObra: (histObra.proyectos || []).filter((p) => p.de_la_obra).map((p): ProyectoObraRemito => ({ numero: p.numero, obra: p.obra, remito: p.remito ?? null })),
+      obraTipo: selectedSite?.remito_tipo || null,
+      clienteTipo: selectedClient?.remito_tipo || null,
+      ...base,
     })
-    precargaAnterior.current = tomados
+    const { cambios, tomados } = precargaPedido({
+      ultimo,
+      habitual: {
+        metodo_descarga: valorHabitual({ ...base, campo: "metodo_descarga" })?.valor,
+        bomba_la_pone: valorHabitual({ ...base, campo: "bomba_la_pone" })?.valor,
+        remito_tipo: rx?.tipo,
+      },
+      actual: { metodo_descarga: form.metodo_descarga, bomba_la_pone: form.bomba_la_pone, remito_tipo: form.remito_tipo },
+      tocados: tocados.current,
+      rxMarca: selectedSite?.remito_tipo || selectedClient?.remito_tipo || null,
+      rxNo: npEleccion.tipo !== "nueva",
+    })
+    if (!tocados.current.remito_tipo && npEleccion.tipo === "nueva") precargaRx.current = tomados.remito_tipo ? (cambios.remito_tipo ?? form.remito_tipo) : ""
     const texto = textoPrecarga(tomados, ultimo?.scheduled_arrival_time)
     setPrecargaTexto(texto ? { obraId: histObra.id, texto } : null)
     if (Object.keys(cambios).length)
@@ -514,7 +536,9 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
         ...(cambios.metodo_descarga === "bomba" && !f.bomba_hora ? { bomba_hora: f.arrival_time } : {}),
         ...(cambios.bomba_la_pone === "cliente" ? { bomba_empresa_id: "" } : {}),
       }))
-  }, [histObra, isDialogOpen, editingDispatch, form.construction_site_id]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [histObra, histCliente, isDialogOpen, editingDispatch, form.construction_site_id, form.client_id]) // eslint-disable-line react-hooks/exhaustive-deps
+  // El R/X del formulario es el precargado y nadie lo tocó: el bloque de la NP lo recibe vacío (no traba traer una NP)
+  const rxPrecargadoSinTocar = !editingDispatch && !tocados.current.remito_tipo && !!precargaRx.current && form.remito_tipo === precargaRx.current
   // R/X al elegir (04/12/2026): se recalcula cuando cambian el R/X, la obra, el cliente o la NP elegida. Las mismas
   // consultas del guardado (tope 5 s); si fallan, no hay caja. Solo se muestra si sigue siendo la misma combinación
   const elegidoRxVivo = (form.remito_tipo || selectedSite?.remito_tipo || selectedClient?.remito_tipo || "") as "" | TipoRx
@@ -528,7 +552,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       buscarAvisoRemito(elegidoRxVivo).then((aviso) => { if (vivo) setAvisoRemitoVivo({ clave, aviso }) })
     }, 300)
     return () => { vivo = false; clearTimeout(t) }
-  }, [isDialogOpen, soloLectura, claveRxViva, npEleccionLista, npDialogo]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [isDialogOpen, soloLectura, claveRxViva, npEleccionLista, npDialogo, histObra, histCliente]) // eslint-disable-line react-hooks/exhaustive-deps
   const avisoRxCaja = avisoRemitoVivo && avisoRemitoVivo.clave === claveRxViva ? avisoRemitoVivo.aviso : null
 
   // Lo leído de la obra y del cliente elegidos (undefined = todavía leyendo; null = falló)
@@ -708,7 +732,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     habitualConfirmado.current = null
     habitualAceptado.current = null
     precargaObra.current = null
-    precargaAnterior.current = null
+    precargaRx.current = ""
+    tocados.current = {}
     setPrecargaTexto(null)
     pedidoAbierto.current = null
     setIsDialogOpen(true)
@@ -760,7 +785,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     habitualConfirmado.current = null
     habitualAceptado.current = null
     precargaObra.current = null
-    precargaAnterior.current = null
+    precargaRx.current = ""
+    tocados.current = {}
     setPrecargaTexto(null)
     const deLaSemana = np.porPedido[dispatch.id] || null
     const aplicar = (est: EstadoPedidoNp) => {
@@ -1337,6 +1363,26 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     }
   }
 
+  /** Proyectos abiertos del cliente (con `de_la_obra` y `remito`) para el R/X. Tope 5 s; si falla, null (o error con `lanzar`). */
+  async function leerProyectosObra(clientId: string, siteId: string, lanzar = false): Promise<ProyectoHab[] | null> {
+    let reloj: ReturnType<typeof setTimeout> | undefined
+    try {
+      const qs = new URLSearchParams({ client_id: clientId, site_id: siteId })
+      const pedido = fetch(`/api/zomatik/np/proyectos?${qs}`, { cache: "no-store" }).then(async (r) => {
+        if (!r.ok) throw new Error(`proyectos: ${r.status}`)
+        return (((await r.json())?.proyectos as any[]) || []) as ProyectoHab[]
+      })
+      const tope = new Promise<never>((_, rechazar) => { reloj = setTimeout(() => rechazar(new Error("la consulta tardó más de 5 s")), 5000) })
+      return await Promise.race([pedido, tope])
+    } catch (err) {
+      if (lanzar) throw err
+      console.error("[programacion] No se pudieron leer los proyectos de la obra:", err)
+      return null
+    } finally {
+      clearTimeout(reloj)
+    }
+  }
+
   /** Últimos pedidos de una obra o un cliente (las dos plantas, sin cancelados) para lo habitual. Tope 5 s; si falla, null. */
   async function leerPedidosHabitual(campo: "construction_site_id" | "client_id", valor: string): Promise<PedidoHabitual[] | null> {
     let reloj: ReturnType<typeof setTimeout> | undefined
@@ -1378,37 +1424,15 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
         console.error("[programacion] No se pudo revisar el remito de los últimos pedidos:", err)
         return null
       })
-    const pedidos = (campo: "construction_site_id" | "client_id", valor: string) =>
-      conTope(
-        createClient()
-          .from("scheduled_dispatches")
-          .select("id, status, remito_tipo, scheduled_arrival_time, created_at")
-          .eq(campo, valor)
-          .neq("status", "cancelled")
-          .not("remito_tipo" as any, "is", null)
-          .order("scheduled_arrival_time", { ascending: false })
-          .order("created_at", { ascending: false })
-          // Uno más por si entre ellos está el pedido que se edita
-          .limit(REMITO_AVISO_ULTIMOS + 1)
-          .then(({ data, error }) => {
-            if (error) throw error
-            return (data as any[]) || []
-          }),
-      )
     try {
-      const qs = new URLSearchParams({ client_id: form.client_id, site_id: form.construction_site_id })
       const esSaldo = npEleccion.tipo === "saldo" && !!npEleccion.np_id
-      const [proyectos, pedidosObra, pedidosCliente, saldos] = await Promise.all([
-        form.client_id
-          ? conTope(
-              fetch(`/api/zomatik/np/proyectos?${qs}`, { cache: "no-store" }).then(async (r) => {
-                if (!r.ok) throw new Error(`proyectos: ${r.status}`)
-                return (((await r.json())?.proyectos as any[]) || []) as { codigo: number; numero: string; obra: string | null; remito?: TipoRx | null; de_la_obra?: boolean }[]
-              }),
-            )
-          : Promise.resolve(null),
-        form.construction_site_id ? pedidos("construction_site_id", form.construction_site_id) : Promise.resolve(null),
-        form.client_id ? pedidos("client_id", form.client_id) : Promise.resolve(null),
+      // Los pedidos de la obra y del cliente: los ya leídos para lo habitual (50, traen remito_tipo). Si todavía no
+      // llegaron o fallaron, esa fuente no cuenta. Los proyectos: los ya leídos con la obra; si no, se piden acá
+      const pedidosObra = filasObraHab ?? null
+      const pedidosCliente = filasClienteHab ?? null
+      const proyectosLeidos = histObra && histObra.id === form.construction_site_id && histObra.proyectos ? histObra.proyectos : null
+      const [proyectos, saldos] = await Promise.all([
+        proyectosLeidos ? Promise.resolve(proyectosLeidos) : form.client_id ? conTope(leerProyectosObra(form.client_id, form.construction_site_id, true)) : Promise.resolve(null),
         esSaldo && form.client_id ? conTope(cargarNpSaldos({ clientId: form.client_id })) : Promise.resolve(null),
       ])
       const esperado = tipoEsperado({
@@ -1476,6 +1500,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
         return
       }
       const mismaPlanta = !form.plant_id || u.plant_id === form.plant_id
+      tocar("metodo_descarga", "bomba_la_pone") // lo eligió la persona: la precarga no lo pisa
       setForm((f) => ({
         ...f,
         plant_id: f.plant_id || u.plant_id,
@@ -1798,11 +1823,15 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                   onProyecto={(p: ProyectoAlta) => {
                     setNpPreguntada(true)
                     // El pedido toma el R/X del proyecto (PRO → R, PRO2 → X): la NP sale con ese comprobante (03/12/2026)
+                    if (p.remito) tocar("remito_tipo")
                     setForm({ ...form, client_id: p.client_id, construction_site_id: p.construction_site_id || "", ...(p.remito ? { remito_tipo: p.remito } : {}) })
                     setNpEleccion({ tipo: "proyecto", proyecto_codigo: p.codigo, tope_m3: null, np_id: null })
                   }}
                   onSaldo={(x: NpSaldo, remito?: "R" | "X", deBuscar?: boolean) => {
                     setNpPreguntada(true)
+                    // NP traída: su R/X si el formulario no tiene o tiene el precargado que nadie tocó (sección 14)
+                    const pisaRx = !!remito && (!form.remito_tipo || !tocados.current.remito_tipo)
+                    if (pisaRx) tocar("remito_tipo")
                     // NP traída recién con «Buscar»: la fecha de entrega de la NP si no pasó (editable). Elegida de la
                     // lista de NP con saldo, o una del sistema, no cambia la fecha
                     const hoyAR = new Date().toLocaleDateString("en-CA", { timeZone: "America/Argentina/Buenos_Aires" })
@@ -1811,8 +1840,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                       ...f, ...(x.plant_id ? { plant_id: x.plant_id } : {}), client_id: x.client_id || "", construction_site_id: x.construction_site_id || "",
                       formula_id: x.formula_id || "", quantity_m3: String(x.libre),
                       // NP traída de Zomatik: si el formulario no tiene R/X, el de la NP (NP → R, NP2 → X)
-                      // (también pisa el R/X precargado del último pedido de la obra, sección 14)
-                      ...(remito && (!f.remito_tipo || f.remito_tipo === precargaAnterior.current?.remito_tipo) ? { remito_tipo: remito } : {}),
+                      ...(pisaRx && remito ? { remito_tipo: remito } : {}),
                       ...(entrega ? { arrival_date: entrega } : {}),
                     }))
                     setNpEleccion({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: x.id })
@@ -2056,7 +2084,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                       ["X", "X · sin factura"],
                     ] as const).map(([k, l]) => (
                       <Button key={k} type="button" variant={(form.remito_tipo || selectedSite?.remito_tipo || selectedClient?.remito_tipo) === k ? "default" : "outline"} className="h-8 px-1 whitespace-normal text-[11px] leading-tight"
-                        disabled={soloLectura} onClick={() => setForm({ ...form, remito_tipo: k })}>
+                        disabled={soloLectura} onClick={() => { tocar("remito_tipo"); setForm({ ...form, remito_tipo: k }) }}>
                         {l}
                       </Button>
                     ))}
@@ -2074,7 +2102,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                       <button
                         key={v}
                         type="button"
-                        onClick={() => setForm({ ...form, metodo_descarga: v, bomba_hora: v === "bomba" && !form.bomba_hora ? form.arrival_time : form.bomba_hora })}
+                        onClick={() => { tocar("metodo_descarga"); setForm({ ...form, metodo_descarga: v, bomba_hora: v === "bomba" && !form.bomba_hora ? form.arrival_time : form.bomba_hora }) }}
                         className={cn(
                           "h-8 rounded-md border-2 px-2 text-left transition-colors flex items-center gap-2",
                           form.metodo_descarga === v ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50",
@@ -2117,7 +2145,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                           <button
                             key={v}
                             type="button"
-                            onClick={() => setForm({ ...form, bomba_la_pone: v, bomba_empresa_id: v === "cliente" ? "" : form.bomba_empresa_id })}
+                            onClick={() => { tocar("bomba_la_pone"); setForm({ ...form, bomba_la_pone: v, bomba_empresa_id: v === "cliente" ? "" : form.bomba_empresa_id }) }}
                             className={cn(
                               "h-8 rounded-md border-2 px-1.5 text-left text-[12px] font-medium leading-tight transition-colors bg-background",
                               form.bomba_la_pone === v ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50",
@@ -2235,8 +2263,9 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                 onVincular={puedeVincular ? () => setVincular({ modo: "form" }) : undefined}
                 precio={npPrecio}
                 onPrecio={setNpPrecio}
-                remito={form.remito_tipo || selectedSite?.remito_tipo || selectedClient?.remito_tipo || null}
-                onRemito={(r) => setForm((f) => ({ ...f, remito_tipo: r }))}
+                // El R/X precargado que nadie tocó no traba la NP: el bloque lo ve vacío y la NP pone el suyo (sección 14)
+                remito={rxPrecargadoSinTocar ? null : form.remito_tipo || selectedSite?.remito_tipo || selectedClient?.remito_tipo || null}
+                onRemito={(r) => { tocar("remito_tipo"); setForm((f) => ({ ...f, remito_tipo: r })) }}
                 onFormula={(id) => setForm((f) => (f.formula_id ? f : { ...f, formula_id: id }))}
                 // Solo en el alta: la NP traída sin fórmula pone la planta y la fórmula (no toca cliente, m³ ni fecha). Si
                 // mientras buscaba ya eligieron fórmula, no pisa nada (con el estado de ese momento)
@@ -2423,6 +2452,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
               onClick={() => {
                 if (!avisoRemito) return
                 const t = avisoRemito.sugerido
+                tocar("remito_tipo")
                 setForm((f) => ({ ...f, remito_tipo: t }))
                 setAvisoRemito(null)
                 toast({ title: `Remito cambiado a ${t}.`, description: "Revisá y tocá Guardar." })
@@ -2468,6 +2498,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                 if (!avisoHabitualDlg) return
                 const descarga = avisoHabitualDlg.avisos.find((a) => a.dato === "descarga")?.sugerido as "bomba" | "directo" | undefined
                 const bomba = avisoHabitualDlg.avisos.find((a) => a.dato === "bomba")?.sugerido as "rebucret" | "cliente" | undefined
+                if (descarga) tocar("metodo_descarga")
+                if (bomba) tocar("bomba_la_pone")
                 setForm((f) => ({
                   ...f,
                   ...(descarga ? { metodo_descarga: descarga, bomba_hora: descarga === "bomba" && !f.bomba_hora ? f.arrival_time : f.bomba_hora } : {}),

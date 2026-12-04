@@ -355,11 +355,21 @@ cliente (todas sus obras); obra con 4 o más sin predominio → sin aviso. El R/
   (obra|cliente|descarga|bomba) hasta cerrar el formulario. Sin historial leído, guarda sin preguntar.
 - **Obra**: si los últimos 10 pedidos del cliente son ≥ 80 % de una obra (mínimo 4) y se elige otra (o una nueva),
   caja ámbar suave debajo de la obra. **No pide motivo** ni frena al guardar. Al editar, solo si cambió la obra.
-- **Precarga (solo alta)**: al elegir la obra, descarga, quién pone la bomba y R/X del **último pedido** de esa obra,
-  solo en los campos vacíos (o con lo precargado de la obra anterior, si no se tocaron). El R/X no se precarga si la
-  obra o el cliente están marcados «siempre R/X» (ya vienen con ese). Línea chica debajo de la obra:
-  `Tomado del último pedido de esta obra (dd/mm): descarga, bomba y R/X.` «Traer NP» (¿Qué NP? › NP con saldo) puede
-  pisar el R/X precargado, como si estuviera vacío.
+- **Precarga (solo alta)**: al elegir la obra (con lo leído de la obra y del cliente), descarga, quién pone la bomba y
+  R/X. Por campo: **lo habitual** si hay predominio (la misma regla del aviso: descarga y bomba, obra primero y después el cliente;
+  R/X con D1, proyecto incluido), así nunca se precarga algo que avisa; si no hay predominio, el **último pedido** de
+  la obra. Solo los campos que **nadie tocó**: marca por campo que ponen los botones (descarga, bomba, R/X), «¿Qué NP?»
+  › proyecto o NP traída, el bloque de la NP (`onRemito`), los «Cambiar a …» de los avisos y «Repetir el último
+  pedido». Al cambiar de obra, los no tocados se reemplazan (o se vacían si la obra nueva no tiene nada). El R/X: con
+  la obra o el cliente marcados «siempre R/X», solo si lo habitual es distinto de la marca (por ejemplo, un proyecto
+  PRO2); no se precarga si la NP elegida (saldo o proyecto) lo define. Línea chica debajo de la obra:
+  `Propuesto según los últimos pedidos: descarga y R/X. Tomado del último pedido de esta obra (dd/mm): bomba.`
+- **El R/X precargado no traba la NP**: mientras el R/X del formulario sea el precargado y nadie lo haya tocado,
+  `NpBloque` recibe `remito = null` (no rechaza `otro_remito` y pone el de la NP por `onRemito`, como sin R/X). «Traer
+  NP» de «¿Qué NP?» también lo pisa.
+- **Historial del R/X** (secciones 5.1 y 6): usa las filas de 50 de la obra y del cliente que ya se leen para lo
+  habitual (traen `remito_tipo`), y los proyectos leídos con la obra. Ya no hay lecturas aparte al guardar (salvo los
+  proyectos, si todavía no llegaron).
 
 ### 14.2 Textos
 
@@ -379,7 +389,7 @@ canaleta`), `Aviso de bomba aceptado` (`obra: 8 de 10 «La trae el cliente»; se
 
 | Archivo | Qué cambia |
 |---|---|
-| `lib/pedido-habitual.ts` (nuevo) | `valorPredominante`, `valorHabitual`, `avisoHabitual`, `avisoObraHabitual`, `ultimoPedido`, `precargaDelUltimo`, `textoPrecarga` (usa las constantes de `lib/remito-aviso.ts`) |
+| `lib/pedido-habitual.ts` (nuevo) | `valorPredominante`, `valorHabitual`, `avisoHabitual`, `avisoObraHabitual`, `ultimoPedido`, `precargaPedido`, `textoPrecarga` (usa las constantes de `lib/remito-aviso.ts`) |
 | `lib/__tests__/pedido-habitual.test.mjs` (nuevo) | Dentro de `npm run test:remito-aviso` |
 | `components/dispatch-scheduling.tsx` | Lectura de los pedidos al elegir obra/cliente, precarga, cajas ámbar, control al guardar, diálogo y Actividad |
 
@@ -392,8 +402,9 @@ No se tocan los archivos de NP (`np-bloque.tsx`, `np-aviso-saldo.*`, `np-saldo-c
 2. Mismo caso, «Cambiar a lo habitual»: queda «Con bomba», no guarda, toast. Volver a elegir «Con bomba» saca la caja.
 3. Obra nueva (0–3 pedidos) de un cliente que casi siempre trae la bomba: elegir «Rebucret la contrata» → aviso del cliente.
 4. Cliente con 9 de 10 pedidos en una obra: elegir otra obra o crear una → caja suave; guarda sin motivo.
-5. Alta, elegir una obra con pedidos: descarga, bomba y R/X del último pedido, con la línea «Tomado del último pedido…».
-   Cambiar de obra reemplaza lo precargado que no se tocó.
+5. Alta, elegir una obra con pedidos: descarga, bomba y R/X habituales (o del último pedido si no hay predominio), con
+   la línea; ninguno de esos valores muestra caja ámbar. Cambiar de obra reemplaza lo precargado que no se tocó.
+8. Alta con R/X precargado X y «Buscar» una NP (R) en el bloque: la trae y el R/X pasa a R (no «Es NP … y el pedido dice X»).
 6. Editar un pedido sin tocar descarga/bomba/obra (cambio de hora): sin avisos.
 7. Sin red: guarda sin avisos.
 

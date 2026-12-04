@@ -4,7 +4,8 @@
  *   - Descarga (con bomba / directo) y quién pone la bomba: avisa al elegir (caja ámbar junto al campo) y, al guardar,
  *     pide motivo si sigue distinto (queda en Actividad).
  *   - Obra: aviso suave si el cliente viene pidiendo casi siempre para otra obra (sin motivo).
- *   - Precarga: al elegir la obra (alta), descarga, quién pone la bomba y R/X del último pedido de esa obra.
+ *   - Precarga: al elegir la obra (alta), descarga, quién pone la bomba y R/X: lo habitual y, si no hay predominio, el
+ *     último pedido de esa obra (solo los campos que nadie tocó).
  * Historial: últimos 10 pedidos con el dato cargado (sin cancelados, sin el que se edita, las dos plantas); predomina
  * un valor con al menos 4 pedidos y el 80 %. Obra primero; con menos de 4 en la obra, el cliente; obra con 4 o más sin
  * predominio → no se avisa. Sin base ni red: las consultas las hace la pantalla y, si fallan, no hay aviso.
@@ -130,47 +131,71 @@ export function ultimoPedido(previos: PedidoHabitual[] | null | undefined, exclu
 export type DatosPrecarga = { metodo_descarga: "" | "bomba" | "directo"; bomba_la_pone: "" | "rebucret" | "cliente"; remito_tipo: "" | "R" | "X" }
 const VALIDOS: { [K in keyof DatosPrecarga]: string[] } = { metodo_descarga: ["bomba", "directo"], bomba_la_pone: ["rebucret", "cliente"], remito_tipo: ["R", "X"] }
 
+export type CampoPrecarga = keyof DatosPrecarga
+/** De dónde salió cada valor precargado: lo habitual (mismo criterio del aviso) o el último pedido de la obra. */
+export type OrigenPrecarga = "habitual" | "ultimo"
+
 /**
- * Qué se precarga del último pedido de la obra. Solo los campos vacíos o que todavía tienen lo precargado de la obra
- * anterior (`anterior`; si la nueva obra no lo tiene, se vacía). El R/X no se toca si la obra o el cliente están
- * marcados «siempre R/X» (`rxMarcado`). `tomados`: lo que se puso (para la línea «Tomado del último pedido…»).
+ * Qué se precarga al elegir la obra (alta). Por campo, solo si nadie lo tocó (`tocados`: botones, NP elegida…):
+ *   lo habitual (`habitual`, la misma regla del aviso: así nunca se precarga algo que avisa) y, si no hay predominio, el
+ *   último pedido de la obra. Sin nada, el campo queda vacío (también si traía lo precargado de otra obra).
+ *   Quién pone la bomba, solo si la descarga queda con bomba.
+ *   R/X: con la obra o el cliente marcados «siempre» (`rxMarca`) no se usa el último pedido; lo habitual (D1) solo si
+ *   es distinto de la marca. `rxNo`: no tocar el R/X (la NP elegida lo define).
  */
-export function precargaDelUltimo(o: {
+export function precargaPedido(o: {
   ultimo: PedidoHabitual | null
+  habitual: Partial<Record<CampoPrecarga, string | null | undefined>>
   actual: DatosPrecarga
-  anterior?: Partial<DatosPrecarga> | null
-  rxMarcado?: boolean
-}): { cambios: Partial<DatosPrecarga>; tomados: Partial<DatosPrecarga> } {
-  const cambios: Partial<DatosPrecarga> = {}
-  const tomados: Partial<DatosPrecarga> = {}
-  for (const k of Object.keys(VALIDOS) as (keyof DatosPrecarga)[]) {
-    if (k === "remito_tipo" && o.rxMarcado) continue
-    const actual = o.actual[k]
-    const precargado = o.anterior?.[k]
-    const libre = actual === "" || (precargado !== undefined && precargado !== "" && actual === precargado)
-    if (!libre) continue
-    const v = String(o.ultimo?.[k] ?? "")
-    const nuevo = (VALIDOS[k].includes(v) ? v : "") as never
-    if (nuevo !== actual) (cambios as Record<string, string>)[k] = nuevo
-    if (nuevo) (tomados as Record<string, string>)[k] = nuevo
+  tocados?: Partial<Record<CampoPrecarga, boolean>> | null
+  rxMarca?: "R" | "X" | null
+  rxNo?: boolean
+}): { cambios: Partial<DatosPrecarga>; tomados: Partial<Record<CampoPrecarga, OrigenPrecarga>> } {
+  const cambios: Record<string, string> = {}
+  const tomados: Partial<Record<CampoPrecarga, OrigenPrecarga>> = {}
+  const valido = (k: CampoPrecarga, v: unknown) => (VALIDOS[k].includes(String(v ?? "")) ? String(v) : "")
+  const valores: Partial<Record<CampoPrecarga, string>> = {}
+  for (const k of Object.keys(VALIDOS) as CampoPrecarga[]) {
+    if (o.tocados?.[k]) continue
+    if (k === "remito_tipo" && o.rxNo) continue
+    const h = valido(k, o.habitual[k])
+    let v = ""
+    let origen: OrigenPrecarga | null = null
+    if (k === "remito_tipo" && o.rxMarca) {
+      if (h && h !== o.rxMarca) { v = h; origen = "habitual" }
+    } else if (h) { v = h; origen = "habitual" }
+    else {
+      v = valido(k, o.ultimo?.[k])
+      if (v) origen = "ultimo"
+    }
+    valores[k] = v
+    if (origen) tomados[k] = origen
   }
-  // Sin bomba, quién la pone no se precarga
-  const metodo = cambios.metodo_descarga ?? o.actual.metodo_descarga
-  if (metodo !== "bomba" && tomados.bomba_la_pone) {
+  // Quién pone la bomba: solo con bomba
+  const metodo = valores.metodo_descarga ?? o.actual.metodo_descarga
+  if (valores.bomba_la_pone !== undefined && metodo !== "bomba") {
+    valores.bomba_la_pone = ""
     delete tomados.bomba_la_pone
-    if (cambios.bomba_la_pone) delete cambios.bomba_la_pone
   }
-  return { cambios, tomados }
+  for (const [k, v] of Object.entries(valores)) if (v !== o.actual[k as CampoPrecarga]) cambios[k] = v
+  return { cambios: cambios as Partial<DatosPrecarga>, tomados }
 }
 
-/** «Tomado del último pedido de esta obra (05/11): descarga, bomba y R/X.» */
-export function textoPrecarga(tomados: Partial<DatosPrecarga>, llegada: string | null | undefined): string | null {
-  const nombres = [tomados.metodo_descarga && "descarga", tomados.bomba_la_pone && "bomba", tomados.remito_tipo && "R/X"].filter(Boolean) as string[]
-  if (!nombres.length) return null
-  const lista = nombres.length === 1 ? nombres[0] : `${nombres.slice(0, -1).join(", ")} y ${nombres[nombres.length - 1]}`
+const NOMBRE_CAMPO: Record<CampoPrecarga, string> = { metodo_descarga: "descarga", bomba_la_pone: "bomba", remito_tipo: "R/X" }
+const lista = (xs: string[]) => (xs.length === 1 ? xs[0] : `${xs.slice(0, -1).join(", ")} y ${xs[xs.length - 1]}`)
+
+/** «Propuesto según los últimos pedidos: descarga y R/X. Tomado del último pedido de esta obra (05/11): bomba.» */
+export function textoPrecarga(tomados: Partial<Record<CampoPrecarga, OrigenPrecarga>>, llegada: string | null | undefined): string | null {
+  const campos = (origen: OrigenPrecarga) => (Object.keys(NOMBRE_CAMPO) as CampoPrecarga[]).filter((k) => tomados[k] === origen).map((k) => NOMBRE_CAMPO[k])
+  const habitual = campos("habitual")
+  const ultimo = campos("ultimo")
+  if (!habitual.length && !ultimo.length) return null
   const t = Date.parse(String(llegada ?? ""))
   // dd/mm en hora argentina (UTC−3 fijo, sin horario de verano); a mano para que no dependa del ICU del navegador
   const ar = Number.isFinite(t) ? new Date(t - 3 * 60 * 60_000) : null
   const dia = ar ? `${String(ar.getUTCDate()).padStart(2, "0")}/${String(ar.getUTCMonth() + 1).padStart(2, "0")}` : null
-  return `Tomado del último pedido de esta obra${dia ? ` (${dia})` : ""}: ${lista}.`
+  return [
+    habitual.length ? `Propuesto según los últimos pedidos: ${lista(habitual)}.` : "",
+    ultimo.length ? `Tomado del último pedido de esta obra${dia ? ` (${dia})` : ""}: ${lista(ultimo)}.` : "",
+  ].filter(Boolean).join(" ")
 }
