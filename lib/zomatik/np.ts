@@ -838,6 +838,12 @@ export type PedidoNp = {
   /** La NP con saldo elegida y cuánto le queda libre (si es del mismo cliente y artículo; si no, null). */
   saldo_np?: { id: string; libre: number } | null
   /**
+   * Saldo del cliente (04/12, docs/specs/2026-12-04-saldo-cliente.md S4): TODAS las NP con saldo que sirven, en el orden en
+   * que se usan (la elegida, después las del mismo artículo de la más vieja a la más nueva y al final las del mismo
+   * hormigón de la otra planta). Si está, reemplaza a `saldo_np`.
+   */
+  saldo_nps?: { id: string; libre: number; equivalente?: boolean }[] | null
+  /**
    * La NP con saldo elegida (`np_id`) es de un proyecto (`codigo`, abierto y del cliente: lo controla el servidor): lo que
    * no alcance va contra ese mismo proyecto (NP de proyecto adicional), no en una NP nueva de lista (02/12/2026,
    * docs/specs/2026-12-02-aviso-np-proyecto.md). Solo mientras el pedido la siga usando (`saldoProyectoEnUso`).
@@ -873,7 +879,11 @@ export type EdicionPlan = { id: string; estado: string; m3_uso_objetivo: number 
  * Un uso activo del pedido, con su NP y lo libre de la NP (ya descontado lo que reserva este uso). `editable`: la NP se
  * puede editar en Zomatik cuando el pedido cambia (lo decide el servidor con `npEditable`, ajuste.ts); sin el dato, no.
  */
-export type UsoPlan = { uso_id: string; m3: number; np: FilaNp; libre: number; editable?: boolean; edicion?: EdicionPlan | null }
+export type UsoPlan = {
+  uso_id: string; m3: number; np: FilaNp; libre: number; editable?: boolean; edicion?: EdicionPlan | null
+  /** La NP es del mismo hormigón de la otra planta (04/12): la fórmula y la planta distintas no la desvinculan. */
+  equivalente?: boolean
+}
 
 export type NuevaNp = { n: number; tipo: TipoNp; m3: number; proyecto_codigo: number | null; es_adicional: boolean }
 
@@ -977,9 +987,9 @@ export function planificarNp(p: PedidoNp, usos: UsoPlan[], nMax = 0): PlanNp {
       continue
     }
     const dif: string[] = []
-    if (x.formula_id && x.formula_id !== p.formula_id) dif.push("fórmula")
+    if (x.formula_id && x.formula_id !== p.formula_id && !u.equivalente) dif.push("fórmula")
     if (x.client_id && x.client_id !== p.client_id) dif.push("cliente")
-    if (x.plant_id && x.plant_id !== p.plant_id) dif.push("planta")
+    if (x.plant_id && x.plant_id !== p.plant_id && !u.equivalente) dif.push("planta")
     if (dif.length) {
       plan.desvincular.push({ uso_id: u.uso_id, motivo: `el pedido cambió de ${dif.join(", ")}` })
       plan.avisos.push(`${nombreNp(x)} no se toca: queda pendiente con su saldo (el pedido cambió de ${dif.join(", ")}). Se genera una NP nueva.`)
@@ -1039,11 +1049,14 @@ export function planificarNp(p: PedidoNp, usos: UsoPlan[], nMax = 0): PlanNp {
         falta = r3(falta - crece)
       }
     }
-    // b) la NP con saldo elegida (Reprogramar)
-    if (falta > TOL && usaSaldo && p.saldo_np && !quedan.some((u) => u.np.id === p.saldo_np!.id)) {
-      const toma = Math.min(falta, Math.max(0, p.saldo_np.libre))
+    // b) las NP con saldo (Reprogramar): la elegida y, con el saldo del cliente (04/12), las demás que sirven, en orden
+    const conSaldo = p.saldo_nps ?? (p.saldo_np ? [p.saldo_np] : [])
+    for (const s of usaSaldo ? conSaldo : []) {
+      if (falta <= TOL) break
+      if (quedan.some((u) => u.np.id === s.id) || plan.usar.some((u) => u.np_id === s.id)) continue
+      const toma = Math.min(falta, Math.max(0, Number(s.libre) || 0))
       if (toma > TOL) {
-        plan.usar.push({ np_id: p.saldo_np.id, m3: r3(toma) })
+        plan.usar.push({ np_id: s.id, m3: r3(toma) })
         falta = r3(falta - toma)
       }
     }
@@ -1081,6 +1094,75 @@ export function planificarNp(p: PedidoNp, usos: UsoPlan[], nMax = 0): PlanNp {
   }
   return plan
 }
+
+// ---------------------------------------------------------------------------
+// Saldo del cliente: usar todas las NP con saldo que sirven (04/12, docs/specs/2026-12-04-saldo-cliente.md S4)
+// ---------------------------------------------------------------------------
+
+/** Una NP con saldo candidata (lo que hace falta de `NpSaldo`). */
+export type SaldoParaUsar = {
+  id: string; numero: string | null; libre: number; fecha: string; fecha_zomatik: string | null; saldo_decision: string | null
+  formula_fija?: boolean; remito?: "R" | "X" | null
+  /** Del mismo hormigón de la otra planta: después de las del mismo artículo. */
+  equivalente?: boolean
+}
+
+const diaDe = (x: { fecha: string; fecha_zomatik: string | null }) => String(x.fecha_zomatik || x.fecha || "9999").slice(0, 10)
+
+/**
+ * Las NP con saldo que usa el pedido, en orden (la usan la pantalla y el servidor): primero la elegida; después las del
+ * mismo artículo y al final las equivalentes de la otra planta, cada grupo de la más vieja a la más nueva (por la fecha
+ * de Zomatik o la del sistema, y el número). Afuera: otra fórmula fija, para devolver o cerrada, sin libre, descartadas
+ * con «No usar esta» / «No sirve», las que el pedido ya usa y las de otro comprobante (R ↔ NP, X ↔ NP2). Sin R/X en el
+ * pedido, el de la primera.
+ */
+export function npsParaUsar<S extends SaldoParaUsar>(o: { saldos: S[]; elegida?: string | null; descartadas?: string[] | null; remito?: "R" | "X" | null; yaUsadas?: string[] | null }): S[] {
+  const fuera = new Set([...(o.descartadas ?? []), ...(o.yaUsadas ?? [])])
+  const vistas = new Set<string>()
+  const vivas = o.saldos.filter((x) => {
+    if (vistas.has(x.id)) return false
+    vistas.add(x.id)
+    return !x.formula_fija && x.saldo_decision !== "devolver" && x.saldo_decision !== "cerrada" && Number(x.libre) > TOL && !fuera.has(x.id)
+  })
+  const rango = (x: S) => (x.id === o.elegida ? 0 : x.equivalente ? 2 : 1)
+  const orden = vivas.sort((a, b) => rango(a) - rango(b) || diaDe(a).localeCompare(diaDe(b)) || String(a.numero ?? "").localeCompare(String(b.numero ?? "")))
+  const remito = o.remito ?? orden[0]?.remito ?? null
+  return remito ? orden.filter((x) => !x.remito || x.remito === remito) : orden
+}
+
+/** Cuánto toma de cada NP con saldo (en orden) y cuánto va en una NP nueva, para la línea de la pantalla. */
+export function repartoSaldo(m3: number, nps: { numero: string | null; libre: number }[]): { usa: { numero: string; m3: number }[]; total: number; resto: number } {
+  let falta = r3(Number(m3) || 0)
+  const usa: { numero: string; m3: number }[] = []
+  for (const x of nps) {
+    if (falta <= TOL) break
+    const toma = Math.min(falta, Math.max(0, Number(x.libre) || 0))
+    if (toma > TOL) {
+      usa.push({ numero: x.numero || "NP", m3: r3(toma) })
+      falta = r3(falta - toma)
+    }
+  }
+  return { usa, total: r3(usa.reduce((s, x) => s + x.m3, 0)), resto: Math.max(0, falta) }
+}
+
+/** «…1051» (el número corto para las líneas). */
+const numCorto = (n: string) => n.replace(/^(NP2?) 0001-0000/, "$1 …")
+
+/** Actividad (3.3): «El pedido usa el saldo de 2 NP: NP … 15 m³ · NP … 1 m³. Resto en NP nueva: 8 m³.». */
+export function msjResumenSaldo(usa: { numero: string; m3: number }[], resto: number): string {
+  return `El pedido usa el saldo de ${usa.length} NP: ${usa.map((x) => `${x.numero} ${m3Txt(x.m3)} m³`).join(" · ")}.${resto > TOL ? ` Resto en NP nueva: ${m3Txt(resto)} m³.` : ""}`
+}
+
+/** La línea de la pantalla con todas las NP que usa el pedido. null si usa una sola (queda el texto de siempre). */
+export function lineaRepartoSaldo(m3: number, nps: { numero: string | null; libre: number }[]): string | null {
+  const r = repartoSaldo(m3, nps)
+  if (r.usa.length < 2) return null
+  if (r.resto <= TOL) return `Toma ${m3Txt(r.total)} m³ de ${r.usa.length} NP (${r.usa.map((x) => `${numCorto(x.numero)} ${m3Txt(x.m3)}`).join(", ")}). Alcanza con el saldo: no se hace NP nueva.`
+  return `Toma ${m3Txt(r.total)} m³ de ${r.usa.length} NP (${r.usa.map((x) => `${numCorto(x.numero)} ${m3Txt(x.m3)}`).join(", ")}) y ${m3Txt(r.resto)} m³ van en una NP nueva.`
+}
+
+/** Aviso al guardar: la NP del mismo hormigón de la otra planta (su remito va a mano hasta la fase E). */
+export const msjUsaEquivalente = (numero: string | null, planta: string) => `${numero || "La NP"} es de ${planta} (mismo hormigón): la OF la hace el sistema y el remito de esos m³ va a mano en Zomatik.`
 
 // ---------------------------------------------------------------------------
 // Control del despacho
@@ -1497,7 +1579,11 @@ export type PedidoTraer = {
 }
 
 export type EvaluacionTraida =
-  | { ok: true; m3: number | null; avisos: string[]; remito: "R" | "X"; proyecto: number | null }
+  | {
+      ok: true; m3: number | null; avisos: string[]; remito: "R" | "X"; proyecto: number | null
+      /** Fase 1b (04/12): la NP ya tenía remitos en Zomatik; se trae con lo pendiente del renglón (PEND ENT DET). */
+      previos?: { remitos: string[]; entregado: number } | null
+    }
   | { ok: false; motivo: MotivoTraer; error: string }
 
 /** "RM2 0099-00002758": el prefijo que trae el número (si lo trae) y el número normalizado; null sin número. */
@@ -1516,7 +1602,17 @@ const esRenglonTraida = (r: { codigoArticulo: string; nombreArticulo: string }, 
  * `estado`: 1 = Activo, REAL 17/11) → sin autorizar → cliente → artículo → renglón doble → depósito → NP/NP2 contra el
  * R/X del pedido (si vino) → comprobantes ilegibles → con remitos → sin m³. Sin montos.
  */
-export function evaluarNpTraida(e: NpLeidaTraer & { pedido: PedidoTraer; remitosPropios?: string[] }): EvaluacionTraida {
+/** Fase 1b: «Tenía remitos de antes en Zomatik (RM …): se trae con lo pendiente, 15 m³.» */
+export const msjTraidaConPrevios = (remitos: string[], m3: number, entregado: number) =>
+  `Tenía remitos de antes en Zomatik (${remitos.join(", ")}): se trae con lo pendiente, ${m3Txt(m3)} m³.${entregado > 0.001 ? " Al terminar, el ajuste de esta NP va a mano." : ""}`
+
+/**
+ * `previos` (fase 1b, 04/12, docs/specs/2026-12-04-saldo-cliente.md 9): lo pendiente y lo entregado de cada renglón de la
+ * NP según PEND ENT DET (código del artículo → m³), leído en el mismo turno. Con eso, una NP que ya tiene remitos se
+ * puede traer: la fila va con lo pendiente del renglón y guarda los remitos leídos. Sin el dato del renglón (o sin la
+ * migración: quien llama no lo pasa), "con_remitos" como siempre.
+ */
+export function evaluarNpTraida(e: NpLeidaTraer & { pedido: PedidoTraer; remitosPropios?: string[]; previos?: Record<string, { pendiente: number; entregado: number }> | null }): EvaluacionTraida {
   const no = (motivo: MotivoTraer, error: string): EvaluacionTraida => ({ ok: false, motivo, error })
   const { fila, campos, renglones, pedido } = e
   // Agregar una hermana (03/12, 3.1.1): los remitos que hizo el sistema contra las otras filas de la NP no cuentan
@@ -1542,7 +1638,13 @@ export function evaluarNpTraida(e: NpLeidaTraer & { pedido: PedidoTraer; remitos
   const remito: "R" | "X" = comp === "16" ? "X" : "R"
   if (pedido.remito && pedido.remito !== remito) return no("otro_remito", MSJ_TRAER.otro_remito(remito))
   if (!comprobantes) return no("comprobantes_ilegibles", MSJ_TRAER.comprobantes_ilegibles)
-  if (comprobantes.remitos.length) return no("con_remitos", MSJ_TRAER.con_remitos(comprobantes.remitos.map((r) => r.numero)))
+  let previos: { remitos: string[]; entregado: number } | null = null
+  if (comprobantes.remitos.length) {
+    const del = pedido.articulo ? e.previos?.[String(pedido.articulo.codigo ?? "").trim()] : undefined
+    if (!del) return no("con_remitos", MSJ_TRAER.con_remitos(comprobantes.remitos.map((r) => r.numero)))
+    previos = { remitos: comprobantes.remitos.map((r) => r.numero), entregado: r3(del.entregado) }
+    m3 = r3(del.pendiente)
+  }
   if (pedido.articulo) {
     if (m3 === null) return no("no_se_entiende", MSJ_TRAER.no_se_entiende)
     if (!(m3 > 0.001)) return no("sin_m3", MSJ_TRAER.sin_m3)
@@ -1552,8 +1654,9 @@ export function evaluarNpTraida(e: NpLeidaTraer & { pedido: PedidoTraer; remitos
     ...(proyecto ? ["Es de un proyecto."] : []),
     ...(comprobantes.facturas.length ? ["Tiene factura: al terminar, el ajuste lo hace Juan a mano."] : []),
     ...(otros.length ? ["Tiene otros renglones: al terminar, el ajuste lo revisa una persona."] : []),
+    ...(previos && m3 !== null ? [msjTraidaConPrevios(previos.remitos, m3, previos.entregado)] : []),
   ]
-  return { ok: true, m3, avisos, remito, proyecto }
+  return { ok: true, m3, avisos, remito, proyecto, ...(previos ? { previos } : {}) }
 }
 
 /**

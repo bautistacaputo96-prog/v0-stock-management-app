@@ -42,6 +42,8 @@ import {
 } from "@/lib/zomatik/np"
 import { MSJ_NP_AJUSTANDOSE } from "@/lib/zomatik/ajuste"
 import { claveRemito } from "@/lib/zomatik/z1"
+import { hayPrevios, leerPendDet } from "@/lib/zomatik/saldo-cliente-servidor"
+import { numeroNormalizado } from "@/lib/zomatik/np"
 
 type SB = ReturnType<typeof sbServicio>
 
@@ -50,6 +52,8 @@ export type DependenciasTraer = {
   navegadorLectura: () => Promise<NavegadorNp>
   navegadorLecturaNp: (codigoNp: number) => Promise<NavegadorNp>
   robot: { buscarNpPorNumero: typeof buscarNpPorNumero; leerNpParaTraer: typeof leerNpParaTraer }
+  /** Fase 1b (04/12): PEND ENT DET del cliente, para traer una NP con remitos de antes. Sin esto, "con_remitos" como antes. */
+  leerPendDet?: typeof leerPendDet
   /** Reloj y espera del turno (simulados en las pruebas). */
   ahora?: () => number
   esperar?: (ms: number) => Promise<void>
@@ -65,6 +69,7 @@ export const DEPENDENCIAS_TRAER: DependenciasTraer = {
   navegadorLectura: () => navegadorLectura({ timeoutMs: TIMEOUT_REQUEST_TRAER_MS }),
   navegadorLecturaNp: (codigo) => navegadorLecturaNp(codigo, { timeoutMs: TIMEOUT_REQUEST_TRAER_MS }),
   robot: { buscarNpPorNumero, leerNpParaTraer },
+  leerPendDet,
 }
 
 /** Sin tiempo para seguir leyendo Zomatik: cuenta como "Zomatik no responde" (no se registra nada). */
@@ -197,6 +202,9 @@ export async function traerNp(o: {
     planta = plantaFila
   }
 
+  // Fase 1b: ¿está la migración de las NP con remitos de antes? (sin ella, una NP con remitos no se trae)
+  const conPrevios = dep.leerPendDet ? await hayPrevios(sb) : false
+
   // 5. El turno del robot (el mismo que la lectura nocturna y el robot de las NP)
   const t0 = ahora()
   const quien = `traer·${o.usuario}·${t0.toString(36)}`
@@ -214,7 +222,7 @@ export async function traerNp(o: {
   }, RENOVAR_MS)
   ;(latido as { unref?: () => void }).unref?.()
   try {
-    return await leerYRegistrar(sb, dep, { usuario: o.usuario, remito: o.remito, t, plantas, planta: planta ? plantaTraer(planta) : null, cliente, formula, quedan: () => limite - ahora() })
+    return await leerYRegistrar(sb, dep, { usuario: o.usuario, remito: o.remito, t, plantas, planta: planta ? plantaTraer(planta) : null, cliente, formula, conPrevios, quedan: () => limite - ahora() })
   } finally {
     clearInterval(latido)
     await sb.rpc("zomatik_robot_soltar", { p_quien: quien }).then(() => {}, () => {})
@@ -249,6 +257,8 @@ async function leerYRegistrar(
     /** null = sin decidir (sin planta ni fórmula): sale del depósito de la NP, recién leída */
     planta: PlantaTraer | null
     cliente: ClienteDB | null; formula: FormulaDB | null
+    /** Está la migración de la fase 1b (NP con remitos de antes). */
+    conPrevios?: boolean
     /** ms que quedan del presupuesto */
     quedan: () => number
   },
@@ -258,7 +268,8 @@ async function leerYRegistrar(
   const antes = () => {
     if (o.quedan() < MARGEN_REQUEST_MS) throw sinTiempo()
   }
-  const leer = async (): Promise<ResultadoTraer | { filaZ: FilaTraer; leida: Omit<NpLeidaTraer, "fila"> }> => {
+  type Previos = Record<string, { pendiente: number; entregado: number }>
+  const leer = async (): Promise<ResultadoTraer | { filaZ: FilaTraer; leida: Omit<NpLeidaTraer, "fila">; previos: Previos | null }> => {
     antes()
     const filas = (await dep.robot.buscarNpPorNumero(conPresupuesto(await dep.navegadorLectura(), o.quedan), o.t)).filas
     if (!filas.length) return no("no_existe", MSJ_TRAER.no_existe)
@@ -269,14 +280,34 @@ async function leerYRegistrar(
     const filaZ = filas[0]
     antes()
     const leida = await dep.robot.leerNpParaTraer(conPresupuesto(await dep.navegadorLecturaNp(filaZ.codigo), o.quedan), { codigo: filaZ.codigo, numero: filaZ.numero, comprobante: comprobanteDeNumero(filaZ.numero) })
-    return { filaZ, leida }
+    // Fase 1b (04/12): la NP ya tiene remitos en Zomatik. Con la migración, lo pendiente de cada renglón sale de PEND ENT
+    // DET del cliente (una lectura más, en el mismo turno). Si el reporte no se entiende, sigue como siempre (con_remitos)
+    let previos: Previos | null = null
+    const idcliente = Number(leida.campos.idcliente)
+    const comp = comprobanteDeNumero(filaZ.numero)
+    if (dep.leerPendDet && o.conPrevios && leida.comprobantes?.remitos.length && idcliente > 0 && comp) {
+      antes()
+      try {
+        const nps = await dep.leerPendDet(conPresupuesto(await dep.navegadorLectura(), o.quedan), { idcliente, cliente: filaZ.cliente || "" })
+        const np = nps.find((x) => x.comprobante === comp && numeroNormalizado(x.numero) === numeroNormalizado(filaZ.numero))
+        if (np) {
+          const veces = new Map<string, number>()
+          for (const r of np.renglones) veces.set(r.codigo, (veces.get(r.codigo) || 0) + 1)
+          previos = Object.fromEntries(np.renglones.filter((r) => veces.get(r.codigo) === 1).map((r) => [r.codigo, { pendiente: r.pendiente, entregado: r.entregado }]))
+        }
+      } catch (e) {
+        if ((e as { codigo?: unknown } | null)?.codigo !== "formato") throw e
+      }
+    }
+    return { filaZ, leida, previos }
   }
   let filaZ: FilaTraer
   let leida: Omit<NpLeidaTraer, "fila">
+  let previos: Previos | null = null
   try {
     const r = await conLimite(leer(), o.quedan() - 2_000)
     if ("ok" in r) return r
-    ;({ filaZ, leida } = r)
+    ;({ filaZ, leida, previos } = r)
   } catch (e) {
     return fallaZomatik(sb, e, { usuario: o.usuario, plantId: o.planta?.id ?? null, ref })
   }
@@ -310,7 +341,7 @@ async function leerYRegistrar(
     grupo = yaEstan.filter((x) => !CERRADAS.includes(x.estado))
   }
   const remitosPropios = grupo.length ? await remitosDelGrupo(sb, grupo.map((x) => x.id)) : []
-  const evaluar = (cliente: ClienteDB | null, articulo: PedidoTraer["articulo"]) => evaluarNpTraida({ fila: filaZ, ...leida, pedido: pedido(cliente, articulo), remitosPropios })
+  const evaluar = (cliente: ClienteDB | null, articulo: PedidoTraer["articulo"]) => evaluarNpTraida({ fila: filaZ, ...leida, pedido: pedido(cliente, articulo), remitosPropios, previos })
 
   // 7. Los controles. En el alta (sin cliente o sin fórmula) se controla primero lo que no depende de ellos
   const articuloDe = async (f: FormulaDB) => {
@@ -403,7 +434,8 @@ async function leerYRegistrar(
   const todas = await deLaPlanta()
   const yaArticulos = new Set((await articulosDe(sb, grupo.map((x) => x.formula_id || ""))).values())
   const principalCodigo = Number(formula.zomatik_articulo_codigo)
-  const hermanas: { formula: FormulaDB; articulo: { codigo: number | null; nombre: string }; m3: number }[] = []
+  type Previo = { remitos: string[]; entregado: number } | null | undefined
+  const hermanas: { formula: FormulaDB; articulo: { codigo: number | null; nombre: string }; m3: number; previos?: Previo }[] = []
   const avisosHermanas: string[] = []
   for (const g of agruparPorArticulo(candidatasDeNp(todas, leida.renglones))) {
     const cod = Number(g.codigo)
@@ -412,7 +444,7 @@ async function leerYRegistrar(
     if (!f) continue
     const art = await articuloDe(f)
     const e = evaluar(cliente, art)
-    if (e.ok && e.m3 !== null) hermanas.push({ formula: f, articulo: { codigo: art.codigo, nombre: art.nombre }, m3: e.m3 })
+    if (e.ok && e.m3 !== null) hermanas.push({ formula: f, articulo: { codigo: art.codigo, nombre: art.nombre }, m3: e.m3, previos: e.previos })
     else if (!e.ok && e.motivo === "renglon_doble") avisosHermanas.push(msjRenglonDobleHermana(art.nombre))
   }
   // Los renglones de hormigón sin fórmula de la planta (por la línea del artículo en la copia de Zomatik): no se registran
@@ -426,13 +458,15 @@ async function leerYRegistrar(
   const varias = grupo.length > 0 || hermanas.length > 0
   const marca = varias ? marcaTraida(comprobante, o.t.numero, formula.zomatik_articulo_codigo) : marcaTraida(comprobante, o.t.numero)
   const ahora = new Date().toISOString()
-  const filaDe = (f: FormulaDB, m3: number, marcaFila: string) => ({
+  const filaDe = (f: FormulaDB, m3: number, marcaFila: string, prev?: Previo) => ({
+    // Fase 1b: los remitos que ya tenía y lo entregado del renglón (solo si los hay: sin la migración nunca se llega acá)
+    ...(prev ? { remitos_previos: prev.remitos, m3_entregado_previo: prev.entregado } : {}),
     scheduled_dispatch_id: null, n: 1, marca: marcaFila, tipo: ev.proyecto ? "proyecto" : "nueva", proyecto_codigo: ev.proyecto ?? null, es_adicional: false,
     plant_id: planta.id, client_id: cliente!.id, formula_id: f.id, fecha, fecha_zomatik: fecha, m3,
     estado: "ok", paso: PASO_AUTORIZADA, numero, zomatik_codigo: filaZ.codigo, sucursal: SUCURSAL_REBUCRET, ok_at: ahora, saldo_desde: ahora,
     created_by: o.usuario, intentos: 0, proximo_intento: null, mensaje: null, vendedor_usuario_id: null,
   })
-  const { data: alta, error: eA } = await sb.from("zomatik_np").insert(filaDe(formula, m3, marca) as never).select("id")
+  const { data: alta, error: eA } = await sb.from("zomatik_np").insert(filaDe(formula, m3, marca, ev.previos) as never).select("id")
   if (eA) {
     if ((eA as { code?: string }).code !== "23505") throw eA
     const { data: otra } = await sb.from("zomatik_np").select(COLUMNAS_NP).eq("marca", marca).maybeSingle()
@@ -443,7 +477,7 @@ async function leerYRegistrar(
   if (!id) throw new Error("No se pudo registrar la NP traída")
   const registradas = [{ articulo: articulo?.nombre || formula.code, m3 }]
   for (const h of hermanas) {
-    const { error: eH } = await sb.from("zomatik_np").insert(filaDe(h.formula, h.m3, marcaTraida(comprobante, o.t.numero, h.articulo.codigo)) as never).select("id")
+    const { error: eH } = await sb.from("zomatik_np").insert(filaDe(h.formula, h.m3, marcaTraida(comprobante, o.t.numero, h.articulo.codigo), h.previos) as never).select("id")
     if (eH && (eH as { code?: string }).code !== "23505") throw eH
     if (!eH) registradas.push({ articulo: h.articulo.nombre, m3: h.m3 })
   }
@@ -451,6 +485,7 @@ async function leerYRegistrar(
     usuario: o.usuario, action: "crear", pedidoId: null, plantId: planta.id, referencia: numero,
     detalle: {
       "Qué pasó": "NP traída de Zomatik", NP: numero, Cliente: cliente.name, Hormigón: articulo?.nombre || formula.code, "m³": m3, Entrega: fecha, Planta: planta.name, Marca: marca,
+      ...(ev.previos ? { "Remitos de antes": ev.previos.remitos.join(", "), "Entregado antes (m³)": ev.previos.entregado } : {}),
       ...(registradas.length > 1 ? { Hormigones: textoHormigones(registradas) } : {}),
       ...(grupo.length ? { "Ya estaban": grupo.map((x) => x.marca).join(" · ") } : {}),
     },

@@ -31,6 +31,8 @@ import {
 } from "@/lib/zomatik/ajuste"
 import { MSJ_PRECIO_BLOQUEADO, precioBloqueado, precioValido, textoPrecio } from "@/lib/zomatik/np"
 import { MAX_ESPERA_AUTORIZAR, MSJ_NI_AUTORIZAR_NI_REMITO, intentosAutorizar, msjNiAutorizarNiRemito } from "@/lib/zomatik/np"
+import { msjResumenSaldo, msjUsaEquivalente, npsParaUsar } from "@/lib/zomatik/np"
+import { equivalentesDe, formulasEquivalentes, type FormulaEquiv } from "@/lib/zomatik/saldo-cliente"
 import { puedeVerPrecioNp, type UsuarioPermisos } from "@/lib/permisos"
 import { congelarPrecio, faltaMigracionPrecio, filaPrecio, guardarPrecio, guardarPrecioProyecto, limpiarPrecioOtraFormula, nombreLista, precioDeNp, preciosFibra } from "@/lib/zomatik/precio-servidor"
 import { kgDeFibra, kgFibraDeMateriales, objetivoFibra, textoKg } from "@/lib/fibra"
@@ -804,13 +806,65 @@ export function deLasHermanas<Q>(q: Q, np: { id: string; zomatik_codigo?: number
   return np.zomatik_codigo ? x.eq("zomatik_codigo", np.zomatik_codigo) : x.eq("id", np.id)
 }
 
-/** Una NP con saldo sirve para el pedido si `npUsable` (mismo cliente, artículo y planta; sin cerrar ni devolver). */
-async function validarSaldo(sb: SB, ped: PedidoDB, npId: string): Promise<{ error: string } | { libre: number }> {
+/** Una NP con saldo sirve para el pedido si `npUsableParaPedido` (mismo cliente y artículo, o el mismo hormigón de la
+ *  otra planta; sin cerrar ni devolver). */
+async function validarSaldo(sb: SB, ped: PedidoDB, npId: string): Promise<{ error: string } | { libre: number; equivalente: boolean }> {
   const { data } = await sb.from("zomatik_np").select(COLUMNAS_NP).eq("id", npId).maybeSingle()
   const np = data as unknown as FilaNpDB | null
   if (!np) return { error: "Esa NP no está en Zomatik." }
+  const u = await npUsableParaPedido(sb, np, ped)
+  return "error" in u ? { error: u.error } : { libre: u.libre, equivalente: u.equivalente }
+}
+
+/** Las fórmulas (con lo que hace falta para el equivalente), por id. */
+async function formulasEquiv(sb: SB, ids: string[]): Promise<Map<string, FormulaEquiv>> {
+  const xs = [...new Set(ids.filter(Boolean))]
+  if (!xs.length) return new Map()
+  const { data, error } = await sb.from("formulas").select("id, code, plant_id, zomatik_articulo_codigo").in("id", xs)
+  if (error) throw error
+  return new Map(((data as FormulaEquiv[] | null) || []).map((f) => [f.id, f]))
+}
+
+/**
+ * `npUsable`, y si la NP es del MISMO hormigón de la otra planta (04/12, decisión del dueño: mismo código de fórmula salvo
+ * «(CAN)»/«(HUD)», `formulasEquivalentes`), se controla como si el pedido fuera de esa fórmula y planta (cliente, estado,
+ * ajuste, libre) y vuelve con `equivalente: true`.
+ */
+export async function npUsableParaPedido(sb: SB, np: FilaNpDB, ped: { id?: string | null; client_id: string; formula_id: string; plant_id: string }): Promise<{ error: string; motivo: string } | { libre: number; comprometido: number; conPedidoActivo: boolean; equivalente: boolean }> {
   const u = await npUsable(sb, np, ped)
-  return "error" in u ? { error: u.error } : { libre: u.libre }
+  if (!("error" in u)) return { ...u, equivalente: false }
+  if ((u.motivo !== "otro_articulo" && u.motivo !== "otra_planta") || !np.formula_id || !np.plant_id || np.plant_id === ped.plant_id) return u
+  const fs = await formulasEquiv(sb, [np.formula_id, ped.formula_id])
+  if (!formulasEquivalentes(fs.get(ped.formula_id), fs.get(np.formula_id))) return u
+  const v = await npUsable(sb, np, { ...ped, formula_id: np.formula_id, plant_id: np.plant_id })
+  return "error" in v ? v : { ...v, equivalente: true }
+}
+
+/**
+ * Las NP con saldo del cliente que sirven para el pedido (04/12): las del mismo artículo y planta (`npsConSaldo`) y las
+ * del mismo hormigón de la otra planta (`equivalente: true`, con el nombre de esa planta). Sin repetir.
+ */
+export async function saldosParaPedido(sbIn: SB | undefined, o: { clientId: string; formulaId: string; plantId: string; soloEquivalentes?: boolean }): Promise<(NpSaldo & { equivalente?: boolean; planta?: string | null })[]> {
+  const sb = sbIn ?? sbServicio()
+  const mismos = o.soloEquivalentes ? [] : await npsConSaldo({ sb, clientId: o.clientId, formulaId: o.formulaId, plantId: o.plantId })
+  const { data: f, error: ef } = await sb.from("formulas").select("id, code, plant_id, zomatik_articulo_codigo").eq("id", o.formulaId).maybeSingle()
+  if (ef) throw ef
+  if (!f) return mismos
+  const { data: otras, error: eo } = await sb.from("formulas").select("id, code, plant_id, zomatik_articulo_codigo").neq("plant_id", o.plantId)
+  if (eo) throw eo
+  const eqs = equivalentesDe(f as FormulaEquiv, (otras as FormulaEquiv[] | null) || [])
+  if (!eqs.length) return mismos
+  const plantas = await plantasNp(sb)
+  const out: (NpSaldo & { equivalente?: boolean; planta?: string | null })[] = [...mismos]
+  const ya = new Set(mismos.map((x) => x.id))
+  for (const e of eqs) {
+    for (const x of await npsConSaldo({ sb, clientId: o.clientId, formulaId: e.id, plantId: e.plant_id })) {
+      if (ya.has(x.id) || x.plant_id !== e.plant_id) continue
+      ya.add(x.id)
+      out.push({ ...x, equivalente: true, planta: plantas[e.plant_id!]?.name ?? null })
+    }
+  }
+  return out
 }
 
 export async function npsDePedidos(sb: SB, ids: string[]): Promise<FilaNpDB[]> {
@@ -892,6 +946,20 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
   const freno = await frenoPorSaldo(sb, ped, el, { propias, usos, usuario, descarte: opciones.descarteSaldo ?? null })
   if (freno) return vacio(propias, { error: freno })
 
+  // «No usar esta» del saldo del cliente (04/12): el descarte se guarda también con «saldo» y esas NP no se usan
+  let descartadas: string[] = []
+  if (el.tipo === "saldo") {
+    const logD = (detalle: Record<string, unknown>) => actividadNp(sb, { usuario, pedidoId: ped.id, plantId: ped.plant_id, referencia: `Pedido ${ped.id.slice(0, 8)}`, detalle })
+    const g = await guardarDescarte(sb, ped, el, {
+      descarte: opciones.descarteSaldo ?? null, usuario,
+      enActividad: async (d, extra = {}) => {
+        const de = await npsPorId(sb, d.np_ids)
+        await logD({ "Qué pasó": "No usar estas NP con saldo", NP: de.map((x) => x.numero || "NP").join(", ") || "-", Motivo: d.motivo, ...extra })
+      },
+    })
+    descartadas = g === "sin_migracion" ? (opciones.descarteSaldo?.np_ids ?? []) : g
+  }
+
   // Precio por m³ de la NP nueva (zomatik_np_precio, solo servidor): antes de planificar, así el robot ya lo encuentra
   const avisosPrecio = await precioAlSincronizar(sb, ped, el, propias, usuario, opciones)
 
@@ -910,7 +978,41 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
       else saldoProyecto = cod
     }
   }
+  // Saldo del cliente (04/12, S4): con «saldo», después de la elegida, las demás NP con saldo del cliente que sirven (mismo
+  // artículo y planta, y al final el mismo hormigón de la otra planta), de la más vieja a la más nueva, sin las
+  // descartadas y del mismo R/X. Cada una revalidada. Recién después, NP nueva / adicional
+  let saldoNps: { id: string; libre: number; equivalente: boolean }[] | null = null
+  if (el.tipo === "saldo" && ped.formula_id && ped.status !== "cancelled" && ped.status !== "completed") {
+    const lista: { id: string; libre: number; equivalente: boolean }[] = []
+    if (saldoElegida && "libre" in saldoElegida && el.np_id) lista.push({ id: el.np_id, libre: saldoElegida.libre, equivalente: saldoElegida.equivalente })
+    let remitoPed: "R" | "X" | null = opciones.remito ?? null
+    if (!remitoPed) {
+      try {
+        const t = ((await sb.rpc("remito_tipo_para", { p_pedido_id: ped.id })).data as { tipo?: string } | null)?.tipo
+        remitoPed = t === "R" || t === "X" ? t : null
+      } catch {
+        remitoPed = null
+      }
+    }
+    if (!remitoPed && el.np_id) {
+      const [npEl] = await npsPorId(sb, [el.np_id])
+      const c = comprobanteDeNumero(npEl?.numero)
+      remitoPed = c === "16" ? "X" : c === "15" ? "R" : null
+    }
+    const candidatas = await saldosParaPedido(sb, { clientId: ped.client_id, formulaId: ped.formula_id, plantId: ped.plant_id })
+    for (const x of npsParaUsar({ saldos: candidatas, descartadas, remito: remitoPed, yaUsadas: [...usos.map((u) => u.np_id), ...(el.np_id ? [el.np_id] : [])] })) {
+      const [fila] = await npsPorId(sb, [x.id])
+      if (!fila) continue
+      const u = await npUsableParaPedido(sb, fila, ped)
+      if ("error" in u || u.libre <= 0.001) continue
+      lista.push({ id: x.id, libre: u.libre, equivalente: u.equivalente })
+    }
+    saldoNps = lista
+  }
   const saldos = await saldosDe(sb, npsUso)
+  // Las NP que el pedido ya usa y son del mismo hormigón de la otra planta (04/12): no se desvinculan por fórmula y planta
+  const fsUso = await formulasEquiv(sb, [ped.formula_id, ...npsUso.map((x) => x.formula_id || "")])
+  const esEquivalente = (np: FilaNpDB) => !!np.plant_id && np.plant_id !== ped.plant_id && formulasEquivalentes(fsUso.get(ped.formula_id), fsUso.get(np.formula_id || ""))
   // La edición de la NP (spec 2026-11-18): con la llave de la planta y la migración, cada NP dice si se puede editar y
   // si ya tiene una edición abierta de este pedido
   const ctxEd = llaveEdicion(planta) ? await contextoEdicion(sb, npsUso.map((x) => x.id)) : { ajustes: null, activos: new Map<string, Set<string>>() }
@@ -920,7 +1022,7 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
     .filter((x) => !!x.np)
     .sort((a, b) => a.u.created_at.localeCompare(b.u.created_at))
     .map(({ u, np }) => {
-      const base = { uso_id: u.id, m3: Number(u.m3), np: np!, libre: Math.max(0, saldos.get(np!.id)?.libre ?? 0) }
+      const base = { uso_id: u.id, m3: Number(u.m3), np: np!, libre: Math.max(0, saldos.get(np!.id)?.libre ?? 0), ...(esEquivalente(np!) ? { equivalente: true } : {}) }
       if (!conEdicion) return base
       const ab = edicionAbierta(ctxEd.ajustes!, np!.id, ped.id)
       return {
@@ -935,6 +1037,7 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
       id: ped.id, status: ped.status, quantity_m3: Number(ped.quantity_m3), plant_id: ped.plant_id, client_id: ped.client_id, formula_id: ped.formula_id, fecha,
       np_tipo: el.tipo, proyecto_codigo: el.proyecto_codigo, proyecto_tope_m3: el.tope_m3,
       saldo_np: saldoElegida && "libre" in saldoElegida && el.np_id ? { id: el.np_id, libre: saldoElegida.libre } : null,
+      saldo_nps: saldoNps,
       saldo_proyecto: saldoProyecto && el.np_id ? { np_id: el.np_id, codigo: saldoProyecto } : null,
       mover_fecha: opciones.mover_fecha ?? null,
     },
@@ -983,6 +1086,8 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
   // tomó el saldo en el medio, se reserva menos y lo que falte va en una NP nueva.
   let falta = 0
   let usadas = 0
+  /** Lo que se tomó de cada NP con saldo (para el resumen en Actividad si fueron varias). */
+  const resumen: { numero: string; m3: number }[] = []
   if (!incompleto) {
     for (const a of plan.ajustar) {
       const u = usoPlan.find((x) => x.uso_id === a.uso_id)
@@ -1006,7 +1111,10 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
           const otros = (await usosDe(sb, "np_id", [usada.id])).filter((x) => x.activo && x.scheduled_dispatch_id !== ped.id)
           if (!otros.length) await sb.from("zomatik_np").update({ fecha, updated_at: ahora } as never).eq("id", usada.id)
         }
-        await log({ "Qué pasó": traida ? `El pedido usa ${dado} m³ de la NP traída de Zomatik` : `El pedido usa ${dado} m³ de una NP con saldo (reprogramado)`, NP: usada?.numero || npsUso.find((x) => x.id === u.np_id)?.numero || u.np_id }, "crear")
+        const equiv = !!usada && !!usada.plant_id && usada.plant_id !== ped.plant_id
+        if (equiv) plan.avisos.push(msjUsaEquivalente(usada.numero, plantas[usada.plant_id!]?.name || "otra planta"))
+        resumen.push({ numero: usada?.numero || "NP", m3: dado })
+        await log({ "Qué pasó": traida ? `El pedido usa ${dado} m³ de la NP traída de Zomatik${equiv ? ` (renglón de ${plantas[usada.plant_id!]?.name || "otra planta"}, mismo hormigón: el remito va a mano)` : ""}` : `El pedido usa ${dado} m³ de una NP con saldo (reprogramado)`, NP: usada?.numero || npsUso.find((x) => x.id === u.np_id)?.numero || u.np_id }, "crear")
       }
     }
   }
@@ -1038,6 +1146,8 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
     creadas++
     await log({ "Qué pasó": c.es_adicional ? `NP adicional${c.tipo === "proyecto" ? ` contra el proyecto ${c.proyecto_codigo}` : ""} por ${c.m3} m³ (el pedido se agrandó)` : `NP ${c.tipo === "proyecto" ? `contra el proyecto ${c.proyecto_codigo}` : "nueva"} por ${c.m3} m³: pendiente de generar`, Marca: fila.marca }, "crear")
   }
+  // Saldo del cliente (04/12): si el pedido tomó el saldo de más de una NP, un resumen en Actividad
+  if (resumen.length > 1) await log({ "Qué pasó": msjResumenSaldo(resumen, crear.reduce((t, c) => t + Number(c.m3 || 0), 0)) })
   // Editar la NP en Zomatik en vez de una NP adicional o de dejar saldo (spec 2026-11-18): queda "pendiente" 2 min
   let editadas = 0
   let edicion: { numero: string | null; m3: number } | null = null
@@ -1103,35 +1213,14 @@ async function frenoPorSaldo(sb: SB, ped: PedidoDB, el: EleccionDB, o: { propias
   if (o.usos.length || o.propias.some((x) => VIGENTES.includes(x.estado))) return null
   const ref = `Pedido ${ped.id.slice(0, 8)}`
   const log = (detalle: Record<string, unknown>) => actividadNp(sb, { usuario: o.usuario, pedidoId: ped.id, plantId: ped.plant_id, referencia: ref, detalle })
-  const descarte = o.descarte && motivoDescarteValido(o.descarte.motivo) ? { motivo: o.descarte.motivo.trim(), np_ids: [...new Set(o.descarte.np_ids)].sort() } : null
-  const guardado = await descarteGuardado(sb, ped.id)
   const nps = await npsConSaldo({ sb, clientId: ped.client_id, formulaId: ped.formula_id, plantId: ped.plant_id })
   const enActividad = (d: DescarteSaldo, extra: Record<string, unknown> = {}) => {
     const de = nps.filter((x) => d.np_ids.includes(x.id))
     return log({ "Qué pasó": "NP nueva aunque había NP con saldo", NP: de.map((x) => x.numero || "NP").join(", ") || "-", Libres: de.map((x) => m3Libre(x.libre)).join(", ") || "-", Motivo: d.motivo, ...extra })
   }
-  if (guardado === "sin_migracion") {
-    if (descarte) await enActividad(descarte, { Guardado: "no (falta la migración)" })
-    return null
-  }
-  let descartadas = guardado?.np_ids ?? []
-  if (descarte) {
-    const igual = guardado && guardado.motivo === descarte.motivo && [...guardado.np_ids].sort().join(",") === descarte.np_ids.join(",")
-    if (!igual) {
-      const ahora = new Date().toISOString()
-      const { error } = await sb.from("zomatik_np_pedido").upsert({
-        scheduled_dispatch_id: ped.id, tipo: el.tipo, proyecto_codigo: el.proyecto_codigo, tope_m3: el.tope_m3, np_id: el.np_id, updated_by: o.usuario, updated_at: ahora,
-        descarte_motivo: descarte.motivo, descarte_np_ids: descarte.np_ids, descarte_por: o.usuario, descarte_at: ahora,
-      } as never, { onConflict: "scheduled_dispatch_id" })
-      if (error) {
-        if (!faltaDescarte(error)) throw error
-        await enActividad(descarte, { Guardado: "no (falta la migración)" })
-        return null
-      }
-      await enActividad(descarte)
-    }
-    descartadas = descarte.np_ids
-  }
+  const g = await guardarDescarte(sb, ped, el, { descarte: o.descarte, usuario: o.usuario, enActividad })
+  if (g === "sin_migracion") return null
+  const descartadas = g
   const { lista } = candidatosAvisoNp({ sistema: nps, zomatik: [], formulaId: ped.formula_id, proyectoCodigo: el.tipo === "proyecto" ? el.proyecto_codigo : null, max: 1000 })
   const frenan = npsQueFrenan(lista, { descartadas })
   if (!frenan.length) return null
@@ -1142,6 +1231,36 @@ async function frenoPorSaldo(sb: SB, ped: PedidoDB, el: EleccionDB, o: { propias
     await log({ "Qué pasó": "No se generó la NP: hay NP con saldo de este hormigón", Aviso: texto, NP: frenan.map((x) => x.numero).join(", "), Libres: frenan.map((x) => m3Libre(x.libre ?? 0)).join(", ") })
   }
   return texto
+}
+
+/**
+ * Guarda «No sirve» / «No usar esta» del pedido (el motivo y las NP descartadas), si vino y cambió, y devuelve las NP
+ * descartadas (las que vinieron o las guardadas). Lo usan el freno B («NP nueva») y el saldo del cliente («saldo», 04/12).
+ * Sin la migración del descarte: "sin_migracion" (el motivo va igual a Actividad, sin guardarse).
+ */
+async function guardarDescarte(sb: SB, ped: PedidoDB, el: EleccionDB, o: { descarte: DescarteSaldo | null; usuario: string; enActividad: (d: DescarteSaldo, extra?: Record<string, unknown>) => Promise<void> }): Promise<string[] | "sin_migracion"> {
+  const descarte = o.descarte && motivoDescarteValido(o.descarte.motivo) ? { motivo: o.descarte.motivo.trim(), np_ids: [...new Set(o.descarte.np_ids)].sort() } : null
+  const guardado = await descarteGuardado(sb, ped.id)
+  if (guardado === "sin_migracion") {
+    if (descarte) await o.enActividad(descarte, { Guardado: "no (falta la migración)" })
+    return "sin_migracion"
+  }
+  if (!descarte) return guardado?.np_ids ?? []
+  const igual = guardado && guardado.motivo === descarte.motivo && [...guardado.np_ids].sort().join(",") === descarte.np_ids.join(",")
+  if (!igual) {
+    const ahora = new Date().toISOString()
+    const { error } = await sb.from("zomatik_np_pedido").upsert({
+      scheduled_dispatch_id: ped.id, tipo: el.tipo, proyecto_codigo: el.proyecto_codigo, tope_m3: el.tope_m3, np_id: el.np_id, updated_by: o.usuario, updated_at: ahora,
+      descarte_motivo: descarte.motivo, descarte_np_ids: descarte.np_ids, descarte_por: o.usuario, descarte_at: ahora,
+    } as never, { onConflict: "scheduled_dispatch_id" })
+    if (error) {
+      if (!faltaDescarte(error)) throw error
+      await o.enActividad(descarte, { Guardado: "no (falta la migración)" })
+      return "sin_migracion"
+    }
+    await o.enActividad(descarte)
+  }
+  return descarte.np_ids
 }
 
 /**

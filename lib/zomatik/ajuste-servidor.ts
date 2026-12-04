@@ -32,6 +32,7 @@ import {
 } from "@/lib/zomatik/ajuste"
 import { configZ1, prepararRemitos, type ConfigZ1 } from "@/lib/zomatik/z1-servidor"
 import { linkNp } from "@/lib/zomatik/web"
+import { faltaPrevios } from "@/lib/zomatik/saldo-cliente"
 
 type SB = ReturnType<typeof sbServicio>
 
@@ -149,8 +150,20 @@ export async function planDelPedido(sb: SB, pedidoId: string, cfgs?: Record<stri
     nps: nps.map((x) => ({ id: x.id, n: x.n, m3: Number(x.m3), estado: x.estado, numero: x.numero, zomatik_codigo: x.zomatik_codigo, saldo_decision: x.saldo_decision ?? null, saldo_decision_por: x.saldo_decision_por ?? null })),
     usosSaldo, remitidoPorNp, sinRemitir,
   })
-  return { aplica: true, pedido: ped, planes, nps: new Map(nps.map((x) => [x.id, x])) }
+  // Fase 1b (04/12, docs/specs/2026-12-04-saldo-cliente.md 9): una NP traída con remitos de antes no se ajusta sola (lo
+  // que hay que dejar en Zomatik incluye lo entregado antes de traerla). Sin la migración, ninguna
+  const previo = new Set<string>()
+  if (npIds.length) {
+    const { data: pv, error: ev } = await sb.from("zomatik_np").select("id, m3_entregado_previo").in("id", npIds)
+    if (ev && !faltaPrevios(ev)) throw ev
+    if (!ev) for (const x of (pv as { id: string; m3_entregado_previo?: number | null }[] | null) || []) if (Number(x.m3_entregado_previo) > 0.001) previo.add(x.id)
+  }
+  const conPrevio = planes.map((pl) => (previo.has(pl.np_id) && pl.estado !== "revisar" ? { ...pl, tipo: null, estado: "revisar" as const, mensaje: msjAjustePrevio(nps.find((x) => x.id === pl.np_id)?.numero ?? null) } : pl))
+  return { aplica: true, pedido: ped, planes: conPrevio, nps: new Map(nps.map((x) => [x.id, x])) }
 }
+
+/** Fase 1b: la NP se trajo con remitos de antes (entregas que no hizo el sistema). */
+export const msjAjustePrevio = (numero: string | null) => `La ${numero || "NP"} tenía remitos de antes de traerla: ajustala a mano.`
 
 // ---------------------------------------------------------------------------
 // Avisos
