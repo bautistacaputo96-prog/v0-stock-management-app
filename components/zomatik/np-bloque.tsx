@@ -75,7 +75,7 @@ type EstadoBusqueda = { color: "gris" | "ambar" | "verde"; texto: string; avisos
 
 export function NpBloque({
   planta, clientId, clienteNombre, siteId, formulaId, m3, valor, onCambio, onM3, soloLectura, estado, proponer, alta, lista, fallo, fechaCambiada, moverFecha, onMoverFecha, faltan, onVincular,
-  precio, onPrecio, remito, onRemito, onFormula, pedidoId, plantId, despachado, fibraKgM3, onTraida, nombrePlanta, onCambiarFormula, onBloqueoSaldo,
+  precio, onPrecio, remito, onRemito, onFormula, pedidoId, plantId, despachado, fibraKgM3, onTraida, nombrePlanta, onCambiarFormula, onBloqueoSaldo, pedirVerSaldo,
 }: {
   planta: PlantaNpResumen | undefined
   clientId: string
@@ -132,6 +132,8 @@ export function NpBloque({
   onCambiarFormula?: (formulaId: string) => void
   /** Freno de NP nueva con saldo (03/12): lo que frena (null = nada) y el «No sirve» confirmado que lo cubre (o null). */
   onBloqueoSaldo?: (b: BloqueoSaldo | null, descarte: DescarteSaldoForm | null) => void
+  /** Cada vez que cambia (y es > 0), abre «Ver todo el saldo del cliente» y lo muestra (botón de «¿Qué NP?», 04/12). */
+  pedirVerSaldo?: number
 }) {
   const { usuario } = usePermisos()
   const puedeVincular = puedeVincularDesdePedido(usuario) && !!onVincular
@@ -177,6 +179,13 @@ export function NpBloque({
   onBloqueoRef.current = onBloqueoSaldo
   // Saldo del cliente (04/12): el panel del reporte de Zomatik, las NP del mismo hormigón de la otra planta y «No usar»
   const [verSaldo, setVerSaldo] = useState(false)
+  const panelSaldoRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (!pedirVerSaldo) return
+    setVerSaldo(true)
+    const t = setTimeout(() => panelSaldoRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }), 50)
+    return () => clearTimeout(t)
+  }, [pedirVerSaldo])
   const [equivs, setEquivs] = useState<NpSaldo[]>([])
   const [descarteSaldo, setDescarteSaldo] = useState<(DescarteSaldoForm & { numeros: string[] }) | null>(null)
 
@@ -533,7 +542,7 @@ export function NpBloque({
         ))}
       </div>
       {/* El saldo del cliente en Zomatik: en un solo lugar (no se vuelve a leer al pasar a «Traer NP de Zomatik») */}
-      {panelSaldo}
+      <div ref={panelSaldoRef}>{panelSaldo}</div>
 
       {valor.tipo === "proyecto" && (
         <div className="space-y-1">

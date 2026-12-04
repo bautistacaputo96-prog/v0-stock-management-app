@@ -46,6 +46,7 @@ import { coincideBusqueda } from "@/lib/buscar-texto"
 import { NpChip } from "@/components/zomatik/np-chip"
 import { NpSaldos } from "@/components/zomatik/np-saldos"
 import { NpPregunta, type ProyectoAlta } from "@/components/zomatik/np-pregunta"
+import { MSJ_SALDO } from "@/lib/zomatik/saldo-cliente"
 import { NpCancelarPregunta, npDespuesDeCancelar, npsEnZomatik, type DecisionNpCancelar } from "@/components/zomatik/np-cancelar"
 import { avisarNp, edicionesTrabadas, estadoNpDePedido, generarNpAhora, resolverEdicionNp, tieneEdicionPorHacer, useNp, usePasadaNp, type EdicionNp, type EleccionNp, type EstadoPedidoNp, type NpFila, type NpSaldo } from "@/lib/zomatik/np-cliente"
 import { VincularCartel } from "@/components/zomatik/vincular-cartel"
@@ -286,6 +287,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   const pedidoAbierto = useRef<string | null>(null)
   // Alta: ya se contestó "¿Qué NP?" (entonces el bloque de abajo no propone solo el proyecto de la obra)
   const [npPreguntada, setNpPreguntada] = useState(false)
+  const [pedirVerSaldo, setPedirVerSaldo] = useState(0)
   // El pedido con NP cambió de fecha: ¿se mueve la NP? (sección 25)
   const [npMoverFecha, setNpMoverFecha] = useState<boolean | null>(null)
   // Precio por m³ de la NP (solo con precios_np.editar): se manda al guardar solo si se tocó (16/11/2026)
@@ -597,6 +599,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     setNpDialogo(null)
     setNpLectura("ok")
     setNpPreguntada(false)
+    setPedirVerSaldo(0)
     setNpSinVincular(false)
     setNpVinculoHecho(false)
     sinFibraConfirmada.current = null
@@ -1538,6 +1541,12 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                     setNpEleccion({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: x.id })
                   }}
                 />
+                {/* Saldo del cliente (04/12): apenas hay cliente con «Traer NP de Zomatik», el botón a mano */}
+                {npEleccion.tipo === "saldo" && form.client_id && (
+                  <button type="button" className="mt-1 rounded border px-2 py-0.5 text-xs hover:bg-muted/50" onClick={() => setPedirVerSaldo((n) => n + 1)}>
+                    {MSJ_SALDO.boton}
+                  </button>
+                )}
               </SeccionPedido>
             )}
 
@@ -1912,6 +1921,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
 
             <SeccionPedido titulo="Nota de pedido (Zomatik)">
               <NpBloque
+                pedirVerSaldo={pedirVerSaldo}
                 planta={np.plantas[form.plant_id]}
                 clientId={form.client_id}
                 clienteNombre={selectedClient?.name || null}
