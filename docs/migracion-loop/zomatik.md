@@ -2219,3 +2219,46 @@ despachos del remito (Σ `dispatch_materials.quantity`, prorrateado por el `m3` 
 Va lo de Zomatik (y queda en `of_mp_mensaje`) si no se puede leer, si nuestra fórmula no lleva esa arena (no se puede
 mandar 0) o si lo nuestro no está entre la mitad y el doble de lo de Zomatik. `of_mp_detalle` suma `propuesto` y
 `fuente` (`sistema` / `zomatik`) en las arenas. Sin cambios de base.
+
+## 35. NP de Zomatik con varios hormigones y NP nueva con saldo disponible (03/12/2026) — cambia 28 y 33
+
+Spec: `docs/specs/2026-12-03-np-varios-articulos.md`. Motivo: una NP traída con H21 y H30 quedó registrada solo como
+H21; los pedidos salieron con NP nuevas de lista (duplicadas en Zomatik).
+
+- **Una fila de `zomatik_np` por renglón de hormigón** ("hermanas": mismo número y código, marca con el código del
+  artículo). Se registran todas al traer. Una NP de un hormigón queda como antes.
+- Una fila toma la fórmula del pedido si es otra del mismo artículo y nadie más la usa.
+- Remitos: los de las hermanas cuentan como nuestros. Autorización y control de eliminadas, por NP.
+- **No se puede guardar «NP nueva»** si el cliente tiene en la planta una NP con saldo del mismo hormigón: «Usar esta
+  NP» o «No sirve» con motivo (queda en el pedido y en Actividad). Lo controla también el servidor (la pasada no la
+  genera). Vale igual para «NP de un proyecto» con una NP con saldo de ese proyecto. Sin la migración
+  `202612031200_np_descarte_saldo.sql`, solo controla la pantalla.
+- Hasta la fase 2, el ajuste de una NP con varios hormigones queda "revisar" («Remitir sin ajustar» de un gerencial).
+- Bombeo de traídas: remito final al cerrarse la NP (fase 2, sobre `feat/bombeo-np`).
+- Descartado: tabla de renglones con usos por renglón (reescribe saldo, Z1 y ajuste); cambiar la fórmula de la fila
+  única; no dejar traer NP con varios hormigones.
+
+## 36. Saldo del cliente en Zomatik, el mismo hormigón de la otra planta y NP con remitos de antes (04/12/2026) — cambia 26, 28 y 35
+
+Spec: `docs/specs/2026-12-04-saldo-cliente.md`. Motivo: un pedido usó 1 m³ de la única NP registrada y el cliente tenía
+17 m³ más en otras NP de Zomatik que nadie veía.
+
+- «Ver todo el saldo del cliente»: VENTAS › PEND ENT DET (`reporte_pendientesentregadetallado.php`, solo lectura, POST
+  exacto controlado por `cuerpoPendDetValido`, turno del robot). Cada NP con su renglón, lo pendiente y su estado (sirve,
+  ya en el sistema, mismo hormigón de la otra planta, otro hormigón, solo bombeo, remitos de antes, NP2 contra R). Sin
+  montos (el reporte no los trae). No registra nada.
+- «Usar todo el saldo»: trae de a una las que sirven (el traer de siempre) y deja elegida la más vieja.
+- Con «Traer NP de Zomatik» (saldo), el plan usa la elegida, después las demás NP con saldo del cliente del mismo
+  artículo y planta (la más vieja primero) y al final las del **mismo hormigón de la otra planta** (fórmulas con el mismo
+  código salvo «(CAN)»/«(HUD)», cada una vinculada); recién después NP nueva, con la lista de hoy. Mismo R/X. «No usar»
+  con motivo (el descarte de la 35). La pasada hace lo mismo.
+- Z1 con el uso de la otra planta: OF, materia prima y remitir la OF como siempre (artículo del pedido, depósito de la
+  planta que despachó); **el remito queda a mano** («revisar», paso `remito_equivalente`). Hecho el remito a mano en
+  Zomatik, «Remitir en Zomatik» lo ve y cierra la fila solo si lo remitido del renglón (PEND ENT DET) da justo sus m³; si
+  no, queda «revisar». Vale solo para NP de saldo (una NP propia del pedido que cambia de planta se desvincula como
+  siempre). La fase E hará que el robot lo remita (prueba en Zomatik antes).
+- 1b: una NP con remitos de antes se trae con lo pendiente del renglón (PEND ENT DET) y guarda esos remitos (no cuentan
+  como "a mano"); al finalizar, su ajuste queda para hacer a mano. Migración `202612041200_np_remitos_previos.sql`; sin
+  ella, «Tiene remitos de antes» y no se usan.
+- Aparte: despacho atrasado colgado de un pedido (fase 2).
+- Descartado: guardar la lista de NP del pedido; abrir cada NP para el saldo; tabla de grupos de hormigones equivalentes.

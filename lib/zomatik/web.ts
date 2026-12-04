@@ -38,12 +38,32 @@ export function cuerpoReporteProduccionValido(cuerpo: string | null | undefined)
   return /^enviado=1&exportar=0&bus_fechad=\d{4}-\d{2}-\d{2}$/.test(String(cuerpo ?? ""))
 }
 
+/**
+ * VENTAS › PEND ENT DET (reporte de pendientes de entrega detallado, solo lectura): todas las NP pendientes de un cliente
+ * con sus renglones (cantidad, entregados y diferencia). Para el saldo del cliente al programar
+ * (docs/specs/2026-12-04-saldo-cliente.md). Se permite solo el GET de la página y el POST de la búsqueda
+ * (`?enviado=1`), con el cuerpo controlado por `cuerpoPendDetValido`. No está en LISTADOS: no habilita el export.
+ */
+export const REPORTE_PEND_DET = "reporte_pendientesentregadetallado.php"
+export const REPORTE_PEND_DET_BUSCAR = `${REPORTE_PEND_DET}?enviado=1`
+/**
+ * Lo único que se le puede mandar: buscar (no exportar) las NP de UN cliente (`idcliente` entero), sin obra, artículo,
+ * línea, depósito ni fechas, en la sucursal REBUCRET (18) o sin sucursal. `cliente` es el nombre (urlencoded, sin & ni =).
+ * Cualquier otro campo, otro orden o exportar: no sale.
+ */
+export function cuerpoPendDetValido(cuerpo: string | null | undefined): boolean {
+  return /^enviado=1&orden=&exportar=0&bus_deposito=&idcliente=[1-9]\d{0,8}&cliente=[A-Za-z0-9%+.*_!~'()-]{0,300}&idobra=0&obra=&bus_linea=&idarticulo=0&articulo=&bus_fechad=&bus_fechah=&bus_fechaentregad=&bus_fechaentregah=&bus_sucursal=(18)?&bus_pendauto=$/.test(String(cuerpo ?? ""))
+}
+
 /** ¿Se puede pedir esta ruta en solo lectura? `metodo` POST solo para login, sucursal y buscadores (`?enviado=1`). */
 export function rutaPermitida(path: string, metodo: "GET" | "POST"): boolean {
   const p = path.replace(/^\/+/, "")
   if (PROHIBIDO.test(p)) return false
   // El reporte de producción: la ruta exacta, sin parámetros (GET la página, POST la búsqueda con el cuerpo controlado)
   if (p === REPORTE_PRODUCCION) return true
+  // PEND ENT DET: el GET de la página y el POST de la búsqueda (el cuerpo lo controla `cuerpoPendDetValido`)
+  if (p === REPORTE_PEND_DET) return metodo === "GET"
+  if (p === REPORTE_PEND_DET_BUSCAR) return metodo === "POST"
   const listados = LISTADOS as readonly string[]
   if (metodo === "POST") {
     if (p === "index.php?a=1" || p === "home.php") return true

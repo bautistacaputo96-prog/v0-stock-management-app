@@ -18,7 +18,7 @@
 import { sbServicio } from "@/lib/auth/servidor"
 import { mensajeZomatik, navegadorAjuste } from "@/lib/zomatik/cliente"
 import {
-  PASO_AUTORIZADA, PASO_SIN_AUTORIZAR, actividadNp, avisarAjusteNp, avisarCaidaFila, avisarErrorZomatik, avisarFallaAcceso, avisarPendienteLargo, avisarZomatikVolvio, esFallaDeAcceso, tipoDeFalla,
+  PASO_AUTORIZADA, PASO_SIN_AUTORIZAR, actividadNp, deLasHermanas, avisarAjusteNp, avisarCaidaFila, avisarErrorZomatik, avisarFallaAcceso, avisarPendienteLargo, avisarZomatikVolvio, esFallaDeAcceso, tipoDeFalla,
   type AvisarFn,
 } from "@/lib/zomatik/np-servidor"
 import { avisarFibraNp, fibraCambia, fibraParaAjuste, guardarFibraNp, type FibraAjuste } from "@/lib/zomatik/np-servidor"
@@ -32,6 +32,7 @@ import {
 } from "@/lib/zomatik/ajuste"
 import { configZ1, prepararRemitos, type ConfigZ1 } from "@/lib/zomatik/z1-servidor"
 import { linkNp } from "@/lib/zomatik/web"
+import { faltaPrevios } from "@/lib/zomatik/saldo-cliente"
 
 type SB = ReturnType<typeof sbServicio>
 
@@ -149,8 +150,20 @@ export async function planDelPedido(sb: SB, pedidoId: string, cfgs?: Record<stri
     nps: nps.map((x) => ({ id: x.id, n: x.n, m3: Number(x.m3), estado: x.estado, numero: x.numero, zomatik_codigo: x.zomatik_codigo, saldo_decision: x.saldo_decision ?? null, saldo_decision_por: x.saldo_decision_por ?? null })),
     usosSaldo, remitidoPorNp, sinRemitir,
   })
-  return { aplica: true, pedido: ped, planes, nps: new Map(nps.map((x) => [x.id, x])) }
+  // Fase 1b (04/12, docs/specs/2026-12-04-saldo-cliente.md 9): una NP traída con remitos de antes no se ajusta sola (lo
+  // que hay que dejar en Zomatik incluye lo entregado antes de traerla). Sin la migración, ninguna
+  const previo = new Set<string>()
+  if (npIds.length) {
+    const { data: pv, error: ev } = await sb.from("zomatik_np").select("id, m3_entregado_previo").in("id", npIds)
+    if (ev && !faltaPrevios(ev)) throw ev
+    if (!ev) for (const x of (pv as { id: string; m3_entregado_previo?: number | null }[] | null) || []) if (Number(x.m3_entregado_previo) > 0.001) previo.add(x.id)
+  }
+  const conPrevio = planes.map((pl) => (previo.has(pl.np_id) && pl.estado !== "revisar" ? { ...pl, tipo: null, estado: "revisar" as const, mensaje: msjAjustePrevio(nps.find((x) => x.id === pl.np_id)?.numero ?? null) } : pl))
+  return { aplica: true, pedido: ped, planes: conPrevio, nps: new Map(nps.map((x) => [x.id, x])) }
 }
+
+/** Fase 1b: la NP se trajo con remitos de antes (entregas que no hizo el sistema). */
+export const msjAjustePrevio = (numero: string | null) => `La ${numero || "NP"} tenía remitos de antes de traerla: ajustala a mano.`
 
 // ---------------------------------------------------------------------------
 // Avisos
@@ -451,7 +464,7 @@ export async function trabajarAjustes(sb: SB, ajustes: AjusteDB[], o: { usuario:
         // (edicion-servidor.ts), salvo que ahí "no se pudo saber" cuenta solo si la cantidad subió
         if (porAutorizar !== false) {
           const mensaje = porAutorizar ? "NP sin autorizar en Zomatik (después de ajustarla). Se reintenta." : "Se ajustó la NP: falta confirmar que siga autorizada en Zomatik. Se reintenta."
-          const { error: ea } = await sb.from("zomatik_np").update({ paso: PASO_SIN_AUTORIZAR, mensaje, updated_at: new Date().toISOString() } as never).eq("id", a.np_id).eq("estado", "ok").eq("paso", PASO_AUTORIZADA)
+          const { error: ea } = await deLasHermanas(sb.from("zomatik_np").update({ paso: PASO_SIN_AUTORIZAR, mensaje, updated_at: new Date().toISOString() } as never), { id: a.np_id, zomatik_codigo: d.np?.zomatik_codigo ?? null }).eq("estado", "ok").eq("paso", PASO_AUTORIZADA)
           if (ea) console.error("[zomatik-ajuste] NP sin autorizar después de ajustar", a.id, (ea as { message?: string }).message) // la red de Z1 lo resuelve igual
         }
         await actividadNp(sb, { usuario: o.usuario, pedidoId: a.scheduled_dispatch_id, plantId: a.plant_id, referencia: ref, detalle: { "Qué pasó": `NP ajustada en Zomatik: ${textoAjuste({ numero, m3_np: m3Antes, m3_objetivo: objetivo })}`, Marca: a.marca } })

@@ -1,0 +1,84 @@
+<html><head><title>Pendientes de entrega detallado</title></head><body>
+<form method="post" action="" name="frm_selsuc"><select name="selsuc"><option value="17">RUTA 25</option><option value="18" selected>REBUCRET</option><option value="20">REBUCRET-Planta Canning</option><option value="22">TREXCIN</option></select></form>
+<table width="100%"><tr><td>
+<form action="reporte_pendientesentregadetallado.php?enviado=1" method="POST" name="formulario">
+<input type="hidden" name="enviado" value="1"><input type="hidden" name="orden" value=""><input type="hidden" name="exportar" value="0">
+<table>
+<tr><td>Cliente:</td><td><input type="hidden" name="idcliente" value="0"><input name="cliente" value=""></td></tr>
+<tr><td>Sucursal:</td><td><select name="bus_sucursal"><option value="">--</option><option value="18" selected>REBUCRET</option><option value="20">REBUCRET-Planta Canning</option><option value="22">TREXCIN</option></select></td></tr>
+<tr><td><input type="submit" value="Buscar"></td></tr>
+</table>
+</form>
+</td></tr></table>
+<table width="100%" border="0" cellspacing="0" cellpadding="2">
+<tr><td class="headerlistado" align="center"><b>C&oacute;digo</b></td><td width="1" bgcolor="#999999"><img src="images/spacer.gif" width="1" height="1"></td><td class="headerlistado" align="center"><b>Descripci&oacute;n</b></td><td width="1" bgcolor="#999999"><img src="images/spacer.gif" width="1" height="1"></td><td class="headerlistado" align="center"><b>Cantidad</b></td><td width="1" bgcolor="#999999"><img src="images/spacer.gif" width="1" height="1"></td><td class="headerlistado" align="center"><b>Entregados</b></td><td width="1" bgcolor="#999999"><img src="images/spacer.gif" width="1" height="1"></td><td class="headerlistado" align="center"><b>Diferencia</b></td><td width="1" bgcolor="#999999"><img src="images/spacer.gif" width="1" height="1"></td><td class="headerlistado" align="center"><b>Stock</b></td><td width="1" bgcolor="#999999"><img src="images/spacer.gif" width="1" height="1"></td><td class="headerlistado" align="center"><b>Espera</b></td></tr>
+<tr height="25"><td class="itemlistado" colspan="12" bgcolor="#EEF2F4"><b><a href="modificar_pedidos.php?codigo=160101" target="_blank">NP 0001-00004101</a>, Fecha: <a href="modificar_pedidos.php?codigo=160101" target="_blank">14/03/2026</a>, <a href="#" onclick="VerCliente(91234); return false;">CLIENTE FICTICIO S.A.</a>, , , F.Entrega: <a href="modificar_pedidos.php?codigo=160101" target="_blank">20/03/2026</a>, <a href='modificar_remitos.php?codigo=9401' target='_blank'>RM 1-3401</a> | <a href='modificar_remitos.php?codigo=9415' target='_blank'>RM 1-3415</a> | , Deposito: REBUCRET, Sucursal: REBUCRET, Vend: VENDEDOR FICTICIO</b><br>Observaciones: , Tel: </td><td class="itemlistado" align="center" bgcolor="#5dffea"><input type="checkbox" onclick="CambiarPrioridadPedido(160101,this.checked); return false;" ></td>
+<tr>
+<tr height="20"><td class="itemlistado" bgcolor="#ffffff">
+ 10091114 </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff">H30-620-10 C (HUD)</td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff">
+ 63&nbsp;
+ </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff">
+ 48&nbsp;
+ </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff">
+ 15&nbsp;
+ </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff"></td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff" id="prioridad7001"><input type="checkbox" onclick="CambiarPrioridad(7001,this.checked); return false;"></td></tr>
+<input type="hidden" name="vitems160101" id="vitems160101" value="7001,">
+<tr height="25"><td class="itemlistado" colspan="12" bgcolor="#EEF2F4"><b><a href="modificar_pedidos.php?codigo=160150" target="_blank">NP 0001-00004150</a>, Fecha: <a href="modificar_pedidos.php?codigo=160150" target="_blank">07/05/2026</a>, <a href="#" onclick="VerCliente(91234); return false;">CLIENTE FICTICIO S.A.</a>, , , F.Entrega: <a href="modificar_pedidos.php?codigo=160150" target="_blank">08/05/2026</a>, , Deposito: REBUCRET, Sucursal: REBUCRET, Vend: VENDEDOR FICTICIO</b><br>Observaciones: , Tel: </td><td class="itemlistado" align="center" bgcolor="#5dffea"><input type="checkbox" onclick="CambiarPrioridadPedido(160150,this.checked); return false;" ></td>
+<tr>
+<tr height="20"><td class="itemlistado" bgcolor="#ffffff">
+ 10099991 </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff">BOMBEO</td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff">
+ 88&nbsp;
+ </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff">
+ 0&nbsp;
+ </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff">
+ 88&nbsp;
+ </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff"></td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff" id="prioridad7002"><input type="checkbox" onclick="CambiarPrioridad(7002,this.checked); return false;"></td></tr>
+<tr height="20"><td class="itemlistado" bgcolor="#e6e5e5">
+ 10099992 </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#e6e5e5">BOMBA</td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#e6e5e5">
+ 1&nbsp;
+ </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#e6e5e5">
+ 0&nbsp;
+ </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#e6e5e5">
+ 1&nbsp;
+ </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#e6e5e5"></td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#e6e5e5" id="prioridad7003"><input type="checkbox" onclick="CambiarPrioridad(7003,this.checked); return false;"></td></tr>
+<input type="hidden" name="vitems160150" id="vitems160150" value="7002,7003,">
+<tr height="25"><td class="itemlistado" colspan="12" bgcolor="#EEF2F4"><b><a href="modificar_pedidos.php?codigo=160170" target="_blank">NP 0001-00004170</a>, Fecha: <a href="modificar_pedidos.php?codigo=160170" target="_blank">11/07/2026</a>, <a href="#" onclick="VerCliente(91234); return false;">CLIENTE FICTICIO S.A.</a>, , , F.Entrega: <a href="modificar_pedidos.php?codigo=160170" target="_blank">12/07/2026</a>, , Deposito: REBUCRET, Sucursal: REBUCRET, Vend: VENDEDOR FICTICIO</b><br>Observaciones: , Tel: </td><td class="itemlistado" align="center" bgcolor="#5dffea"><input type="checkbox" onclick="CambiarPrioridadPedido(160170,this.checked); return false;" ></td>
+<tr>
+<tr height="20"><td class="itemlistado" bgcolor="#ffffff">
+ 10091199 </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff">H30-620-10 C (CAN)</td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff">
+ 2&nbsp;
+ </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff">
+ 0&nbsp;
+ </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff">
+ 2&nbsp;
+ </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff"></td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff" id="prioridad7004"><input type="checkbox" onclick="CambiarPrioridad(7004,this.checked); return false;"></td></tr>
+<input type="hidden" name="vitems160170" id="vitems160170" value="7004,">
+<tr height="25"><td class="itemlistado" colspan="12" bgcolor="#EEF2F4"><b><a href="modificar_pedidos.php?codigo=160230" target="_blank">NP 0001-00004230</a>, Fecha: <a href="modificar_pedidos.php?codigo=160230" target="_blank">09/10/2026</a>, <a href="#" onclick="VerCliente(91234); return false;">CLIENTE FICTICIO S.A.</a>, , , F.Entrega: <a href="modificar_pedidos.php?codigo=160230" target="_blank">10/10/2026</a>, <a href='modificar_remitos.php?codigo=9520' target='_blank'>RM 1-3520</a> | , Deposito: REBUCRET, Sucursal: REBUCRET, Vend: VENDEDOR FICTICIO</b><br>Observaciones: , Tel: </td><td class="itemlistado" align="center" bgcolor="#5dffea"><input type="checkbox" onclick="CambiarPrioridadPedido(160230,this.checked); return false;" ></td>
+<tr>
+<tr height="20"><td class="itemlistado" bgcolor="#ffffff">
+ 10091114 </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff">H30-620-10 C (HUD)</td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff">
+ 10&nbsp;
+ </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff">
+ 9&nbsp;
+ </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff">
+ 1&nbsp;
+ </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff"></td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff" id="prioridad7005"><input type="checkbox" onclick="CambiarPrioridad(7005,this.checked); return false;"></td></tr>
+<input type="hidden" name="vitems160230" id="vitems160230" value="7005,">
+<tr height="25"><td class="itemlistado" colspan="12" bgcolor="#EEF2F4"><b><a href="modificar_pedidos.php?codigo=160290" target="_blank">NP2 0001-00004290</a>, Fecha: <a href="modificar_pedidos.php?codigo=160290" target="_blank">16/10/2026</a>, <a href="#" onclick="VerCliente(91234); return false;">CLIENTE FICTICIO S.A.</a>, , , F.Entrega: <a href="modificar_pedidos.php?codigo=160290" target="_blank">17/10/2026</a>, , Deposito: REBUCRET, Sucursal: REBUCRET, Vend: VENDEDOR FICTICIO</b><br>Observaciones: , Tel: </td><td class="itemlistado" align="center" bgcolor="#5dffea"><input type="checkbox" onclick="CambiarPrioridadPedido(160290,this.checked); return false;" ></td>
+<tr>
+<tr height="20"><td class="itemlistado" bgcolor="#ffffff">
+ 10091114 </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff">H30-620-10 C (HUD)</td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff">
+ 5&nbsp;
+ </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff">
+ 0&nbsp;
+ </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff">
+ 5&nbsp;
+ </td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff"></td><td bgcolor="#999999"></td><td class="itemlistado" bgcolor="#ffffff" id="prioridad7006"><input type="checkbox" onclick="CambiarPrioridad(7006,this.checked); return false;"></td></tr>
+<input type="hidden" name="vitems160290" id="vitems160290" value="7006,">
+<tr><td colspan="5" class="itemlistado"></td><td bgcolor="#999999"></td><td class="itemlistado" align="right">
+ Total:&nbsp;
+ </td><td bgcolor="#999999"></td><td class="itemlistado" align="right">
+ 112&nbsp;
+ </td><td bgcolor="#999999"></td><td class="itemlistado"></td>
+</table>
+</body></html>

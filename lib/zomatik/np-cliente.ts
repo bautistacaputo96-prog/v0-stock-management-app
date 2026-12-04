@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { MSJ_TRAER, type CandidataFormula, type ControlDespacho, type EstadoNp, type ModoNp, type MotivoTraer, type TipoNp } from "@/lib/zomatik/np"
 import type { EstadoCliente, EstadoFormula, HitArticuloVincular, HitClienteVincular } from "@/lib/zomatik/vincular-servidor"
 import type { NpPendienteZomatik } from "@/lib/zomatik/np-aviso-saldo"
+import type { NpSaldoCliente } from "@/lib/zomatik/saldo-cliente"
 
 export type NpFila = {
   id: string; n: number; estado: EstadoNp; tipo: TipoNp; m3: number; numero: string | null; zomatik_codigo: number | null
@@ -55,9 +56,14 @@ export type NpSaldo = {
   traida?: boolean
   /** R si es NP, X si es NP2. */
   remito?: "R" | "X" | null
+  /** Otra fórmula del mismo artículo que ya usa otro pedido (o tiene remitos): para usarla hay que cambiar la fórmula. */
+  formula_fija?: boolean
+  /** Del mismo hormigón de la otra planta (04/12): cuenta como saldo; su remito va a mano. `planta`: el nombre de esa planta. */
+  equivalente?: boolean
+  planta?: string | null
 }
 
-export async function cargarNpSaldos(filtro: { clientId?: string; formulaId?: string; plantId?: string } = {}): Promise<NpSaldo[]> {
+export async function cargarNpSaldos(filtro: { clientId?: string; formulaId?: string; plantId?: string; equivalentes?: boolean } = {}): Promise<NpSaldo[]> {
   try {
     const p = new URLSearchParams()
     if (filtro.clientId) {
@@ -65,6 +71,7 @@ export async function cargarNpSaldos(filtro: { clientId?: string; formulaId?: st
       if (filtro.formulaId) p.set("formula_id", filtro.formulaId)
     }
     if (filtro.plantId) p.set("plant_id", filtro.plantId)
+    if (filtro.equivalentes) p.set("equivalentes", "1")
     const q = p.toString() ? `?${p}` : ""
     const r = await fetch(`/api/zomatik/np/saldos${q}`, { cache: "no-store" })
     if (!r.ok) return []
@@ -86,6 +93,32 @@ export async function cargarNpPendientesZomatik(clientId: string): Promise<NpPen
   } catch (e) {
     console.error("[zomatik-np] NP pendientes del cliente", e)
     return null
+  }
+}
+
+/** Lo que contesta «Ver todo el saldo del cliente» (sin montos). */
+export type RespuestaSaldoCliente =
+  | { ok: true; cliente: string; leido: string; nps: NpSaldoCliente[]; conPrevios: boolean }
+  | { ok: false; motivo: string; error: string }
+
+/** «Ver todo el saldo del cliente»: el reporte PEND ENT DET de Zomatik, clasificado para el pedido (60 s como mucho). */
+export async function cargarSaldoCliente(o: { clientId: string; plantId?: string | null; formulaId?: string | null; remito?: string | null }): Promise<RespuestaSaldoCliente> {
+  const ctrl = new AbortController()
+  const corte = setTimeout(() => ctrl.abort(), 60_000)
+  try {
+    const r = await fetch("/api/zomatik/np/saldo-cliente", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client_id: o.clientId, plant_id: o.plantId || null, formula_id: o.formulaId || null, remito: o.remito === "R" || o.remito === "X" ? o.remito : null }),
+      signal: ctrl.signal,
+    })
+    const j = await json(r)
+    if (r.ok && j?.ok) return j as RespuestaSaldoCliente
+    return { ok: false, motivo: j?.motivo || "datos", error: j?.error || `Error ${r.status}` }
+  } catch {
+    return { ok: false, motivo: "sin_conexion", error: MSJ_TRAER.sin_conexion }
+  } finally {
+    clearTimeout(corte)
   }
 }
 
@@ -136,9 +169,10 @@ export async function traerNpDeZomatik(o: { numero: string; plantId?: string | n
  * `precio`: el precio por m³ de la NP (null = el de la lista); `undefined` = no se toca (no va en el pedido). `remito`:
  * el R/X con que la línea del precio calculó la lista (el servidor usa el mismo).
  */
-export async function avisarNp(pedidoId: string, eleccion?: EleccionNp | null, moverFecha?: boolean | null, precio?: number | null, remito?: string | null): Promise<{ activo?: boolean; creadas?: number; usadas?: number; avisos?: string[]; error?: string; editadas?: number; edicion?: { numero: string | null; m3: number } | null }> {
+/** `descarte`: «No sirve» del aviso de NP con saldo del mismo hormigón (03/12/2026), con el motivo y las NP descartadas. */
+export async function avisarNp(pedidoId: string, eleccion?: EleccionNp | null, moverFecha?: boolean | null, precio?: number | null, remito?: string | null, descarte?: { motivo: string; np_ids: string[] } | null): Promise<{ activo?: boolean; creadas?: number; usadas?: number; avisos?: string[]; error?: string; editadas?: number; edicion?: { numero: string | null; m3: number } | null }> {
   try {
-    const r = await fetch("/api/zomatik/np", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accion: "sincronizar", pedido_id: pedidoId, eleccion: eleccion || undefined, mover_fecha: moverFecha ?? undefined, ...(precio !== undefined ? { precio_m3: precio, remito: remito || undefined } : {}) }) })
+    const r = await fetch("/api/zomatik/np", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accion: "sincronizar", pedido_id: pedidoId, eleccion: eleccion || undefined, mover_fecha: moverFecha ?? undefined, ...(precio !== undefined ? { precio_m3: precio, remito: remito || undefined } : {}), ...(descarte ? { descarte_saldo: descarte } : {}) }) })
     const j = await json(r)
     return r.ok ? j : { error: j?.error || `Error ${r.status}` }
   } catch {
