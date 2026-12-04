@@ -18,7 +18,7 @@
 import { sbServicio } from "@/lib/auth/servidor"
 import { mensajeZomatik, navegadorAjuste } from "@/lib/zomatik/cliente"
 import {
-  PASO_AUTORIZADA, PASO_SIN_AUTORIZAR, actividadNp, avisarAjusteNp, avisarCaidaFila, avisarErrorZomatik, avisarFallaAcceso, avisarPendienteLargo, avisarZomatikVolvio, esFallaDeAcceso, tipoDeFalla,
+  PASO_AUTORIZADA, PASO_SIN_AUTORIZAR, actividadNp, deLasHermanas, avisarAjusteNp, avisarCaidaFila, avisarErrorZomatik, avisarFallaAcceso, avisarPendienteLargo, avisarZomatikVolvio, esFallaDeAcceso, tipoDeFalla,
   type AvisarFn,
 } from "@/lib/zomatik/np-servidor"
 import { avisarFibraNp, fibraCambia, fibraParaAjuste, guardarFibraNp, type FibraAjuste } from "@/lib/zomatik/np-servidor"
@@ -451,7 +451,7 @@ export async function trabajarAjustes(sb: SB, ajustes: AjusteDB[], o: { usuario:
         // (edicion-servidor.ts), salvo que ahí "no se pudo saber" cuenta solo si la cantidad subió
         if (porAutorizar !== false) {
           const mensaje = porAutorizar ? "NP sin autorizar en Zomatik (después de ajustarla). Se reintenta." : "Se ajustó la NP: falta confirmar que siga autorizada en Zomatik. Se reintenta."
-          const { error: ea } = await sb.from("zomatik_np").update({ paso: PASO_SIN_AUTORIZAR, mensaje, updated_at: new Date().toISOString() } as never).eq("id", a.np_id).eq("estado", "ok").eq("paso", PASO_AUTORIZADA)
+          const { error: ea } = await deLasHermanas(sb.from("zomatik_np").update({ paso: PASO_SIN_AUTORIZAR, mensaje, updated_at: new Date().toISOString() } as never), { id: a.np_id, zomatik_codigo: d.np?.zomatik_codigo ?? null }).eq("estado", "ok").eq("paso", PASO_AUTORIZADA)
           if (ea) console.error("[zomatik-ajuste] NP sin autorizar después de ajustar", a.id, (ea as { message?: string }).message) // la red de Z1 lo resuelve igual
         }
         await actividadNp(sb, { usuario: o.usuario, pedidoId: a.scheduled_dispatch_id, plantId: a.plant_id, referencia: ref, detalle: { "Qué pasó": `NP ajustada en Zomatik: ${textoAjuste({ numero, m3_np: m3Antes, m3_objetivo: objetivo })}`, Marca: a.marca } })

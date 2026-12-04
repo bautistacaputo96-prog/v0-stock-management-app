@@ -9,12 +9,18 @@
  * Es informativo: nunca frena el guardado. Si una consulta falla, lo de esa consulta no se muestra.
  * Con «NP de un proyecto» (02/12): solo las NP del sistema de ese proyecto; las pendientes de Zomatik no (no se sabe de
  * qué proyecto son).
+ * Freno (03/12, docs/specs/2026-12-03-np-varios-articulos.md 3.7): con `frena` (alguna NP del sistema del mismo hormigón
+ * con saldo) el aviso pasa a rojo claro y «No, hacer una nueva» pasa a «No sirve»: pide el motivo (5 a 200 caracteres) y
+ * «Confirmar». Confirmado, queda una línea gris con el motivo y «Cambiar». Sin confirmar, el pedido no se guarda.
  */
 import { useEffect, useState } from "react"
+import { Input } from "@/components/ui/input"
 import { cargarNpPendientesZomatik, cargarNpSaldos, type NpSaldo } from "@/lib/zomatik/np-cliente"
-import { candidatosAvisoNp, textoCandidato, type CandidatoAvisoNp, type NpPendienteZomatik } from "@/lib/zomatik/np-aviso-saldo"
+import {
+  MOTIVO_DESCARTE_MAX, TITULO_FRENO_SALDO, candidatosAvisoNp, motivoDescarteValido, textoCandidato, textoDescarte, type CandidatoAvisoNp, type DescarteSaldoForm, type NpPendienteZomatik,
+} from "@/lib/zomatik/np-aviso-saldo"
 
-export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, saldos, deshabilitado, trayendo, onUsarSistema, onUsarZomatik }: {
+export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, saldos, deshabilitado, trayendo, onUsarSistema, onUsarZomatik, frena, numerosFreno, descarte, onDescartar, onCambiarDescarte }: {
   clientId: string
   formulaId: string
   plantId?: string
@@ -28,11 +34,22 @@ export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, sal
   onUsarSistema: (c: CandidatoAvisoNp) => void
   /** Trae la NP de Zomatik y la deja elegida; si no se puede, el error a mostrar. */
   onUsarZomatik: (c: CandidatoAvisoNp) => Promise<string | null>
+  /** Hay NP del sistema del mismo hormigón con saldo: el pedido no se guarda sin «Usar esta NP» o «No sirve». */
+  frena?: boolean
+  /** Los números de las NP que frenan (para la línea del descarte). */
+  numerosFreno?: string[]
+  /** «No sirve» confirmado (cubre las NP que frenan). */
+  descarte?: DescarteSaldoForm | null
+  onDescartar?: (motivo: string) => void
+  onCambiarDescarte?: () => void
 }) {
   const [propios, setPropios] = useState<NpSaldo[] | null>(null)
   const [zomatik, setZomatik] = useState<NpPendienteZomatik[] | null>(null)
   const [descartado, setDescartado] = useState(false)
   const [errores, setErrores] = useState<Record<string, string>>({})
+  // «No sirve»: el campo del motivo abierto y lo tipeado
+  const [noSirve, setNoSirve] = useState(false)
+  const [motivo, setMotivo] = useState("")
 
   // Las del cliente (y planta) de cualquier artículo: con fórmula, las de otro hormigón también se avisan
   useEffect(() => {
@@ -59,11 +76,27 @@ export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, sal
   useEffect(() => {
     setDescartado(false)
     setErrores({})
+    setNoSirve(false)
+    setMotivo("")
   }, [clientId, formulaId, plantId, proyectoCodigo])
+
+  // «No sirve» confirmado: una línea gris con el motivo y «Cambiar»
+  if (frena && descarte) {
+    return (
+      <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/40 px-2 py-1 text-xs text-muted-foreground">
+        <span className="min-w-0 flex-1">{textoDescarte(numerosFreno ?? [], descarte.motivo)}</span>
+        {onCambiarDescarte && (
+          <button type="button" disabled={deshabilitado} className="rounded border border-border bg-white px-2 py-0.5 disabled:opacity-50" onClick={() => { setMotivo(descarte.motivo); setNoSirve(true); onCambiarDescarte() }}>
+            Cambiar
+          </button>
+        )}
+      </div>
+    )
+  }
 
   const sistema = formulaId ? saldos : propios
   // Con proyecto no se usan las pendientes de Zomatik ni las de otro hormigón: no hace falta esperarlas
-  if (descartado || sistema === null || (!proyectoCodigo && (propios === null || zomatik === null))) return null
+  if ((descartado && !frena) || sistema === null || (!proyectoCodigo && (propios === null || zomatik === null))) return null
   const { lista, resto } = candidatosAvisoNp({ sistema, otras: propios ?? [], zomatik: zomatik ?? [], formulaId: formulaId || null, proyectoCodigo: proyectoCodigo ?? null })
   if (!lista.length) return null
 
@@ -73,9 +106,10 @@ export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, sal
     if (error) setErrores((e) => ({ ...e, [c.numero]: error }))
   }
 
+  const motivoOk = motivoDescarteValido(motivo)
   return (
-    <div className="space-y-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900">
-      <p className="font-medium">{proyectoCodigo ? "Este proyecto ya tiene NP con saldo sin remitir. ¿Usarla?" : "Este cliente tiene NP con saldo sin remitir. ¿Usarla?"}</p>
+    <div className={frena ? "space-y-1 rounded-md border border-red-300 bg-red-50 px-2 py-1.5 text-xs text-red-900" : "space-y-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900"}>
+      <p className="font-medium">{frena ? TITULO_FRENO_SALDO : proyectoCodigo ? "Este proyecto ya tiene NP con saldo sin remitir. ¿Usarla?" : "Este cliente tiene NP con saldo sin remitir. ¿Usarla?"}</p>
       {lista.map((c) => {
         const ocupado = !!trayendo
         const otroHormigon = c.mismoArticulo === false
@@ -99,9 +133,32 @@ export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, sal
         )
       })}
       {resto > 0 && <p className="text-amber-800">Y {resto} más.</p>}
-      <button type="button" disabled={deshabilitado || !!trayendo} className="rounded border border-amber-300 bg-white px-2 py-0.5 disabled:opacity-50" onClick={() => setDescartado(true)}>
-        No, hacer una nueva
-      </button>
+      {!frena && (
+        <button type="button" disabled={deshabilitado || !!trayendo} className="rounded border border-amber-300 bg-white px-2 py-0.5 disabled:opacity-50" onClick={() => setDescartado(true)}>
+          No, hacer una nueva
+        </button>
+      )}
+      {frena && !noSirve && (
+        <button type="button" disabled={deshabilitado || !!trayendo} className="rounded border border-red-300 bg-white px-2 py-0.5 disabled:opacity-50" onClick={() => setNoSirve(true)}>
+          No sirve
+        </button>
+      )}
+      {frena && noSirve && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Input
+            value={motivo}
+            maxLength={MOTIVO_DESCARTE_MAX}
+            disabled={deshabilitado}
+            onChange={(e) => setMotivo(e.target.value)}
+            placeholder="Motivo: por qué no sirve esa NP"
+            className="h-7 w-72 max-w-full bg-white text-xs"
+          />
+          <button type="button" disabled={deshabilitado || !motivoOk} className="rounded border border-red-300 bg-white px-2 py-0.5 font-medium disabled:opacity-50" onClick={() => onDescartar?.(motivo.trim())}>
+            Confirmar
+          </button>
+          {!motivoOk && motivo.trim().length > 0 && <span className="w-full text-red-700">Escribí el motivo (de 5 a 200 letras).</span>}
+        </div>
+      )}
     </div>
   )
 }

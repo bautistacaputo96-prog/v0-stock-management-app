@@ -17,6 +17,12 @@
  *   7. Los controles (`evaluarNpTraida`). En el alta, el cliente y la fórmula salen de la NP.
  *   8. Registrar: un insert en `zomatik_np` (marca "Traida de Zomatik - NP …", estado ok, paso autorizada).
  *
+ * NP con varios hormigones (03/12, docs/specs/2026-12-03-np-varios-articulos.md): una fila por hormigón ("hermanas":
+ * mismo número y código, la marca con el código del artículo). Al traer se registran todas las que pasan los controles
+ * (no solo la elegida). Si la NP ya está en el sistema con otros hormigones (traída antes) y se busca con una fórmula de
+ * otro, se lee Zomatik y se agrega esa hermana (los remitos que hizo el sistema contra las otras no cuentan). Sin
+ * fórmula y con varias hermanas con saldo, se elige desde las filas (sin leer Zomatik).
+ *
  * Sin montos en ningún lado: ni en la respuesta, ni en la base, ni en Actividad (tampoco recortes del HTML). El robot no
  * escribe nada en Zomatik.
  *
@@ -27,13 +33,15 @@ import { sbServicio } from "@/lib/auth/servidor"
 import { navegadorLectura, navegadorLecturaNp } from "@/lib/zomatik/cliente"
 import { buscarNpPorNumero, leerNpParaTraer, type FilaTraer, type NavegadorNp } from "@/lib/zomatik/np-robot"
 import {
-  COLUMNAS_NP, PASO_AUTORIZADA, actividadNp, esFallaDeAcceso, llaveDe, npUsable, npsConSaldo, plantasNp, type FilaNpDB, type NpSaldo, type PlantaNpDB,
+  COLUMNAS_NP, PASO_AUTORIZADA, actividadNp, esFallaDeAcceso, llaveDe, npUsable, npsConSaldo, plantasNp, saldosDe, type FilaNpDB, type NpSaldo, type PlantaNpDB,
 } from "@/lib/zomatik/np-servidor"
 import {
   MSJ_TRAER, SUCURSAL_REBUCRET, comprobanteDeNumero, esSerieRebucret, evaluarNpTraida, marcaTraida, numeroCompleto, numeroNpTipeado,
   candidatasDeNp, msjElegirFormula, msjOtroDepositoPlanta, plantaDelDepositoNp, type CandidataFormula, type EvaluacionTraida, type MotivoTraer, type NpLeidaTraer, type PedidoTraer,
+  agruparPorArticulo, esNpTraida, hermanaDelArticulo, msjRenglonDobleHermana, msjRenglonSinFormula, msjVariosHormigones, textoHormigones,
 } from "@/lib/zomatik/np"
 import { MSJ_NP_AJUSTANDOSE } from "@/lib/zomatik/ajuste"
+import { claveRemito } from "@/lib/zomatik/z1"
 
 type SB = ReturnType<typeof sbServicio>
 
@@ -182,7 +190,11 @@ export async function traerNp(o: {
       if (!plantaFila) return no("revisar", MSJ_TRAER.revisar)
       if (!llaveDe(plantaFila)) return no("apagada", MSJ_TRAER.apagada_planta(plantaFila.name))
     }
-    return usarExistente(sb, fila, { cliente, formula, plantId: plantaFila.id, remito: o.remito ?? null })
+    // Las hermanas (NP con varios hormigones): la del artículo de la fórmula, o elegir desde las filas. Si la fórmula es
+    // de otro hormigón y todas son traídas, se lee Zomatik para agregar esa hermana (3.1.1)
+    const r = await desdeElSistema(sb, enSistema, { cliente, formula, planta: plantaFila, remito: o.remito ?? null })
+    if (r !== "agregar") return r
+    planta = plantaFila
   }
 
   // 5. El turno del robot (el mismo que la lectura nocturna y el robot de las NP)
@@ -290,11 +302,15 @@ async function leerYRegistrar(
   if (porCodigo.error) throw porCodigo.error
   if (porNumero.error) throw porNumero.error
   const yaEstan = [...new Map([...((porCodigo.data as unknown as FilaNpDB[] | null) || []), ...((porNumero.data as unknown as FilaNpDB[] | null) || [])].map((x) => [x.id, x])).values()]
+  // Las hermanas ya registradas (si se agrega una, 3.1.1): sus artículos no se vuelven a insertar y sus remitos son nuestros
+  let grupo: FilaNpDB[] = []
   if (yaEstan.length) {
-    const fila = yaEstan.find((x) => x.estado === "ok") || yaEstan[0]
-    if (fila.estado !== "ok" && !["anulada", "vaciada", "vaciar", "vaciando"].includes(fila.estado)) return no("revisar", MSJ_TRAER.revisar_sistema)
-    return usarExistente(sb, fila, { cliente: o.cliente, formula: o.formula, plantId: planta.id, remito: o.remito ?? null })
+    const r = await desdeElSistema(sb, yaEstan, { cliente: o.cliente, formula: o.formula, planta: { id: planta.id, name: planta.name }, remito: o.remito ?? null, enLectura: true })
+    if (r !== "agregar") return r
+    grupo = yaEstan.filter((x) => !CERRADAS.includes(x.estado))
   }
+  const remitosPropios = grupo.length ? await remitosDelGrupo(sb, grupo.map((x) => x.id)) : []
+  const evaluar = (cliente: ClienteDB | null, articulo: PedidoTraer["articulo"]) => evaluarNpTraida({ fila: filaZ, ...leida, pedido: pedido(cliente, articulo), remitosPropios })
 
   // 7. Los controles. En el alta (sin cliente o sin fórmula) se controla primero lo que no depende de ellos
   const articuloDe = async (f: FormulaDB) => {
@@ -332,7 +348,7 @@ async function leerYRegistrar(
     for (const x of c) {
       const f = todas.find((y) => y.id === x.id)
       if (!f) continue
-      const e = evaluarNpTraida({ fila: filaZ, ...leida, pedido: pedido(cli, await articuloDe(f)) })
+      const e = evaluar(cli, await articuloDe(f))
       if (e.ok) pasan.push(x)
       else error ??= rechazoDe(e)
     }
@@ -355,7 +371,7 @@ async function leerYRegistrar(
   let cliente = o.cliente
   let formula = o.formula
   let articulo = formula ? await articuloDe(formula) : null
-  let ev = evaluarNpTraida({ fila: filaZ, ...leida, pedido: pedido(cliente, articulo) })
+  let ev = evaluar(cliente, articulo)
   if (!ev.ok) return rechazo(ev, cliente)
   if (!cliente) {
     const { data } = await sb.from("clients").select("id, name, zomatik_codigo").eq("zomatik_codigo", Number(leida.campos.idcliente) || -1).maybeSingle()
@@ -374,23 +390,49 @@ async function leerYRegistrar(
     formula = todas.find((f) => f.id === candidatas[0].id)!
     articulo = await articuloDe(formula)
   }
-  ev = evaluarNpTraida({ fila: filaZ, ...leida, pedido: pedido(cliente, articulo) })
+  ev = evaluar(cliente, articulo)
   if (!ev.ok) return rechazo(ev, cliente)
   const m3 = ev.m3
   const fecha = leida.campos.fecha_entrega
   if (m3 === null || !fecha) return fallaZomatik(sb, formatoEn(m3 === null ? "detalle" : "abrir_np", m3 === null ? "no se leyó la cantidad" : "no se leyó la fecha de entrega"), { usuario: o.usuario, plantId: planta.id, ref })
 
-  // 8. Registrar: una sola fila (atómico). Si otro la trajo en el mismo momento, choca con la marca y se usa esa
+  // 8. Registrar: una fila por hormigón de la NP (D2), una por una. La elegida primero; las otras, con la primera fórmula
+  //    por código de su artículo (D4) y los m³ de su renglón. Si otro la trajo en el mismo momento, choca con la marca:
+  //    la elegida usa esa; una hermana que ya estaba se saltea
   const numero = numeroNp
-  const marca = marcaTraida(comprobante, o.t.numero)
+  const todas = await deLaPlanta()
+  const yaArticulos = new Set((await articulosDe(sb, grupo.map((x) => x.formula_id || ""))).values())
+  const principalCodigo = Number(formula.zomatik_articulo_codigo)
+  const hermanas: { formula: FormulaDB; articulo: { codigo: number | null; nombre: string }; m3: number }[] = []
+  const avisosHermanas: string[] = []
+  for (const g of agruparPorArticulo(candidatasDeNp(todas, leida.renglones))) {
+    const cod = Number(g.codigo)
+    if (cod === principalCodigo || yaArticulos.has(cod)) continue
+    const f = todas.find((y) => y.id === g.formulas[0].id)
+    if (!f) continue
+    const art = await articuloDe(f)
+    const e = evaluar(cliente, art)
+    if (e.ok && e.m3 !== null) hermanas.push({ formula: f, articulo: { codigo: art.codigo, nombre: art.nombre }, m3: e.m3 })
+    else if (!e.ok && e.motivo === "renglon_doble") avisosHermanas.push(msjRenglonDobleHermana(art.nombre))
+  }
+  // Los renglones de hormigón sin fórmula de la planta (por la línea del artículo en la copia de Zomatik): no se registran
+  const conFormula = new Set(candidatasDeNp(todas, leida.renglones).map((c) => c.articuloCodigo))
+  const sinFormula = leida.renglones.filter((r) => r.codigoArticulo && !conFormula.has(String(r.codigoArticulo).trim()))
+  if (sinFormula.length) {
+    const { data: arts } = await sb.from("zomatik_articulos").select("codigo, linea").in("codigo", sinFormula.map((r) => Number(r.codigoArticulo)).filter((n) => n > 0))
+    const hormigon = new Set(((arts as { codigo: number; linea: string | null }[] | null) || []).filter((a) => /^hormig/i.test(String(a.linea ?? "").trim())).map((a) => Number(a.codigo)))
+    for (const r of sinFormula) if (hormigon.has(Number(r.codigoArticulo))) avisosHermanas.push(msjRenglonSinFormula(r.nombreArticulo || r.codigoArticulo, planta.name))
+  }
+  const varias = grupo.length > 0 || hermanas.length > 0
+  const marca = varias ? marcaTraida(comprobante, o.t.numero, formula.zomatik_articulo_codigo) : marcaTraida(comprobante, o.t.numero)
   const ahora = new Date().toISOString()
-  const fila = {
-    scheduled_dispatch_id: null, n: 1, marca, tipo: ev.proyecto ? "proyecto" : "nueva", proyecto_codigo: ev.proyecto ?? null, es_adicional: false,
-    plant_id: planta.id, client_id: cliente.id, formula_id: formula.id, fecha, fecha_zomatik: fecha, m3,
+  const filaDe = (f: FormulaDB, m3: number, marcaFila: string) => ({
+    scheduled_dispatch_id: null, n: 1, marca: marcaFila, tipo: ev.proyecto ? "proyecto" : "nueva", proyecto_codigo: ev.proyecto ?? null, es_adicional: false,
+    plant_id: planta.id, client_id: cliente!.id, formula_id: f.id, fecha, fecha_zomatik: fecha, m3,
     estado: "ok", paso: PASO_AUTORIZADA, numero, zomatik_codigo: filaZ.codigo, sucursal: SUCURSAL_REBUCRET, ok_at: ahora, saldo_desde: ahora,
     created_by: o.usuario, intentos: 0, proximo_intento: null, mensaje: null, vendedor_usuario_id: null,
-  }
-  const { data: alta, error: eA } = await sb.from("zomatik_np").insert(fila as never).select("id")
+  })
+  const { data: alta, error: eA } = await sb.from("zomatik_np").insert(filaDe(formula, m3, marca) as never).select("id")
   if (eA) {
     if ((eA as { code?: string }).code !== "23505") throw eA
     const { data: otra } = await sb.from("zomatik_np").select(COLUMNAS_NP).eq("marca", marca).maybeSingle()
@@ -399,12 +441,26 @@ async function leerYRegistrar(
   }
   const id = ((alta as { id: string }[] | null) || [])[0]?.id
   if (!id) throw new Error("No se pudo registrar la NP traída")
+  const registradas = [{ articulo: articulo?.nombre || formula.code, m3 }]
+  for (const h of hermanas) {
+    const { error: eH } = await sb.from("zomatik_np").insert(filaDe(h.formula, h.m3, marcaTraida(comprobante, o.t.numero, h.articulo.codigo)) as never).select("id")
+    if (eH && (eH as { code?: string }).code !== "23505") throw eH
+    if (!eH) registradas.push({ articulo: h.articulo.nombre, m3: h.m3 })
+  }
   await actividadNp(sb, {
     usuario: o.usuario, action: "crear", pedidoId: null, plantId: planta.id, referencia: numero,
-    detalle: { "Qué pasó": "NP traída de Zomatik", NP: numero, Cliente: cliente.name, Hormigón: articulo?.nombre || formula.code, "m³": m3, Entrega: fecha, Planta: planta.name, Marca: marca },
+    detalle: {
+      "Qué pasó": "NP traída de Zomatik", NP: numero, Cliente: cliente.name, Hormigón: articulo?.nombre || formula.code, "m³": m3, Entrega: fecha, Planta: planta.name, Marca: marca,
+      ...(registradas.length > 1 ? { Hormigones: textoHormigones(registradas) } : {}),
+      ...(grupo.length ? { "Ya estaban": grupo.map((x) => x.marca).join(" · ") } : {}),
+    },
   })
   const np = await comoNpSaldo(sb, id, cliente.id)
-  return { ok: true, yaEstaba: false, np, remito: ev.remito, avisos: ev.avisos }
+  // El aviso de varios hormigones: los que quedaron para programar (los que ya estaban, con sus m³)
+  const delGrupo = grupo.length ? await hormigonesDe(sb, grupo) : []
+  const programables = [...delGrupo, ...registradas]
+  const avisos = [...ev.avisos, ...(programables.length > 1 ? [msjVariosHormigones(programables)] : []), ...avisosHermanas]
+  return { ok: true, yaEstaba: false, np, remito: ev.remito, avisos }
 }
 
 /** La NP con su saldo, como la lista de "NP con saldo" (sin montos). */
@@ -412,6 +468,92 @@ async function comoNpSaldo(sb: SB, id: string, clientId: string | null): Promise
   const x = (await npsConSaldo({ sb, clientId: clientId || undefined })).find((n) => n.id === id)
   if (!x) throw new Error("La NP traída no aparece con saldo")
   return x
+}
+
+/** Estados de una fila que ya no cuenta como hermana (anulada o vaciada). */
+const CERRADAS = ["anulada", "vaciada", "vaciar", "vaciando"]
+
+/** Fórmula → código del artículo de Zomatik. */
+async function articulosDe(sb: SB, formulaIds: string[]): Promise<Map<string, number | null>> {
+  const ids = [...new Set(formulaIds.filter(Boolean))]
+  if (!ids.length) return new Map()
+  const { data, error } = await sb.from("formulas").select("id, zomatik_articulo_codigo").in("id", ids)
+  if (error) throw error
+  return new Map(((data as { id: string; zomatik_articulo_codigo: number | null }[] | null) || []).map((f) => [f.id, f.zomatik_articulo_codigo ?? null]))
+}
+
+/** Los remitos que grabó (o pudo grabar) el sistema contra las filas del grupo, como "RM 0001-00002250" (3.1.1). */
+async function remitosDelGrupo(sb: SB, npIds: string[]): Promise<string[]> {
+  if (!npIds.length) return []
+  const { data, error } = await sb.from("zomatik_remitos").select("remito_numero, comprobante, remito_estado, paso, estado").in("np_id", npIds).neq("estado", "anulado")
+  if (error) throw error
+  type Fila = { remito_numero: string | null; comprobante: "7" | "19" | null; remito_estado: string | null; paso: string | null; estado: string | null }
+  const grabado = (r: Fila) => r.remito_estado === "ok" || ["grabar_remito", "verificar_remito", "buscar_remito"].includes(r.paso || "")
+  return ((data as Fila[] | null) || []).filter((r) => r.remito_numero && grabado(r)).map((r) => claveRemito(r.remito_numero, r.comprobante)).filter((x): x is string => !!x)
+}
+
+/** Los hormigones de las filas del grupo con sus m³ (para el aviso de varios hormigones). */
+async function hormigonesDe(sb: SB, grupo: FilaNpDB[]): Promise<{ articulo: string; m3: number }[]> {
+  const ids = [...new Set(grupo.map((x) => x.formula_id).filter(Boolean) as string[])]
+  const { data } = ids.length ? await sb.from("formulas").select("id, code, zomatik_articulo_nombre").in("id", ids) : { data: [] }
+  const f = new Map(((data as { id: string; code: string; zomatik_articulo_nombre: string | null }[] | null) || []).map((x) => [x.id, x.zomatik_articulo_nombre || x.code]))
+  return grupo.map((x) => ({ articulo: f.get(x.formula_id || "") || "otro hormigón", m3: Number(x.m3) }))
+}
+
+/**
+ * La NP ya está en `zomatik_np` (paso 4, o al releer la base en el paso 6): `filas` son las del mismo número o código
+ * ("hermanas" si la NP tiene varios hormigones). Con fórmula: la hermana de su artículo; si ninguna es de ese artículo y
+ * todas son traídas, "agregar" (se lee Zomatik para registrar esa hermana, 3.1.1); una NP del sistema tiene un solo
+ * hormigón (otro_articulo, como siempre); una fila traída sin fórmula tampoco agrega. Sin fórmula: con varias hermanas con saldo, «¿cuál programás?» desde las
+ * filas (los m³ = lo libre de cada una), sin leer Zomatik; con una, esa. `enLectura`: una fila sin terminar del sistema
+ * es "revisar" del sistema (como antes en el paso 6).
+ */
+async function desdeElSistema(
+  sb: SB,
+  filas: FilaNpDB[],
+  o: { cliente: ClienteDB | null; formula: FormulaDB | null; planta: { id: string; name: string }; remito: "R" | "X" | null; enLectura?: boolean },
+): Promise<ResultadoTraer | "agregar"> {
+  const vivas = filas.filter((x) => !CERRADAS.includes(x.estado))
+  const usar = (fila: FilaNpDB) => {
+    if (o.enLectura && fila.estado !== "ok" && !CERRADAS.includes(fila.estado)) return Promise.resolve(no("revisar", MSJ_TRAER.revisar_sistema))
+    return usarExistente(sb, fila, { cliente: o.cliente, formula: o.formula, plantId: o.planta.id, remito: o.remito })
+  }
+  const primera = vivas.find((x) => x.estado === "ok") || filas.find((x) => x.estado === "ok") || vivas[0] || filas[0]
+  if (o.formula) {
+    const art = await articulosDe(sb, vivas.map((x) => x.formula_id || ""))
+    const h = hermanaDelArticulo(vivas, art, o.formula.zomatik_articulo_codigo)
+    if (h) return usar(h)
+    // Una fila sin fórmula (p. ej. corregida a mano con los m³ de varios hormigones) no se sabe de qué artículo es: no se
+    // agrega otra (duplicaría el saldo); queda como siempre
+    if (vivas.length && vivas.every((x) => esNpTraida(x.marca) && !!x.formula_id)) return "agregar"
+    return usar(primera)
+  }
+  // Sin fórmula (alta): ¿cuántas hermanas tienen saldo libre?
+  const abiertas = vivas.filter((x) => x.estado === "ok" && x.saldo_decision !== "cerrada" && x.saldo_decision !== "devolver")
+  if (abiertas.length < 2) return usar(abiertas[0] || primera)
+  const saldos = await saldosDe(sb, abiertas)
+  const conLibre = abiertas.filter((x) => (saldos.get(x.id)?.libre ?? 0) > 0.001)
+  if (conLibre.length < 2) return usar(conLibre[0] || abiertas[0])
+  // De otro cliente o de otra planta: el rechazo de siempre (con la primera)
+  if ((o.cliente && conLibre[0].client_id !== o.cliente.id) || (conLibre[0].plant_id && conLibre[0].plant_id !== o.planta.id)) return usar(conLibre[0])
+  const art = await articulosDe(sb, conLibre.map((x) => x.formula_id || ""))
+  const { data } = await sb.from("formulas").select("id, code, plant_id, zomatik_articulo_codigo, zomatik_articulo_nombre").eq("plant_id", o.planta.id)
+  const formulas = (data as FormulaDB[] | null) || []
+  const codigos = [...new Set(conLibre.map((x) => art.get(x.formula_id || "")).filter((c): c is number => !!c))]
+  const { data: arts } = codigos.length ? await sb.from("zomatik_articulos").select("codigo, nombre").in("codigo", codigos) : { data: [] }
+  const nombre = new Map(((arts as { codigo: number; nombre: string }[] | null) || []).map((a) => [Number(a.codigo), a.nombre]))
+  const candidatas: CandidataFormula[] = []
+  for (const x of conLibre) {
+    const cod = art.get(x.formula_id || "")
+    if (!cod) continue
+    for (const f of formulas.filter((y) => Number(y.zomatik_articulo_codigo) === Number(cod))) {
+      if (candidatas.some((c) => c.id === f.id)) continue
+      candidatas.push({ id: f.id, code: f.code, articulo: nombre.get(Number(cod)) || f.zomatik_articulo_nombre || f.code, m3: Math.round((saldos.get(x.id)?.libre ?? 0) * 1000) / 1000, articuloCodigo: String(cod) })
+    }
+  }
+  if (!candidatas.length) return usar(conLibre[0])
+  candidatas.sort((a, b) => a.code.localeCompare(b.code))
+  return no("elegir_formula", msjElegirFormula(candidatas), { elegirFormula: candidatas })
 }
 
 /**
@@ -441,6 +583,7 @@ async function usarExistente(
       case "otra_planta": return no("otra_planta", MSJ_TRAER.otra_planta)
       case "cerrada": return no("cerrada", MSJ_TRAER.cerrada)
       case "ajustandose": return no("ajustandose", MSJ_NP_AJUSTANDOSE)
+      case "otra_formula": return no("otra_formula", u.error)
       default: return no("revisar", MSJ_TRAER.revisar)
     }
   }

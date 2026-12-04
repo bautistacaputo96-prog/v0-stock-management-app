@@ -23,6 +23,9 @@
  * Proyecto de la obra (02/12, docs/specs/2026-12-02-aviso-np-proyecto.md): en el alta arranca con el proyecto de la obra
  * (el guardado en la obra o el único abierto vinculado) si la persona no eligió; avisa si va con «NP nueva» y el cliente
  * tiene proyectos abiertos, o si el proyecto elegido no es el de la obra (lib/zomatik/np-aviso-proyecto.ts).
+ * Freno (03/12, docs/specs/2026-12-03-np-varios-articulos.md 3.7): si alguna NP con saldo del sistema es del mismo
+ * hormigón, el aviso frena el guardado hasta «Usar esta NP» o «No sirve» con motivo (`onBloqueoSaldo` le pasa a quien
+ * llama lo que frena y el descarte confirmado).
  */
 import { useEffect, useRef, useState } from "react"
 import { cn } from "@/lib/utils"
@@ -36,7 +39,7 @@ import { fibraValida, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
 import { FibraNpAviso } from "@/components/despacho/fibra-np-aviso"
 import { NpAvisoSaldo } from "@/components/zomatik/np-aviso-saldo"
 import { NpElegirFormula } from "@/components/zomatik/np-elegir-formula"
-import { debeAvisarNpConSaldo, type CandidatoAvisoNp } from "@/lib/zomatik/np-aviso-saldo"
+import { bloqueoDe, candidatosAvisoNp, debeAvisarNpConSaldo, descarteCubre, npsQueFrenan, type BloqueoSaldo, type CandidatoAvisoNp, type DescarteSaldoForm } from "@/lib/zomatik/np-aviso-saldo"
 import { avisoProyectoNp, propuestaDeProyecto } from "@/lib/zomatik/np-aviso-proyecto"
 
 type Proyecto = {
@@ -65,7 +68,7 @@ type EstadoBusqueda = { color: "gris" | "ambar" | "verde"; texto: string; avisos
 
 export function NpBloque({
   planta, clientId, clienteNombre, siteId, formulaId, m3, valor, onCambio, onM3, soloLectura, estado, proponer, alta, lista, fallo, fechaCambiada, moverFecha, onMoverFecha, faltan, onVincular,
-  precio, onPrecio, remito, onRemito, onFormula, pedidoId, plantId, despachado, fibraKgM3, onTraida, nombrePlanta, onCambiarFormula,
+  precio, onPrecio, remito, onRemito, onFormula, pedidoId, plantId, despachado, fibraKgM3, onTraida, nombrePlanta, onCambiarFormula, onBloqueoSaldo,
 }: {
   planta: PlantaNpResumen | undefined
   clientId: string
@@ -120,6 +123,8 @@ export function NpBloque({
   /** «La NP no tiene … ¿Programás alguno de estos?»: el botón tocado cambia la fórmula del pedido (alta y edición), como
    *  si la cambiara a mano, y se vuelve a buscar con esa. */
   onCambiarFormula?: (formulaId: string) => void
+  /** Freno de NP nueva con saldo (03/12): lo que frena (null = nada) y el «No sirve» confirmado que lo cubre (o null). */
+  onBloqueoSaldo?: (b: BloqueoSaldo | null, descarte: DescarteSaldoForm | null) => void
 }) {
   const { usuario } = usePermisos()
   const puedeVincular = puedeVincularDesdePedido(usuario) && !!onVincular
@@ -159,6 +164,10 @@ export function NpBloque({
   // La fórmula del pedido de AHORA (al llegar la respuesta de «Buscar» puede ser otra que al tocarlo)
   const formulaActual = useRef(formulaId)
   formulaActual.current = formulaId
+  // «No sirve» del aviso de NP con saldo (03/12): el motivo y las NP que cubre
+  const [descarte, setDescarte] = useState<DescarteSaldoForm | null>(null)
+  const onBloqueoRef = useRef(onBloqueoSaldo)
+  onBloqueoRef.current = onBloqueoSaldo
 
   useEffect(() => {
     if (!activo || !clientId || !lista) {
@@ -346,6 +355,25 @@ export function NpBloque({
     if (!remito && c.remito && onRemito) onRemito(c.remito)
   }
 
+  // Freno (03/12): con «NP nueva» (o «de un proyecto»), el pedido sin NP propia y NP con saldo del mismo hormigón (la lista
+  // al día de este cliente, fórmula y planta). Va antes de los "return" (tiene un efecto)
+  const vivasAntes = (estado?.nps || []).filter((x) => ["pendiente", "generando", "ok", "revisar", "error"].includes(x.estado))
+  const frenoPosible = debeAvisarNpConSaldo({
+    activo, lista, soloLectura, clientId, tipo: valor.tipo, npId: valor.np_id, proyectoCodigo: valor.proyecto_codigo,
+    yaTieneNp: vivasAntes.length > 0, fueraDeNp: !!estado && !estado.entra,
+  })
+  const bloqueo = frenoPosible && !!formulaId && saldos !== null && saldosClave === claveSaldos
+    ? bloqueoDe(npsQueFrenan(candidatosAvisoNp({ sistema: saldos, zomatik: [], formulaId, proyectoCodigo: valor.tipo === "proyecto" ? valor.proyecto_codigo : null, max: 1000 }).lista))
+    : null
+  const descarteVale = bloqueo && descarte && descarteCubre(bloqueo, descarte) ? descarte : null
+  const claveBloqueo = `${bloqueo?.np_ids.join(",") || ""}|${descarteVale ? `${descarteVale.motivo}|${descarteVale.np_ids.join(",")}` : ""}`
+  useEffect(() => {
+    onBloqueoRef.current?.(bloqueo, descarteVale)
+  }, [claveBloqueo]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Otro cliente, fórmula, planta o proyecto: el «No sirve» ya no vale. Al cerrar el bloque, nada frena
+  useEffect(() => setDescarte(null), [clientId, formulaId, plantId, valor.proyecto_codigo])
+  useEffect(() => () => onBloqueoRef.current?.(null, null), [])
+
   if (!activo) return <p className="text-xs text-muted-foreground">NP: se carga a mano en Zomatik.</p>
   if (!lista) return <p className="text-xs text-muted-foreground">{fallo ? "NP: no se pudo leer, se mantiene la elección (podés guardar igual)." : "Leyendo la NP del pedido…"}</p>
 
@@ -416,6 +444,11 @@ export function NpBloque({
           trayendo={trayendoAviso}
           onUsarSistema={usarDelAviso}
           onUsarZomatik={(c) => buscarNp(c.numero)}
+          frena={!!bloqueo}
+          numerosFreno={bloqueo?.numeros}
+          descarte={descarteVale}
+          onDescartar={(motivo) => bloqueo && setDescarte({ motivo, np_ids: bloqueo.np_ids })}
+          onCambiarDescarte={() => setDescarte(null)}
         />
       )}
       <div className="grid grid-cols-1 gap-1.5 md:grid-cols-3">

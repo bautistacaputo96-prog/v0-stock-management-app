@@ -39,7 +39,7 @@ import {
   type DespachoZ1, type MaterialMp, type NpZ1, type RemitoNuestro, consumoArena, type ConsumoArena,
 } from "@/lib/zomatik/z1"
 import type { NavegadorNp } from "@/lib/zomatik/np-robot"
-import { PASO_SIN_AUTORIZAR, avisarFibraNp, fibraDe, plantasNp, type PlantaNpDB } from "@/lib/zomatik/np-servidor"
+import { PASO_SIN_AUTORIZAR, avisarFibraNp, deLasHermanas, fibraDe, hermanas, plantasNp, type PlantaNpDB } from "@/lib/zomatik/np-servidor"
 import { kgFibraDeMateriales } from "@/lib/fibra"
 import { MAX_ESPERA_AUTORIZAR, MSJ_NI_AUTORIZAR_NI_REMITO, msjNiAutorizarNiRemito } from "@/lib/zomatik/np"
 import { MSJ_YA_REAUTORIZADA, PASO_REAUTORIZAR_NP, msjReautorizarNp, sinPendientesDeNp } from "@/lib/zomatik/z1"
@@ -460,12 +460,17 @@ const PASOS_REMITO_GRABADO = ["grabar_remito", "verificar_remito", "buscar_remit
  * Los remitos que grabó (o pudo grabar) el sistema contra la NP: los "ok" (no los "a_mano") y los de OTRAS filas con un
  * número que quedaron después de Grabar (`PASOS_REMITO_GRABADO`, p. ej. un "revisar" de verificar_remito). Solo esos
  * no cuentan como hechos a mano. Un error de la base corta (la fila vuelve a "pendiente"): nunca se sigue sin saberlo.
+ * NP con varios hormigones (03/12): los de TODAS sus hermanas (mismo código de Zomatik): el remito del H21 no frena el
+ * del H30.
  */
 async function remitosNuestros(sb: SB, npId: string, filaId: string): Promise<RemitoNuestro[]> {
   type Fila = { remito_numero: string | null; remito_codigo: number | null; comprobante: "7" | "19" | null }
-  const { data, error } = await sb.from("zomatik_remitos").select("remito_numero, remito_codigo, comprobante").eq("np_id", npId).eq("estado", "ok").eq("remito_estado", "ok")
+  const { data: np, error: en } = await sb.from("zomatik_np").select("id, zomatik_codigo").eq("id", npId).maybeSingle()
+  if (en) throw en
+  const ids = [...new Set([npId, ...(await hermanas(sb, { id: npId, zomatik_codigo: (np as { zomatik_codigo?: number | null } | null)?.zomatik_codigo ?? null })).map((x) => x.id)])]
+  const { data, error } = await sb.from("zomatik_remitos").select("remito_numero, remito_codigo, comprobante").in("np_id", ids).eq("estado", "ok").eq("remito_estado", "ok")
   if (error) throw error
-  const { data: g, error: e2 } = await sb.from("zomatik_remitos").select("remito_numero, remito_codigo, comprobante").eq("np_id", npId).in("paso", PASOS_REMITO_GRABADO).not("remito_numero", "is", null).neq("estado", "anulado").neq("id", filaId)
+  const { data: g, error: e2 } = await sb.from("zomatik_remitos").select("remito_numero, remito_codigo, comprobante").in("np_id", ids).in("paso", PASOS_REMITO_GRABADO).not("remito_numero", "is", null).neq("estado", "anulado").neq("id", filaId)
   if (e2) throw e2
   return [...((data as Fila[]) || []), ...((g as Fila[]) || [])].map((x) => ({ numero: x.remito_numero, codigo: x.remito_codigo, comprobante: x.comprobante }))
 }
@@ -1033,7 +1038,7 @@ export async function procesarZ1(o: { usuario: string; inicio: number; pedidoId?
         if (sinPendientesDeNp(rm)) {
           if (d.np.paso === PASO_AUTORIZADA && !yaReautorizada) {
             const m = msjReautorizarNp(d.np.numero)
-            const { error: en } = await sb.from("zomatik_np").update({ paso: PASO_SIN_AUTORIZAR, mensaje: "NP sin autorizar en Zomatik (no vinieron sus pendientes al remitir). Se reintenta.", updated_at: new Date().toISOString() } as never).eq("id", d.np.id).eq("estado", "ok").eq("paso", PASO_AUTORIZADA)
+            const { error: en } = await deLasHermanas(sb.from("zomatik_np").update({ paso: PASO_SIN_AUTORIZAR, mensaje: "NP sin autorizar en Zomatik (no vinieron sus pendientes al remitir). Se reintenta.", updated_at: new Date().toISOString() } as never), d.np).eq("estado", "ok").eq("paso", PASO_AUTORIZADA)
             if (en) {
               // No se pudo marcar la NP: la fila NO queda en reautorizar_np (la vuelta siguiente daría "error" sin haber
               // autorizado nada). Queda pendiente en el paso del remito y el próximo intento prueba la red otra vez

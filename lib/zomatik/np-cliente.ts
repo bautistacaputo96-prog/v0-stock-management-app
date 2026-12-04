@@ -136,9 +136,10 @@ export async function traerNpDeZomatik(o: { numero: string; plantId?: string | n
  * `precio`: el precio por m³ de la NP (null = el de la lista); `undefined` = no se toca (no va en el pedido). `remito`:
  * el R/X con que la línea del precio calculó la lista (el servidor usa el mismo).
  */
-export async function avisarNp(pedidoId: string, eleccion?: EleccionNp | null, moverFecha?: boolean | null, precio?: number | null, remito?: string | null): Promise<{ activo?: boolean; creadas?: number; usadas?: number; avisos?: string[]; error?: string; editadas?: number; edicion?: { numero: string | null; m3: number } | null }> {
+/** `descarte`: «No sirve» del aviso de NP con saldo del mismo hormigón (03/12/2026), con el motivo y las NP descartadas. */
+export async function avisarNp(pedidoId: string, eleccion?: EleccionNp | null, moverFecha?: boolean | null, precio?: number | null, remito?: string | null, descarte?: { motivo: string; np_ids: string[] } | null): Promise<{ activo?: boolean; creadas?: number; usadas?: number; avisos?: string[]; error?: string; editadas?: number; edicion?: { numero: string | null; m3: number } | null }> {
   try {
-    const r = await fetch("/api/zomatik/np", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accion: "sincronizar", pedido_id: pedidoId, eleccion: eleccion || undefined, mover_fecha: moverFecha ?? undefined, ...(precio !== undefined ? { precio_m3: precio, remito: remito || undefined } : {}) }) })
+    const r = await fetch("/api/zomatik/np", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accion: "sincronizar", pedido_id: pedidoId, eleccion: eleccion || undefined, mover_fecha: moverFecha ?? undefined, ...(precio !== undefined ? { precio_m3: precio, remito: remito || undefined } : {}), ...(descarte ? { descarte_saldo: descarte } : {}) }) })
     const j = await json(r)
     return r.ok ? j : { error: j?.error || `Error ${r.status}` }
   } catch {

@@ -18,7 +18,7 @@
 import { sbServicio } from "@/lib/auth/servidor"
 import { mensajeZomatik, navegadorAjuste } from "@/lib/zomatik/cliente"
 import {
-  COLUMNAS_EDICION, COLUMNAS_NP, PASO_AUTORIZADA, PASO_SIN_AUTORIZAR, PENDIENTE_LARGO_INTENTOS, actividadNp, avisarCaidaFila, avisarErrorZomatik, avisarFallaAcceso, avisarPendienteLargo, avisarZomatikVolvio, contextoEdicion, datosObjetivo,
+  COLUMNAS_EDICION, COLUMNAS_NP, PASO_AUTORIZADA, PASO_SIN_AUTORIZAR, deLasHermanas, PENDIENTE_LARGO_INTENTOS, actividadNp, avisarCaidaFila, avisarErrorZomatik, avisarFallaAcceso, avisarPendienteLargo, avisarZomatikVolvio, contextoEdicion, datosObjetivo,
   editableDe, esFallaDeAcceso, faltaMigracionEdicion, llaveEdicion, plantasNp, sincronizarPedido, tipoDeFalla,
   type AvisarFn, type FilaEdicionDB, type FilaNpDB, type PlantaNpDB, type FibraAjuste, avisarFibraNp, fibraCambia, fibraParaAjuste, guardarFibraNp,
 } from "@/lib/zomatik/np-servidor"
@@ -257,7 +257,7 @@ async function trabajarEdicion(sb: SB, lista: FilaEdicionDB, c: Ctx): Promise<{ 
         // autoriza sola (autorizar_revisar). Como el ajuste al finalizar
         if (!nada && (porAutorizar === true || (porAutorizar === null && objetivo > m3Antes + TOL_AJUSTE))) {
           const mensaje = porAutorizar ? "NP sin autorizar en Zomatik (después de editarla). Se reintenta." : "Se editó la NP: falta confirmar que siga autorizada en Zomatik. Se reintenta."
-          await sb.from("zomatik_np").update({ paso: PASO_SIN_AUTORIZAR, mensaje, updated_at: new Date().toISOString() } as never).eq("id", a.np_id).eq("estado", "ok").eq("paso", PASO_AUTORIZADA)
+          await deLasHermanas(sb.from("zomatik_np").update({ paso: PASO_SIN_AUTORIZAR, mensaje, updated_at: new Date().toISOString() } as never), { id: a.np_id, zomatik_codigo: np?.zomatik_codigo ?? null }).eq("estado", "ok").eq("paso", PASO_AUTORIZADA)
         }
         // El despacho que había quedado afuera de un remito ahora entra (solo si el pedido ya empezó a remitirse)
         if (pedidoId && llaveZ1(c.cfg[a.plant_id])) {

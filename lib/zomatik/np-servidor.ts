@@ -23,7 +23,7 @@ import { autorizarNp, buscarNpEnZomatik, generarNp, totalesDeAjuste, vaciarNp, t
 import { SUCURSAL_REBUCRET, esFaltaDeVinculo, quedaTiempo, trabajoPendiente } from "@/lib/zomatik/np"
 import {
   MIN_REINTENTO, PASOS_GRABADA, VIGENTES, comprobanteDe, puedeEstarGrabada, comprobanteDeNumero, diaAR, esSerieRebucret, hoyAR, marcaNp, modoNp, numeroNormalizado,
-  pedidoConNp, planificarNp, saldoProyectoEnUso, controlDespacho, npConSaldo, saldoNp, esNpTraida, MSJ_TRAIDA_DEVOLVER, type EstadoNp, type FilaNp, type ModoNp, type PlantaNp, type SaldoNp, type TipoNp, type UsoPlan, type UsoSaldo,
+  pedidoConNp, planificarNp, saldoProyectoEnUso, controlDespacho, npConSaldo, saldoNp, esNpTraida, msjTraidaDevolver, MSJ_TRAER, msjHaySaldo, type EstadoNp, type FilaNp, type ModoNp, type PlantaNp, type SaldoNp, type TipoNp, type UsoPlan, type UsoSaldo,
 } from "@/lib/zomatik/np"
 import {
   AJUSTE_EN_CURSO, EDICION_ABIERTA, MIN_JUNTAR_EDICION, MSJ_EDICION_CANCELADO, MSJ_EDICION_YA_NO_HACE_FALTA, MSJ_NP_AJUSTANDOSE, ORIGEN_FINALIZAR, ORIGEN_PEDIDO, PASO_NP_SIN_USO, TOL_AJUSTE,
@@ -34,6 +34,7 @@ import { MAX_ESPERA_AUTORIZAR, MSJ_NI_AUTORIZAR_NI_REMITO, intentosAutorizar, ms
 import { puedeVerPrecioNp, type UsuarioPermisos } from "@/lib/permisos"
 import { congelarPrecio, faltaMigracionPrecio, filaPrecio, guardarPrecio, guardarPrecioProyecto, limpiarPrecioOtraFormula, nombreLista, precioDeNp, preciosFibra } from "@/lib/zomatik/precio-servidor"
 import { kgDeFibra, kgFibraDeMateriales, objetivoFibra, textoKg } from "@/lib/fibra"
+import { candidatosAvisoNp, motivoDescarteValido, npsQueFrenan } from "@/lib/zomatik/np-aviso-saldo"
 
 type SB = ReturnType<typeof sbServicio>
 
@@ -738,7 +739,7 @@ async function anularEdicionesSobrantes(sb: SB, ped: PedidoDB, pedidas: Set<stri
  * ni se manda a devolver, no se está ajustando, es del mismo cliente, de la misma fórmula o el mismo artículo y, si la NP
  * tiene planta, de la misma planta. Devuelve el error (con su motivo) o el saldo.
  */
-export async function npUsable(sb: SB, np: FilaNpDB, ped: { client_id: string; formula_id: string; plant_id: string }): Promise<{ error: string; motivo: string } | { libre: number; comprometido: number; conPedidoActivo: boolean }> {
+export async function npUsable(sb: SB, np: FilaNpDB, ped: { id?: string | null; client_id: string; formula_id: string; plant_id: string }): Promise<{ error: string; motivo: string } | { libre: number; comprometido: number; conPedidoActivo: boolean }> {
   if (np.estado !== "ok") return { error: "Esa NP no está en Zomatik.", motivo: "revisar" }
   if (np.saldo_decision === "cerrada" || np.saldo_decision === "devolver") return { error: "Esa NP ya se cerró o se está devolviendo.", motivo: "cerrada" }
   if ((await npsAjustandose(sb, [np.id])).has(np.id)) return { error: MSJ_NP_AJUSTANDOSE, motivo: "ajustandose" }
@@ -747,8 +748,49 @@ export async function npUsable(sb: SB, np: FilaNpDB, ped: { client_id: string; f
   const a1 = art.get(np.formula_id || ""), a2 = art.get(ped.formula_id)
   if (np.formula_id !== ped.formula_id && (!a1 || a1 !== a2)) return { error: "Esa NP es de otro artículo (fórmula).", motivo: "otro_articulo" }
   if (np.plant_id && np.plant_id !== ped.plant_id) return { error: "Esa NP es de otra planta.", motivo: "otra_planta" }
+  // Otra fórmula del mismo artículo (03/12, D4): la NP toma la del pedido al usarla, salvo que otro pedido activo (o un
+  // remito) ya la use con la suya
+  if (np.formula_id && np.formula_id !== ped.formula_id && (await usadaConSuFormula(sb, np.id, ped.id ?? null))) {
+    const { data: f } = await sb.from("formulas").select("code").eq("id", np.formula_id).maybeSingle()
+    return { error: MSJ_TRAER.otra_formula((f as { code?: string } | null)?.code || "otra"), motivo: "otra_formula" }
+  }
   const s = (await saldosDe(sb, [np])).get(np.id)
   return { libre: s?.libre ?? 0, comprometido: s?.comprometido ?? 0, conPedidoActivo: s?.conPedidoActivo ?? false }
+}
+
+/**
+ * ¿La NP ya la usa con su fórmula otro pedido activo (ni completo ni cancelado), o tiene remitos (no anulados)? Entonces
+ * no puede tomar la fórmula de otro pedido (03/12, D4).
+ */
+async function usadaConSuFormula(sb: SB, npId: string, pedidoId: string | null): Promise<boolean> {
+  const otros = (await usosDe(sb, "np_id", [npId])).filter((u) => u.activo && u.scheduled_dispatch_id && u.scheduled_dispatch_id !== pedidoId)
+  const ids = [...new Set(otros.map((u) => u.scheduled_dispatch_id!))]
+  if (ids.length) {
+    const { data, error } = await sb.from("scheduled_dispatches").select("id, status").in("id", ids)
+    if (error) throw error
+    if (((data as { id: string; status: string }[] | null) || []).some((p) => p.status !== "completed" && p.status !== "cancelled")) return true
+  }
+  const { data: rs, error: er } = await sb.from("zomatik_remitos").select("id").eq("np_id", npId).neq("estado", "anulado").limit(1)
+  if (er) throw er
+  return ((rs as unknown[] | null) || []).length > 0
+}
+
+/**
+ * Las hermanas de una NP (03/12, NP de Zomatik con varios hormigones): las filas con el mismo código de Zomatik, sin las
+ * anuladas. Sin código, solo ella. Siempre la incluye.
+ */
+export async function hermanas(sb: SB, np: { id: string; zomatik_codigo?: number | null }): Promise<FilaNpDB[]> {
+  if (!np.zomatik_codigo) return npsPorId(sb, [np.id])
+  const { data, error } = await sb.from("zomatik_np").select(COLUMNAS_NP).eq("zomatik_codigo", np.zomatik_codigo)
+  if (error) throw error
+  const filas = ((data as unknown as FilaNpDB[]) || []).filter((x) => x.estado !== "anulada" || x.id === np.id)
+  return filas.some((x) => x.id === np.id) ? filas : [...filas, ...(await npsPorId(sb, [np.id]))]
+}
+
+/** Un update sobre la NP y sus hermanas (la autorización es de la NP entera): por el código de Zomatik; sin código, por id. */
+export function deLasHermanas<Q>(q: Q, np: { id: string; zomatik_codigo?: number | null }): Q {
+  const x = q as unknown as { eq: (c: string, v: unknown) => Q }
+  return np.zomatik_codigo ? x.eq("zomatik_codigo", np.zomatik_codigo) : x.eq("id", np.id)
 }
 
 /** Una NP con saldo sirve para el pedido si `npUsable` (mismo cliente, artículo y planta; sin cerrar ni devolver). */
@@ -781,7 +823,7 @@ const vacio = (nps: FilaNpDB[], extra: Partial<Extract<ResultadoSync, { activo: 
  * (= el de la lista); ausente = no se toca. Solo cuenta si `opciones.usuario` tiene precios_np.editar y puede ajustar
  * el pedido; si no, se ignora (el pedido se sincroniza igual). Se guarda ANTES de planificar y crear NP.
  */
-export async function sincronizarPedido(pedidoId: string, usuario: string, eleccion?: Eleccion | null, sb: SB = sbServicio(), opciones: { mover_fecha?: boolean | null; usuarioId?: string | null; precio?: number | null; usuario?: UsuarioPermisos; remito?: "R" | "X" | null } = {}): Promise<ResultadoSync> {
+export async function sincronizarPedido(pedidoId: string, usuario: string, eleccion?: Eleccion | null, sb: SB = sbServicio(), opciones: { mover_fecha?: boolean | null; usuarioId?: string | null; precio?: number | null; usuario?: UsuarioPermisos; remito?: "R" | "X" | null; descarteSaldo?: DescarteSaldo | null } = {}): Promise<ResultadoSync> {
   const { data: p, error } = await sb.from("scheduled_dispatches").select(COLUMNAS_PEDIDO).eq("id", pedidoId).maybeSingle()
   if (error) throw error
   if (!p) return { activo: false, motivo: "El pedido no existe" }
@@ -833,6 +875,11 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
     }
     if (proy && ped.construction_site_id) await sb.from("construction_sites").update({ zomatik_proyecto_codigo: proy } as never).eq("id", ped.construction_site_id)
   }
+
+  // B (03/12, docs/specs/2026-12-03-np-varios-articulos.md 3.7): la primera NP del pedido no sale nueva si el cliente tiene
+  // en la planta una NP con saldo del mismo hormigón, salvo «No sirve» con motivo. La pasada da el mismo error
+  const freno = await frenoPorSaldo(sb, ped, el, { propias, usos, usuario, descarte: opciones.descarteSaldo ?? null })
+  if (freno) return vacio(propias, { error: freno })
 
   // Precio por m³ de la NP nueva (zomatik_np_precio, solo servidor): antes de planificar, así el robot ya lo encuentra
   const avisosPrecio = await precioAlSincronizar(sb, ped, el, propias, usuario, opciones)
@@ -940,6 +987,9 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
         usadas++
         const [usada] = await npsPorId(sb, [u.np_id])
         const traida = !!usada && esNpTraida(usada.marca)
+        // Otra fórmula del mismo artículo (03/12, D4): la NP toma la del pedido si nadie más la usa ni tiene remitos (si no,
+        // el remito no la encuentra y la próxima sincronización la desvincula)
+        if (usada && usada.formula_id && ped.formula_id && usada.formula_id !== ped.formula_id) await tomarFormula(sb, usada, ped, log)
         // NP traída de Zomatik: toma la fecha del pedido (solo en el sistema, como "mover la NP" de 25.5), si nadie más la usa
         if (traida && String(usada.fecha) !== fecha) {
           const otros = (await usosDe(sb, "np_id", [usada.id])).filter((x) => x.activo && x.scheduled_dispatch_id !== ped.id)
@@ -1006,6 +1056,98 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
   usos = (await usosDe(sb, "scheduled_dispatch_id", [ped.id])).filter((u) => u.activo)
   const nps = await npsPorId(sb, usos.map((u) => u.np_id))
   return { activo: true, creadas, usadas, desvinculadas: plan.desvincular.length, anuladas, avisos: [...plan.avisos, ...avisosPrecio], nps, editadas, edicion }
+}
+
+/** «No sirve» del aviso de NP con saldo (03/12, 3.7): por qué el pedido va con NP nueva y qué NP se descartaron. */
+export type DescarteSaldo = { motivo: string; np_ids: string[] }
+
+/** Faltan las columnas del descarte (la migración 202612031200_np_descarte_saldo.sql sin correr). */
+const faltaDescarte = (e: unknown) => {
+  const x = (e ?? {}) as { code?: string; message?: string }
+  return x.code === "42703" || x.code === "PGRST204" || /descarte_/i.test(String(x.message || ""))
+}
+
+/** El descarte guardado del pedido; "sin_migracion" si faltan las columnas. */
+async function descarteGuardado(sb: SB, pedidoId: string): Promise<DescarteSaldo | null | "sin_migracion"> {
+  const { data, error } = await sb.from("zomatik_np_pedido").select("descarte_motivo, descarte_np_ids").eq("scheduled_dispatch_id", pedidoId).maybeSingle()
+  if (error) {
+    if (faltaDescarte(error)) return "sin_migracion"
+    throw error
+  }
+  const d = data as { descarte_motivo?: string | null; descarte_np_ids?: string[] | null } | null
+  return d?.descarte_motivo ? { motivo: d.descarte_motivo, np_ids: d.descarte_np_ids || [] } : null
+}
+
+const m3Libre = (n: number) => `${String(Math.round(Number(n) * 1000) / 1000).replace(".", ",")} m³`
+
+/**
+ * Control B del servidor (3.7): pedido activo, «NP nueva» o «NP de un proyecto», sin NP propia viva ni usos y con
+ * fórmula. Las NP que frenan son las de `npsConSaldo` (mismo cliente, artículo y planta, con libre; con proyecto, solo las
+ * de ese proyecto) que no están en el descarte. Guarda el descarte que vino (si cambió). Devuelve el error o null. Sin la
+ * migración no corre (queda el control de la pantalla) y el motivo va igual a Actividad.
+ */
+async function frenoPorSaldo(sb: SB, ped: PedidoDB, el: EleccionDB, o: { propias: FilaNpDB[]; usos: UsoDB[]; usuario: string; descarte: DescarteSaldo | null }): Promise<string | null> {
+  if (el.tipo !== "nueva" && el.tipo !== "proyecto") return null
+  if (ped.status === "cancelled" || ped.status === "completed" || !ped.formula_id) return null
+  if (o.usos.length || o.propias.some((x) => VIGENTES.includes(x.estado))) return null
+  const ref = `Pedido ${ped.id.slice(0, 8)}`
+  const log = (detalle: Record<string, unknown>) => actividadNp(sb, { usuario: o.usuario, pedidoId: ped.id, plantId: ped.plant_id, referencia: ref, detalle })
+  const descarte = o.descarte && motivoDescarteValido(o.descarte.motivo) ? { motivo: o.descarte.motivo.trim(), np_ids: [...new Set(o.descarte.np_ids)].sort() } : null
+  const guardado = await descarteGuardado(sb, ped.id)
+  const nps = await npsConSaldo({ sb, clientId: ped.client_id, formulaId: ped.formula_id, plantId: ped.plant_id })
+  const enActividad = (d: DescarteSaldo, extra: Record<string, unknown> = {}) => {
+    const de = nps.filter((x) => d.np_ids.includes(x.id))
+    return log({ "Qué pasó": "NP nueva aunque había NP con saldo", NP: de.map((x) => x.numero || "NP").join(", ") || "-", Libres: de.map((x) => m3Libre(x.libre)).join(", ") || "-", Motivo: d.motivo, ...extra })
+  }
+  if (guardado === "sin_migracion") {
+    if (descarte) await enActividad(descarte, { Guardado: "no (falta la migración)" })
+    return null
+  }
+  let descartadas = guardado?.np_ids ?? []
+  if (descarte) {
+    const igual = guardado && guardado.motivo === descarte.motivo && [...guardado.np_ids].sort().join(",") === descarte.np_ids.join(",")
+    if (!igual) {
+      const ahora = new Date().toISOString()
+      const { error } = await sb.from("zomatik_np_pedido").upsert({
+        scheduled_dispatch_id: ped.id, tipo: el.tipo, proyecto_codigo: el.proyecto_codigo, tope_m3: el.tope_m3, np_id: el.np_id, updated_by: o.usuario, updated_at: ahora,
+        descarte_motivo: descarte.motivo, descarte_np_ids: descarte.np_ids, descarte_por: o.usuario, descarte_at: ahora,
+      } as never, { onConflict: "scheduled_dispatch_id" })
+      if (error) {
+        if (!faltaDescarte(error)) throw error
+        await enActividad(descarte, { Guardado: "no (falta la migración)" })
+        return null
+      }
+      await enActividad(descarte)
+    }
+    descartadas = descarte.np_ids
+  }
+  const { lista } = candidatosAvisoNp({ sistema: nps, zomatik: [], formulaId: ped.formula_id, proyectoCodigo: el.tipo === "proyecto" ? el.proyecto_codigo : null, max: 1000 })
+  const frenan = npsQueFrenan(lista, { descartadas })
+  if (!frenan.length) return null
+  const texto = msjHaySaldo(frenan.map((x) => x.numero))
+  // Actividad una vez por pedido y por conjunto de NP (el texto lleva los números)
+  const { data: ult } = await sb.from("activity_log").select("details").eq("entity", "zomatik_np").eq("entity_id", ped.id).eq("reference", ref).order("created_at", { ascending: false }).limit(20)
+  if (!((ult as { details: { Aviso?: string } | null }[]) || []).some((x) => x.details?.Aviso === texto)) {
+    await log({ "Qué pasó": "No se generó la NP: hay NP con saldo de este hormigón", Aviso: texto, NP: frenan.map((x) => x.numero).join(", "), Libres: frenan.map((x) => m3Libre(x.libre ?? 0)).join(", ") })
+  }
+  return texto
+}
+
+/**
+ * La NP que usa el pedido tiene otra fórmula del mismo artículo (03/12, D4): toma la del pedido si nadie más la usa (activo)
+ * ni tiene remitos. Vale para cualquier NP. Queda en Actividad.
+ */
+async function tomarFormula(sb: SB, np: FilaNpDB, ped: PedidoDB, log: (d: Record<string, unknown>) => Promise<void>): Promise<void> {
+  const art = await articuloDe(sb, [np.formula_id || "", ped.formula_id])
+  const a1 = art.get(np.formula_id || ""), a2 = art.get(ped.formula_id)
+  if (!a1 || a1 !== a2) return
+  if (await usadaConSuFormula(sb, np.id, ped.id)) return
+  const { data: hecho, error } = await sb.from("zomatik_np").update({ formula_id: ped.formula_id, updated_at: new Date().toISOString() } as never).eq("id", np.id).eq("formula_id", np.formula_id!).select("id")
+  if (error) throw error
+  if (!((hecho as unknown[] | null) || []).length) return
+  const { data: fs } = await sb.from("formulas").select("id, code").in("id", [np.formula_id!, ped.formula_id])
+  const code = new Map(((fs as { id: string; code: string }[] | null) || []).map((f) => [f.id, f.code]))
+  await log({ "Qué pasó": `La NP toma la fórmula del pedido (${code.get(np.formula_id!) || "?"} → ${code.get(ped.formula_id) || "?"}, mismo artículo)`, NP: np.numero || np.id })
 }
 
 /**
@@ -1182,7 +1324,16 @@ async function devolverTraida(sb: SB, np: FilaNpDB, usuario: string, ahora: stri
   if (!s) return { error: "La NP no existe." }
   if (s.con_pedido_activo) return { error: "La NP la está usando un pedido activo." }
   if (s.libre <= 0.001) return { error: "La NP no tiene saldo." }
-  const { data: hecho, error } = await sb.from("zomatik_np").update({ saldo_decision: "devolver", saldo_decision_por: usuario, saldo_decision_at: ahora, saldo_mensaje: MSJ_TRAIDA_DEVOLVER, updated_at: ahora } as never).eq("id", np.id).eq("estado", "ok").is("saldo_decision", null).select("id")
+  // Con varios hormigones (hermanas, 03/12): devolver SOLO el renglón de esta fila
+  const otras = await hermanas(sb, np)
+  let articulo = "este hormigón"
+  if (otras.length > 1 && np.formula_id) {
+    const { data: f } = await sb.from("formulas").select("code, zomatik_articulo_nombre").eq("id", np.formula_id).maybeSingle()
+    const x = f as { code?: string; zomatik_articulo_nombre?: string | null } | null
+    articulo = x?.zomatik_articulo_nombre || x?.code || articulo
+  }
+  const mensaje = msjTraidaDevolver(articulo, s.libre, otras.length)
+  const { data: hecho, error } = await sb.from("zomatik_np").update({ saldo_decision: "devolver", saldo_decision_por: usuario, saldo_decision_at: ahora, saldo_mensaje: mensaje, updated_at: ahora } as never).eq("id", np.id).eq("estado", "ok").is("saldo_decision", null).select("id")
   if (error) throw error
   if (!((hecho as unknown[]) || []).length) return { error: "La NP cambió. Actualizá la pantalla." }
   const despues = await saldoEnBase(sb, np.id)
@@ -1190,7 +1341,7 @@ async function devolverTraida(sb: SB, np: FilaNpDB, usuario: string, ahora: stri
     await sb.from("zomatik_np").update({ saldo_decision: null, saldo_mensaje: null, updated_at: new Date().toISOString() } as never).eq("id", np.id).eq("saldo_decision", "devolver")
     return { error: "Un pedido la tomó recién. Actualizá la pantalla." }
   }
-  return { mensaje: MSJ_TRAIDA_DEVOLVER }
+  return { mensaje }
 }
 
 /** Vendedor de Zomatik de quien programó el pedido (respuesta 4); null si no tiene. */
@@ -1349,7 +1500,7 @@ export const PASO_AUTORIZADA = "autorizada"
  */
 export async function registrarAutorizacion(
   sb: SB,
-  np: { id: string; numero: string | null; marca: string; paso: string | null; mensaje?: string | null; scheduled_dispatch_id: string | null; plant_id?: string | null },
+  np: { id: string; numero: string | null; marca: string; paso: string | null; mensaje?: string | null; scheduled_dispatch_id: string | null; plant_id?: string | null; zomatik_codigo?: number | null },
   a0: ResultadoAutorizar,
   o: { usuario: string; avisar: Dependencias["avisar"]; contar?: boolean },
 ): Promise<void> {
@@ -1365,13 +1516,14 @@ export async function registrarAutorizacion(
   }
   if (a.estado === "autorizada" || a.estado === "ya") {
     if (np.paso === PASO_AUTORIZADA) return
-    await sb.from("zomatik_np").update({ paso: PASO_AUTORIZADA, ...(np.paso === PASO_SIN_AUTORIZAR || np.paso === PASO_AUTORIZAR_REVISAR ? { mensaje: null } : {}), updated_at: ahora } as never).eq("id", np.id).eq("estado", "ok")
+    // La autorización es de la NP entera: vale para sus hermanas (03/12)
+    await deLasHermanas(sb.from("zomatik_np").update({ paso: PASO_AUTORIZADA, ...(np.paso === PASO_SIN_AUTORIZAR || np.paso === PASO_AUTORIZAR_REVISAR ? { mensaje: null } : {}), updated_at: ahora } as never), np).eq("estado", "ok")
     if (a.estado === "autorizada") await actividadNp(sb, { usuario: o.usuario, action: "editar", pedidoId: np.scheduled_dispatch_id, plantId: np.plant_id, referencia: ref, detalle: { "Qué pasó": "NP autorizada en Zomatik", NP: np.numero } })
     return
   }
   const paso = a.estado === "revisar" ? PASO_AUTORIZAR_REVISAR : PASO_SIN_AUTORIZAR
   const mensaje = a.estado === "revisar" ? a.mensaje : `NP sin autorizar en Zomatik: ${a.mensaje || "no se pudo"}. Se reintenta.${cuenta}`
-  await sb.from("zomatik_np").update({ paso, mensaje, updated_at: ahora } as never).eq("id", np.id).eq("estado", "ok")
+  await deLasHermanas(sb.from("zomatik_np").update({ paso, mensaje, updated_at: ahora } as never), np).eq("estado", "ok")
   if (np.paso === paso) return // ya avisado
   await actividadNp(sb, { usuario: o.usuario, pedidoId: np.scheduled_dispatch_id, plantId: np.plant_id, referencia: ref, detalle: { "Qué pasó": "NP sin autorizar en Zomatik", Mensaje: a.mensaje, NP: np.numero, ...(a.recorte ? { "Respuesta de Zomatik (recorte)": a.recorte } : {}) } })
   if (a.estado === "revisar") await o.avisar(sb, `NP sin autorizar: ${np.numero || "NP"}`, [a.mensaje || "", `Marca: ${np.marca}`])
@@ -1951,6 +2103,13 @@ export async function controlarNpEliminadas(usuario: string, o: { inicio: number
   if (error) throw error
   const nps = ((data as unknown as FilaNpDB[]) || []).filter((x) => x.numero && esSerieRebucret(x.numero) && (!x.sucursal || x.sucursal === SUCURSAL_REBUCRET))
   res.controladas = nps.length
+  // Las filas por NP de Zomatik (por su código; sin código, por el número)
+  const grupos = new Map<string, FilaNpDB[]>()
+  for (const x of nps) {
+    const k = x.zomatik_codigo ? `c${x.zomatik_codigo}` : `n${x.numero}`
+    grupos.set(k, [...(grupos.get(k) || []), x])
+  }
+  const claveDe = (x: FilaNpDB) => (x.zomatik_codigo ? `c${x.zomatik_codigo}` : `n${x.numero}`)
 
   if (nps.length) {
     // Lectura en Zomatik con el turno del robot (no se cruza con una NP que se está generando en otra sucursal)
@@ -1968,7 +2127,12 @@ export async function controlarNpEliminadas(usuario: string, o: { inicio: number
           await sb.rpc("zomatik_robot_tomar", { p_quien: quien, p_segundos: 60 })
         }
         const nav = await dep.navegador()
-        lecturas = await (dep.buscar ?? buscarNpEnZomatik)(nav, nps.map((x) => ({ id: x.id, numero: x.numero!, codigo: x.zomatik_codigo })), { latir, seguir: () => quedan() > MARGEN_LECTURA_MS })
+        // Una lectura por NP de Zomatik (03/12): las hermanas de una NP con varios hormigones toman la de la primera
+        const leidas = await (dep.buscar ?? buscarNpEnZomatik)(nav, [...grupos.values()].map((g) => ({ id: g[0].id, numero: g[0].numero!, codigo: g[0].zomatik_codigo })), { latir, seguir: () => quedan() > MARGEN_LECTURA_MS })
+        for (const g of grupos.values()) {
+          const l = leidas.get(g[0].id)
+          if (l) for (const x of g) lecturas.set(x.id, l)
+        }
       } catch (e) {
         // Sin sesión o sin red: no se concluye nada
         console.error("[zomatik-np] control de eliminadas:", errorInterno(e) ?? mensajeZomatik(e))
@@ -1978,12 +2142,14 @@ export async function controlarNpEliminadas(usuario: string, o: { inicio: number
     }
 
     // Freno: muchas que faltan a la vez parece una falla de lectura, no NP borradas a mano
+    // (cuenta NP distintas, no filas: las hermanas son una sola NP)
     const faltan = nps.filter((x) => lecturas.get(x.id)?.estado === "no_esta")
-    if (faltan.length > MAX_NO_ESTA) {
+    const faltanNp = [...new Map(faltan.map((x) => [claveDe(x), x])).values()]
+    if (faltanNp.length > MAX_NO_ESTA) {
       res.freno = true
       for (const x of faltan) lecturas.set(x.id, { estado: "ilegible", motivo: "posible falla de lectura" })
       const r = await avisarError(sb, "Control de NP eliminadas: posible falla de lectura", [
-        `Esta noche ${faltan.length} NP no aparecieron en el listado de pedidos de Zomatik: ${faltan.map((x) => x.numero).join(", ")}.`,
+        `Esta noche ${faltanNp.length} NP no aparecieron en el listado de pedidos de Zomatik: ${faltanNp.map((x) => x.numero).join(", ")}.`,
         `Con más de ${MAX_NO_ESTA} a la vez no se marca ninguna: puede ser una falla de lectura. Fijate en Zomatik si de verdad las eliminaron.`,
       ])
       if (!r.enviado) console.error("[zomatik-np] aviso del freno:", r.motivo)
