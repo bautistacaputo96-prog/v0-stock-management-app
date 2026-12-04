@@ -1,0 +1,115 @@
+/**
+ * Zomatik · NP de áridos (docs/specs/2026-12-03-np-aridos.md, sección 5.1).
+ *
+ *   GET  ?plant_id=   (despacho.ver) Las NP de áridos abiertas de la planta, con lo que salió, lo que queda y sus salidas.
+ *        { ok, activo, nps }. `precio_t` solo con precios_np.editar (si no, la clave no está). Sin la migración o con
+ *        la llave apagada: activo = false (la pantalla no muestra el bloque).
+ *   POST { accion: "traer", numero, plant_id }                       (despacho.cargar)
+ *        Lee la NP en Zomatik (solo lectura, turno del robot), la controla y la registra.
+ *        200 { ok, yaEstaba, np, avisos } · 422 { ok: false, motivo, error, sinVincular?, materiales? } · 503 · 409.
+ *   POST { accion: "vincular", material_id, plant_id, articulo_codigo } (materia_prima.editar)
+ *   POST { accion: "cerrar", np_id, motivo }                          (despacho.cargar) «No se entrega más».
+ *
+ * La salida y su anulación las llama el navegador directo a la base (registrar_salida_arido / anular_salida_arido).
+ */
+import { NextResponse } from "next/server"
+import { esErrorDeConfiguracion, exigirSesion, respuestaError, respuestaModoLocal } from "@/lib/auth/servidor"
+import { puedeCon } from "@/lib/permisos"
+import { avisarFallaInesperada } from "@/lib/zomatik/np-servidor"
+import { MSJ_ARIDOS } from "@/lib/zomatik/np-aridos"
+import { cerrarNpArido, faltaMigracionAridos, npsAridoAbiertas, traerNpArido, vincularMaterial } from "@/lib/zomatik/np-aridos-servidor"
+
+export const dynamic = "force-dynamic"
+export const maxDuration = 60
+
+const UUID = /^[0-9a-f-]{36}$/i
+const sinCache = (res: NextResponse) => {
+  res.headers.set("Cache-Control", "no-store")
+  return res
+}
+
+export async function GET(req: Request) {
+  try {
+    const r = await exigirSesion()
+    if (r.respuesta) return r.respuesta
+    const u = r.sesion.usuario
+    if (!puedeCon(u, "despacho", "ver")) return NextResponse.json({ ok: false, error: "Es de Despacho." }, { status: 403 })
+    const plantId = new URL(req.url).searchParams.get("plant_id") || ""
+    if (!UUID.test(plantId)) return NextResponse.json({ ok: false, error: "Faltan datos" }, { status: 400 })
+    try {
+      const out = await npsAridoAbiertas({ plantId, conPrecio: puedeCon(u, "precios_np", "editar") })
+      return sinCache(NextResponse.json({ ok: true, ...out }))
+    } catch (e) {
+      if (faltaMigracionAridos(e)) return sinCache(NextResponse.json({ ok: true, activo: false, migracion: false, nps: [] }))
+      throw e
+    }
+  } catch (e) {
+    return respuestaError(e)
+  }
+}
+
+export async function POST(req: Request) {
+  let traerDe: { numero: string; usuario: string } | null = null
+  try {
+    const r = await exigirSesion()
+    if (r.respuesta) return r.respuesta
+    const s = r.sesion
+    const u = s.usuario
+    if (s.local) return respuestaModoLocal()
+    const body = await req.json().catch(() => ({}))
+    const accion = body?.accion
+
+    if (accion === "vincular") {
+      if (!puedeCon(u, "materia_prima", "editar")) return NextResponse.json({ ok: false, error: MSJ_ARIDOS.sin_vincular_sin_permiso }, { status: 403 })
+      const materialId = typeof body?.material_id === "string" ? body.material_id : ""
+      const plantId = typeof body?.plant_id === "string" ? body.plant_id : ""
+      const codigo = Number(body?.articulo_codigo)
+      if (!UUID.test(materialId) || !UUID.test(plantId) || !Number.isInteger(codigo)) return NextResponse.json({ ok: false, error: "Faltan datos" }, { status: 400 })
+      try {
+        const out = await vincularMaterial({ materialId, plantId, articuloCodigo: codigo, usuario: u.name })
+        return out.ok ? NextResponse.json(out) : NextResponse.json(out, { status: out.status })
+      } catch (e) {
+        if (faltaMigracionAridos(e)) return NextResponse.json({ ok: false, error: MSJ_ARIDOS.falta_migracion }, { status: 409 })
+        throw e
+      }
+    }
+
+    if (accion === "cerrar") {
+      if (!puedeCon(u, "despacho", "cargar")) return NextResponse.json({ ok: false, error: "Es de Despacho." }, { status: 403 })
+      const npId = typeof body?.np_id === "string" ? body.np_id : ""
+      const motivo = typeof body?.motivo === "string" ? body.motivo.trim() : ""
+      if (!UUID.test(npId)) return NextResponse.json({ ok: false, error: "Faltan datos" }, { status: 400 })
+      if (motivo.replace(/\s+/g, "").length < 5 || motivo.length > 500) return NextResponse.json({ ok: false, error: "Escribí el motivo (al menos 5 letras)." }, { status: 400 })
+      try {
+        const out = await cerrarNpArido({ npId, motivo, usuario: u.name })
+        return out.ok ? NextResponse.json(out) : NextResponse.json(out, { status: out.status })
+      } catch (e) {
+        if (faltaMigracionAridos(e)) return NextResponse.json({ ok: false, error: MSJ_ARIDOS.falta_migracion }, { status: 409 })
+        throw e
+      }
+    }
+
+    if (accion !== "traer") return NextResponse.json({ ok: false, error: "Faltan datos" }, { status: 400 })
+    if (!puedeCon(u, "despacho", "cargar")) return NextResponse.json({ ok: false, error: "Es de Despacho." }, { status: 403 })
+    const numero = typeof body?.numero === "string" ? body.numero.trim() : ""
+    const plantId = typeof body?.plant_id === "string" ? body.plant_id : ""
+    if (!numero || numero.length > 30 || !UUID.test(plantId)) return NextResponse.json({ ok: false, error: "Faltan datos" }, { status: 400 })
+    traerDe = { numero, usuario: u.name }
+    let out
+    try {
+      out = await traerNpArido({ numero, plantId, usuario: u.name, conPrecio: puedeCon(u, "precios_np", "editar") })
+    } catch (e) {
+      if (faltaMigracionAridos(e)) return NextResponse.json({ ok: false, motivo: "falta_migracion", error: MSJ_ARIDOS.falta_migracion }, { status: 409 })
+      throw e
+    }
+    if (out.ok) return sinCache(NextResponse.json(out))
+    const status = out.motivo === "datos" ? 400 : out.motivo === "apagada" || out.motivo === "falta_migracion" ? 409 : out.motivo === "ocupado" || out.motivo === "zomatik" ? 503 : 422
+    return NextResponse.json(out, { status })
+  } catch (e) {
+    if (!traerDe || esErrorDeConfiguracion(e)) return respuestaError(e)
+    console.error("[zomatik-np-aridos] traer", traerDe.numero, e)
+    const de = traerDe
+    const avisado = await avisarFallaInesperada(e, `Falla inesperada al traer la NP de áridos ${de.numero}`, (m) => [`NP tipeada: ${de.numero}`, `Quién: ${de.usuario}`, `Error: ${m}`])
+    return NextResponse.json({ ok: false, error: `No se pudo traer la NP (error del sistema). ${avisado ? "Ya le avisamos a Bautista." : "Avisale a Bautista."}` }, { status: 500 })
+  }
+}

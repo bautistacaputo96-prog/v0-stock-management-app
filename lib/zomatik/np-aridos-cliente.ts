@@ -1,0 +1,100 @@
+"use client"
+/**
+ * Zomatik · NP de áridos desde el navegador (docs/specs/2026-12-03-np-aridos.md). Nunca habla con Zomatik: todo pasa por
+ * /api/zomatik/np-aridos (servidor). La salida y su anulación van directo a la base, con el permiso de la sesión
+ * (registrar_salida_arido / anular_salida_arido).
+ */
+import { createClient } from "@/lib/supabase/client"
+import { MSJ_TRAER } from "@/lib/zomatik/np"
+import type { MotivoArido, SinVincular } from "@/lib/zomatik/np-aridos"
+import type { NpAridoVista } from "@/lib/zomatik/np-aridos-servidor"
+
+export type { NpAridoVista, RenglonAridoVista, SalidaAridoVista } from "@/lib/zomatik/np-aridos-servidor"
+
+export type RespuestaTraerArido =
+  | { ok: true; yaEstaba: boolean; np: NpAridoVista; avisos: string[] }
+  | { ok: false; motivo: MotivoArido; error: string; sinVincular?: SinVincular[]; materiales?: { id: string; name: string }[] }
+
+async function json(r: Response) {
+  return r.json().catch(() => ({}))
+}
+
+async function conCorte<T>(ms: number, f: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const ctrl = new AbortController()
+  const corte = setTimeout(() => ctrl.abort(), ms)
+  try {
+    return await f(ctrl.signal)
+  } finally {
+    clearTimeout(corte)
+  }
+}
+
+/** Las NP de áridos abiertas de la planta. `activo` = false: sin la llave o sin la migración (no se muestra nada). */
+export async function cargarNpsArido(plantId: string): Promise<{ activo: boolean; nps: NpAridoVista[] }> {
+  try {
+    return await conCorte(20_000, async (signal) => {
+      const r = await fetch(`/api/zomatik/np-aridos?plant_id=${encodeURIComponent(plantId)}`, { cache: "no-store", signal })
+      if (!r.ok) return { activo: false, nps: [] }
+      const j = await json(r)
+      return { activo: j?.activo === true, nps: (j?.nps as NpAridoVista[]) || [] }
+    })
+  } catch {
+    return { activo: false, nps: [] }
+  }
+}
+
+async function post(cuerpo: Record<string, unknown>, ms: number): Promise<{ status: number; j: Record<string, unknown> }> {
+  return conCorte(ms, async (signal) => {
+    const r = await fetch("/api/zomatik/np-aridos", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cuerpo), signal })
+    return { status: r.status, j: (await json(r)) as Record<string, unknown> }
+  })
+}
+
+/** «Buscar» la NP por su número (60 s como mucho). Lo que no responde: «Sin conexión.». */
+export async function traerNpArido(numero: string, plantId: string): Promise<RespuestaTraerArido> {
+  try {
+    const { status, j } = await post({ accion: "traer", numero, plant_id: plantId }, 60_000)
+    if (status === 200 && j?.ok) return j as unknown as RespuestaTraerArido
+    return {
+      ok: false, motivo: (j?.motivo as MotivoArido) || "datos", error: (j?.error as string) || `Error ${status}`,
+      ...(j?.sinVincular ? { sinVincular: j.sinVincular as SinVincular[] } : {}),
+      ...(j?.materiales ? { materiales: j.materiales as { id: string; name: string }[] } : {}),
+    }
+  } catch {
+    return { ok: false, motivo: "sin_conexion", error: MSJ_TRAER.sin_conexion }
+  }
+}
+
+export async function vincularMaterialArido(o: { materialId: string; plantId: string; articuloCodigo: number }): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const { status, j } = await post({ accion: "vincular", material_id: o.materialId, plant_id: o.plantId, articulo_codigo: o.articuloCodigo }, 20_000)
+    return status === 200 && j?.ok ? { ok: true } : { ok: false, error: (j?.error as string) || `Error ${status}` }
+  } catch {
+    return { ok: false, error: MSJ_TRAER.sin_conexion }
+  }
+}
+
+export async function cerrarNpArido(npId: string, motivo: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const { status, j } = await post({ accion: "cerrar", np_id: npId, motivo }, 20_000)
+    return status === 200 && j?.ok ? { ok: true } : { ok: false, error: (j?.error as string) || `Error ${status}` }
+  } catch {
+    return { ok: false, error: MSJ_TRAER.sin_conexion }
+  }
+}
+
+/** La salida contra la NP (una transacción de la base). `supera`: la base pide confirmación (error SUPERA_NP). */
+export async function registrarSalidaArido(p: {
+  np_id: string; plant_id: string; fecha: string; patente: string; notes: string; created_by: string; usuario: string
+  supera_confirmado: boolean; renglones: { renglon_id: string; toneladas: number }[]
+}): Promise<{ ok: true } | { ok: false; supera: boolean; error: string }> {
+  const { error } = await createClient().rpc("registrar_salida_arido" as never, { p } as never)
+  if (!error) return { ok: true }
+  const m = String((error as { message?: string }).message || "")
+  return { ok: false, supera: m.includes("SUPERA_NP"), error: m || "No se pudo registrar la salida" }
+}
+
+export async function anularSalidaArido(p: { salida_id: string; motivo: string; usuario: string }): Promise<{ ok: boolean; error?: string }> {
+  const { error } = await createClient().rpc("anular_salida_arido" as never, { p } as never)
+  return error ? { ok: false, error: String((error as { message?: string }).message || "No se pudo anular") } : { ok: true }
+}

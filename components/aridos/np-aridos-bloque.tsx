@@ -1,0 +1,321 @@
+"use client"
+/**
+ * Bloque «NP de Zomatik» de «Despacho por árido» → «Ingreso manual» (docs/specs/2026-12-03-np-aridos.md, sección 4.1).
+ * Aparece solo si la planta tiene la llave de áridos (`aridos_activo`); si no (o sin la migración), no se dibuja nada y
+ * el diálogo queda como siempre.
+ *   - Buscar la NP por número (se trae de Zomatik, solo lectura) o elegir una de las abiertas de la planta.
+ *   - Con la NP elegida: un renglón por árido con NP / Salió / Queda / Esta salida (t) y el $/t neto (solo con
+ *     precios_np.editar: si no, la ruta ni lo manda). La salida la registra el diálogo.
+ *   - Las salidas de la NP, con «Anular» (historial.borrar, con motivo), y «Cerrar NP» (no se entrega más).
+ *   - Si falta vincular un artículo con un material de la planta: el selector y «Vincular» (materia_prima.editar).
+ */
+import { useCallback, useEffect, useState } from "react"
+import { Loader2, X } from "lucide-react"
+import { cn } from "@/lib/utils"
+import { Input } from "@/components/ui/input"
+import { Button } from "@/components/ui/button"
+import { Label } from "@/components/ui/label"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { CampoMotivo, motivoValido } from "@/components/motivo"
+import { usePermisos, currentUserName } from "@/lib/current-user"
+import { MSJ_TRAER } from "@/lib/zomatik/np"
+import { MSJ_ARIDOS, superaQueda, tTxt, toneladasTipeadas, type SinVincular } from "@/lib/zomatik/np-aridos"
+import {
+  anularSalidaArido, cargarNpsArido, cerrarNpArido, traerNpArido, vincularMaterialArido, type NpAridoVista,
+} from "@/lib/zomatik/np-aridos-cliente"
+
+const fechaCorta = (iso: string | null) =>
+  iso ? new Date(iso.length === 10 ? `${iso}T12:00:00Z` : iso).toLocaleDateString("es-AR", { day: "2-digit", month: "2-digit", timeZone: "America/Argentina/Buenos_Aires" }) : ""
+const pesos = (n: number | null | undefined) => (typeof n === "number" ? `$ ${n.toLocaleString("es-AR", { maximumFractionDigits: 2 })}` : "—")
+
+type Estado = { tono: "gris" | "ambar" | "verde"; texto: string; avisos?: string[] } | null
+
+export function NpAridosBloque({
+  plantId,
+  np,
+  onElegir,
+  toneladas,
+  onToneladas,
+  patente,
+  onPatente,
+  onActivo,
+}: {
+  plantId: string
+  np: NpAridoVista | null
+  onElegir: (np: NpAridoVista | null) => void
+  toneladas: Record<string, string>
+  onToneladas: (v: Record<string, string>) => void
+  patente: string
+  onPatente: (v: string) => void
+  /** Avisa si el bloque se muestra (llave prendida y migración aplicada). */
+  onActivo?: (activo: boolean) => void
+}) {
+  const { puede } = usePermisos()
+  const [activo, setActivo] = useState(false)
+  const [abiertas, setAbiertas] = useState<NpAridoVista[]>([])
+  const [numero, setNumero] = useState("")
+  const [buscando, setBuscando] = useState(false)
+  const [estado, setEstado] = useState<Estado>(null)
+  const [faltan, setFaltan] = useState<{ sinVincular: SinVincular[]; materiales: { id: string; name: string }[] } | null>(null)
+  const [eleccion, setEleccion] = useState<Record<number, string>>({})
+  const [vinculando, setVinculando] = useState(false)
+  const [anulando, setAnulando] = useState<{ id: string; motivo: string; enviando: boolean } | null>(null)
+  const [cerrando, setCerrando] = useState<{ motivo: string; enviando: boolean } | null>(null)
+
+  const recargar = useCallback(async (elegidaId?: string | null) => {
+    const r = await cargarNpsArido(plantId)
+    setActivo(r.activo)
+    onActivo?.(r.activo)
+    setAbiertas(r.nps)
+    if (elegidaId !== undefined) onElegir(elegidaId ? r.nps.find((x) => x.id === elegidaId) ?? null : null)
+    return r
+  }, [plantId, onActivo, onElegir])
+
+  useEffect(() => {
+    setEstado(null)
+    setFaltan(null)
+    setNumero("")
+    recargar()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plantId])
+
+  async function buscar(n: string = numero) {
+    if (!n.trim() || buscando) return
+    setBuscando(true)
+    setFaltan(null)
+    setEstado({ tono: "gris", texto: MSJ_TRAER.buscando })
+    const r = await traerNpArido(n.trim(), plantId)
+    setBuscando(false)
+    if (r.ok) {
+      const materiales = r.np.renglones.length
+      setEstado({ tono: "verde", texto: r.yaEstaba ? MSJ_ARIDOS.ya_estaba(r.np.numero) : MSJ_ARIDOS.ok(r.np.numero, r.np.cliente, materiales), avisos: r.avisos })
+      onToneladas({})
+      onElegir(r.np)
+      recargar()
+      return
+    }
+    setEstado({ tono: "ambar", texto: r.error })
+    if (r.motivo === "sin_vincular" && r.sinVincular?.length) {
+      setFaltan({ sinVincular: r.sinVincular, materiales: r.materiales || [] })
+      setEleccion(Object.fromEntries(r.sinVincular.map((s) => [s.articuloCodigo, s.materialSugeridoId || ""])))
+    }
+  }
+
+  async function vincular() {
+    if (!faltan) return
+    setVinculando(true)
+    for (const s of faltan.sinVincular) {
+      const materialId = eleccion[s.articuloCodigo]
+      if (!materialId) continue
+      const r = await vincularMaterialArido({ materialId, plantId, articuloCodigo: s.articuloCodigo })
+      if (!r.ok) {
+        setVinculando(false)
+        setEstado({ tono: "ambar", texto: r.error || "No se pudo vincular." })
+        return
+      }
+    }
+    setVinculando(false)
+    setFaltan(null)
+    setEstado({ tono: "gris", texto: MSJ_ARIDOS.vinculado })
+    buscar()
+  }
+
+  async function anular() {
+    if (!anulando || !motivoValido(anulando.motivo) || !np) return
+    setAnulando({ ...anulando, enviando: true })
+    const r = await anularSalidaArido({ salida_id: anulando.id, motivo: anulando.motivo.trim(), usuario: currentUserName() })
+    if (!r.ok) {
+      setAnulando({ ...anulando, enviando: false })
+      setEstado({ tono: "ambar", texto: r.error || "No se pudo anular." })
+      return
+    }
+    setAnulando(null)
+    setEstado({ tono: "gris", texto: "Salida anulada: el stock volvió." })
+    recargar(np.id)
+  }
+
+  async function cerrar() {
+    if (!cerrando || !motivoValido(cerrando.motivo) || !np) return
+    setCerrando({ ...cerrando, enviando: true })
+    const r = await cerrarNpArido(np.id, cerrando.motivo.trim())
+    if (!r.ok) {
+      setCerrando({ ...cerrando, enviando: false })
+      setEstado({ tono: "ambar", texto: r.error || "No se pudo cerrar." })
+      return
+    }
+    setCerrando(null)
+    setEstado({ tono: "gris", texto: `${np.numero} cerrada: no se entrega más.` })
+    recargar(null)
+  }
+
+  if (!activo) return null
+
+  const conPrecio = !!np && np.renglones.some((r) => "precio_t" in r)
+  const tono = (t: NonNullable<Estado>["tono"]) => (t === "verde" ? "text-green-700" : t === "ambar" ? "text-amber-700" : "text-muted-foreground")
+  const resumen = (n: NpAridoVista) => n.renglones.map((r) => `${r.material} ${tTxt(r.queda)} t`).join(" · ")
+
+  return (
+    <div className="grid gap-2 rounded-lg border p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <Label className="font-medium">NP de Zomatik (opcional)</Label>
+        <span className="cursor-help text-xs text-muted-foreground" title="Para la venta de arena o piedra: la salida descuenta el stock y queda contra la NP. Sin NP, cargá los materiales como siempre.">(?)</span>
+      </div>
+      {!np && (
+        <>
+          <div className="flex items-center gap-2">
+            <Input className="h-8 w-44" placeholder="Ej.: 1218 o NP2 2086" value={numero} onChange={(e) => setNumero(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); buscar() } }} />
+            <Button type="button" size="sm" variant="outline" className="h-8" disabled={!numero.trim() || buscando} onClick={() => buscar()}>
+              {buscando ? <Loader2 className="h-4 w-4 animate-spin" /> : "Buscar"}
+            </Button>
+          </div>
+          {abiertas.length > 0 && (
+            <div className="grid gap-1">
+              <p className="text-xs text-muted-foreground">Abiertas:</p>
+              {abiertas.map((n) => (
+                <button key={n.id} type="button" className="rounded border px-2 py-1 text-left text-xs hover:bg-muted"
+                  onClick={() => { onToneladas({}); setEstado(null); onElegir(n) }}>
+                  <span className="font-medium">{n.numero}</span>
+                  {n.cliente ? ` · ${n.cliente}` : ""}{n.tipo === "proyecto" ? " · proyecto" : ""}{n.fecha_zomatik ? ` · del ${fechaCorta(n.fecha_zomatik)}` : ""}
+                  <span className="block text-muted-foreground">{resumen(n)}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+      {estado && (
+        <div className={cn("text-xs", tono(estado.tono))}>
+          {estado.texto}
+          {estado.avisos?.map((a) => <p key={a} className="text-muted-foreground">{a}</p>)}
+        </div>
+      )}
+      {faltan && (
+        puede("materia_prima", "editar") ? (
+          <div className="grid gap-1">
+            {faltan.sinVincular.map((s) => (
+              <div key={s.articuloCodigo} className="flex flex-wrap items-center gap-2 text-xs">
+                <span>{s.articuloNombre} ({s.articuloCodigo}) →</span>
+                <Select value={eleccion[s.articuloCodigo] || ""} onValueChange={(v) => setEleccion({ ...eleccion, [s.articuloCodigo]: v })}>
+                  <SelectTrigger className="h-8 w-56"><SelectValue placeholder="Material de la planta" /></SelectTrigger>
+                  <SelectContent>
+                    {faltan.materiales.map((m) => <SelectItem key={m.id} value={m.id}>{m.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </div>
+            ))}
+            <div>
+              <Button type="button" size="sm" className="h-8" disabled={vinculando || faltan.sinVincular.some((s) => !eleccion[s.articuloCodigo])} onClick={vincular}>
+                {vinculando ? <Loader2 className="h-4 w-4 animate-spin" /> : "Vincular"}
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <p className="text-xs text-amber-700">{MSJ_ARIDOS.sin_vincular_sin_permiso}</p>
+        )
+      )}
+
+      {np && (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span>
+              <b>{np.numero}</b>{np.cliente ? ` · ${np.cliente}` : ""}{np.tipo === "proyecto" ? " · proyecto" : ""}
+            </span>
+            <Button type="button" size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => { onToneladas({}); onElegir(null) }}>
+              <X className="mr-1 h-3 w-3" /> Quitar NP
+            </Button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="text-left text-muted-foreground">
+                  <th className="py-1 pr-2 font-medium">Material</th>
+                  <th className="py-1 pr-2 text-right font-medium">NP</th>
+                  <th className="py-1 pr-2 text-right font-medium">Salió</th>
+                  <th className="py-1 pr-2 text-right font-medium">Queda</th>
+                  <th className="py-1 pr-2 font-medium">Esta salida (t)</th>
+                  {conPrecio && <th className="py-1 text-right font-medium">$/t neto</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {np.renglones.map((r) => {
+                  const t = toneladasTipeadas(toneladas[r.id])
+                  const supera = typeof t === "number" && !Number.isNaN(t) && superaQueda(t, r.queda)
+                  return (
+                    <tr key={r.id} className="border-t align-top">
+                      <td className="py-1 pr-2">{r.material} <span className="text-muted-foreground">({r.articulo_nombre})</span></td>
+                      <td className="py-1 pr-2 text-right">{tTxt(r.toneladas)}</td>
+                      <td className="py-1 pr-2 text-right">{tTxt(r.salio)}</td>
+                      <td className="py-1 pr-2 text-right">{tTxt(r.queda)}</td>
+                      <td className="py-1 pr-2">
+                        <Input className="h-8 w-24" inputMode="decimal" placeholder="0,00" value={toneladas[r.id] || ""}
+                          onChange={(e) => onToneladas({ ...toneladas, [r.id]: e.target.value })} />
+                        {Number.isNaN(t) && <p className="text-destructive">Ej.: 28,40</p>}
+                        {supera && <p className="text-amber-700">{MSJ_ARIDOS.supera(r.queda)}</p>}
+                      </td>
+                      {conPrecio && <td className="py-1 text-right">{pesos(r.precio_t)}</td>}
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+          <div className="flex items-center gap-2">
+            <Label htmlFor="patente_arido" className="text-xs">Patente</Label>
+            <Input id="patente_arido" className="h-8 w-32" placeholder="AB123CD" value={patente} onChange={(e) => onPatente(e.target.value)} />
+          </div>
+
+          {np.salidas.length > 0 && (
+            <div className="grid gap-1">
+              <p className="text-xs text-muted-foreground">Salidas de esta NP:</p>
+              {np.salidas.map((s) => (
+                <div key={s.id} className={cn("rounded border px-2 py-1 text-xs", s.anulada_at && "opacity-60")}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className={cn(s.anulada_at && "line-through")}>
+                      {fechaCorta(s.fecha)} · {s.renglones.map((x) => `${x.material} ${tTxt(x.toneladas)} t${"precio_t" in x && typeof x.precio_t === "number" ? ` (${pesos(x.precio_t)}/t)` : ""}`).join(" · ")}
+                      {s.patente ? ` · ${s.patente}` : ""}{s.created_by ? ` · ${s.created_by}` : ""}{s.supera_np ? " · supera la NP" : ""}
+                    </span>
+                    {s.anulada_at ? (
+                      <span>Anulada{s.anulada_motivo ? `: ${s.anulada_motivo}` : ""}</span>
+                    ) : puede("historial", "borrar") && anulando?.id !== s.id ? (
+                      <Button type="button" size="sm" variant="ghost" className="h-6 px-2 text-xs text-destructive" onClick={() => setAnulando({ id: s.id, motivo: "", enviando: false })}>Anular</Button>
+                    ) : null}
+                  </div>
+                  {anulando?.id === s.id && (
+                    <div className="mt-1 grid gap-1">
+                      <CampoMotivo id={`motivo-${s.id}`} value={anulando.motivo} onChange={(v) => setAnulando({ ...anulando, motivo: v })} ejemplo="Ej: se cargó dos veces" />
+                      <div className="flex gap-2">
+                        <Button type="button" size="sm" variant="destructive" className="h-7" disabled={!motivoValido(anulando.motivo) || anulando.enviando} onClick={anular}>
+                          {anulando.enviando ? <Loader2 className="h-4 w-4 animate-spin" /> : "Anular salida"}
+                        </Button>
+                        <Button type="button" size="sm" variant="outline" className="h-7" onClick={() => setAnulando(null)}>No</Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {puede("despacho", "cargar") && (
+            cerrando ? (
+              <div className="grid gap-1">
+                <CampoMotivo id="motivo-cerrar-np" label="¿Por qué no se entrega más? (obligatorio)" value={cerrando.motivo} onChange={(v) => setCerrando({ ...cerrando, motivo: v })} ejemplo="Ej: el cliente no retira más" />
+                <div className="flex gap-2">
+                  <Button type="button" size="sm" variant="outline" className="h-7" disabled={!motivoValido(cerrando.motivo) || cerrando.enviando} onClick={cerrar}>
+                    {cerrando.enviando ? <Loader2 className="h-4 w-4 animate-spin" /> : "Cerrar NP"}
+                  </Button>
+                  <Button type="button" size="sm" variant="ghost" className="h-7" onClick={() => setCerrando(null)}>No</Button>
+                </div>
+              </div>
+            ) : (
+              <button type="button" className="justify-self-start text-xs text-muted-foreground underline" onClick={() => setCerrando({ motivo: "", enviando: false })}>
+                Cerrar NP (no se entrega más)
+              </button>
+            )
+          )}
+        </>
+      )}
+    </div>
+  )
+}
