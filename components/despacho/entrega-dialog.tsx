@@ -29,6 +29,9 @@ import {
   TIPO_TEXTO, validarEntrega, type AvisoRemito, type FormEntrega, type OrigenTipo, type RemitoHist, type TipoRemito,
 } from "@/lib/despacho"
 import { cn } from "@/lib/utils"
+import { CampoMotivo, motivoValido } from "@/components/motivo"
+import { avisoTipoDespacho } from "@/lib/remito-aviso"
+import { VIGENTES, comprobanteDeNumero } from "@/lib/zomatik/np"
 import { errorFibraKgM3, textoBolsitas, textoFibraCamion } from "@/lib/fibra"
 import { cargarContexto, cargarFormulas, cargarPuesto, controlDeFormula, mandaOrdenes } from "@/lib/carga/datos"
 import type { ControlReceta } from "@/lib/carga/receta"
@@ -101,6 +104,10 @@ export function EntregaDialog({
   const [aviso, setAviso] = useState<AvisoRemito | null>(null)
   const [avisoOk, setAvisoOk] = useState(false)
   const [imprimirPend, setImprimirPend] = useState(false)
+  // «Cambiar solo en este remito» a otro tipo que el resuelto: pide motivo (aviso de remito R/X, 03/12/2026)
+  const [avisoTipo, setAvisoTipo] = useState<{ texto: string; corto: string } | null>(null)
+  const [motivoTipo, setMotivoTipo] = useState("")
+  const [tipoOk, setTipoOk] = useState(false)
   const [enviando, setEnviando] = useState(false)
   const ahoraAbierto = useRef(Date.now())
   // Carga de planta (en prueba): control de receta "En la planta" y la orden a la cola de carga (carga-planta.md 19.2)
@@ -140,6 +147,7 @@ export function EntregaDialog({
       asentamiento: "",
     })
     setChoferTocado(false); setRemitoTocado(false); setCambiando(false); setErr(null); setAviso(null); setAvisoOk(false)
+    setAvisoTipo(null); setMotivoTipo(""); setTipoOk(false)
     setResuelto({ tipo: null, origen: null })
     setCargando(true)
     const sb = createClient()
@@ -196,12 +204,17 @@ export function EntregaDialog({
   const modoPlanta = !!enPlanta || (cargandoPlanta && puestoPorPlanta.get(planta.id) !== false)
 
   function elegirTipo(t: TipoRemito) {
-    const origen: OrigenTipo = sinDefinir ? "pregunta" : "manual"
+    // Elegir el mismo tipo que el resuelto vuelve a su origen: no queda «cambiado solo en este remito» (D8)
+    const vuelve = !sinDefinir && t === resuelto.tipo
+    const origen: OrigenTipo = sinDefinir ? "pregunta" : vuelve ? resuelto.origen! : "manual"
     setForm((f) => (f ? { ...f, tipo: t, origenTipo: origen, remito: remitoTocado ? f.remito : sugeridoDe(hist, t) } : f))
     setAviso(null); setAvisoOk(false); setErr(null)
+    setAvisoTipo(null); setMotivoTipo(""); setTipoOk(false)
+    if (vuelve) setCambiando(false)
   }
   function noCambiar() {
     setCambiando(false)
+    setAvisoTipo(null); setMotivoTipo(""); setTipoOk(false)
     if (resuelto.tipo) setForm((f) => (f ? { ...f, tipo: resuelto.tipo, origenTipo: resuelto.origen, remito: remitoTocado ? f.remito : sugeridoDe(hist, resuelto.tipo!) } : f))
   }
   function cambiarCamion(id: string) {
@@ -213,13 +226,27 @@ export function EntregaDialog({
     if (v) set({ m3: String(Math.min(Number(v.m3), falta)).replace(".", ",") })
   }
 
-  async function despachar(imprimir: boolean, avisoAceptado = avisoOk) {
+  /** El aviso del tipo cambiado a mano (otro que el resuelto), con las NP vigentes del pedido de otro comprobante. */
+  function avisoDelTipo(): { texto: string; corto: string } | null {
+    if (!form || form.origenTipo !== "manual" || !form.tipo || !resuelto.tipo || form.tipo === resuelto.tipo) return null
+    const comp = form.tipo === "R" ? "15" : "16"
+    const npNumeros = (np?.nps || [])
+      .filter((x) => VIGENTES.includes(x.estado) && x.numero && comprobanteDeNumero(x.numero) && comprobanteDeNumero(x.numero) !== comp)
+      .map((x) => x.numero as string)
+    const origen = resuelto.origen === "obra" || resuelto.origen === "cliente" || resuelto.origen === "dia" ? resuelto.origen : "pedido"
+    return avisoTipoDespacho({ resuelto: resuelto.tipo, origen, elegido: form.tipo, npNumeros })
+  }
+
+  async function despachar(imprimir: boolean, avisoAceptado = avisoOk, tipoAceptado = tipoOk) {
     if (!form || !p || enviando) return
     const ahora = Date.now()
     const enTaller = !!cam && (cam.e.clave === "taller" || cam.e.clave === "fuera")
     const repetido = !!form.tipo && remitoRepetido(hist, planta.id, form.tipo, form.remito)
     const e = validarEntrega(form, { falta, hayChoferes: choferes.some((c) => c.activo), camionEnTaller: enTaller, repetido, plantaNombre: planta.name, ahora })
     if (e) { setErr(e); setAviso(null); return }
+    // Tipo cambiado solo en este remito: antes del aviso del número, pide el motivo (queda en Actividad)
+    const avTipo = avisoDelTipo()
+    if (avTipo && !(tipoAceptado && motivoValido(motivoTipo))) { setErr(null); setAviso(null); setAvisoTipo(avTipo); setImprimirPend(imprimir); return }
     const av = avisosRemito(form.remito, planta.id, form.tipo!, hist, { planta: planta.name, otraPlanta: otraPlanta?.name, otraPlantaId: otraPlanta?.id })
     if (av && !avisoAceptado) { setErr(null); setAviso(av); setImprimirPend(imprimir); return }
     setErr(null)
@@ -239,6 +266,7 @@ export function EntregaDialog({
       }
       const payload = armarPayloadDespacho({
         plantId: planta.id, pedido: p, viajeId, form, usuario: currentUserName(), ahora, aviso: av && avisoAceptado ? av : null,
+        avisoTipo: avTipo ? `${avTipo.corto} · Motivo: ${motivoTipo.trim()}` : null,
       })
       const { data, error } = await sb.rpc("registrar_despacho", { p: payload })
       if (error) {
@@ -268,7 +296,7 @@ export function EntregaDialog({
       }
       toast({
         title: `Camión despachado · Remito ${tipo} ${form.remito.trim()}`,
-        description: `${cam?.patente || ""} sale con ${m3txt(m3n)} m³ · ${r.completo || restante <= 0.01 ? "Pedido completo" : `falta ${m3txt(restante)} m³`}${form.origenTipo === "pregunta" ? ` · ${TIPO_TEXTO[tipo]} queda para todo el día de ${p.clients?.name || "este cliente"}` : ""}${av && avisoAceptado ? " · aviso de remito aceptado (queda en Actividad)" : ""}`,
+        description: `${cam?.patente || ""} sale con ${m3txt(m3n)} m³ · ${r.completo || restante <= 0.01 ? "Pedido completo" : `falta ${m3txt(restante)} m³`}${form.origenTipo === "pregunta" ? ` · ${TIPO_TEXTO[tipo]} queda para todo el día de ${p.clients?.name || "este cliente"}` : ""}${(av && avisoAceptado) || avTipo ? " · aviso de remito aceptado (queda en Actividad)" : ""}`,
       })
       const url = `/api/remito/${r.id}?doc=remitox&fondo=0`
       if (ventana) ventana.location.href = url
@@ -483,6 +511,17 @@ export function EntregaDialog({
           </div>
 
           {err && <div className="rounded-lg bg-red-100 px-3 py-1.5 text-[13px] font-semibold text-red-800">{err}</div>}
+          {avisoTipo && !aviso && (
+            <div className="space-y-1.5 rounded-lg bg-amber-100 px-3 py-2 text-[13px] text-amber-900">
+              <div className="font-bold">⚠ {avisoTipo.texto}</div>
+              <div>Escribí por qué. Queda en Actividad.</div>
+              <CampoMotivo id="motivo-tipo-remito" value={motivoTipo} onChange={setMotivoTipo} ejemplo="Ej: el cliente pidió este camión sin factura" />
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button variant="outline" size="sm" className="h-[30px] bg-card" disabled={enviando} onClick={noCambiar}>Dejar {resuelto.tipo}</Button>
+                <Button size="sm" className="h-[30px] bg-amber-600 hover:bg-amber-700" disabled={enviando || !motivoValido(motivoTipo)} onClick={() => { setTipoOk(true); despachar(imprimirPend, avisoOk, true) }}>Sí, va {form.tipo}</Button>
+              </div>
+            </div>
+          )}
           {aviso && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-100 px-3 py-2 text-[13px] font-bold text-amber-900">
               <span>⚠ {aviso.texto}</span>

@@ -16,7 +16,11 @@ import { cargarNpSaldos, traerNpDeZomatik, type EleccionNp, type NpSaldo } from 
 import { MSJ_TRAER, fechaDelPedidoPorNp, fechaEntregaPasada, numeroCompleto, numeroNpTipeado, type CandidataFormula } from "@/lib/zomatik/np"
 import { NpElegirFormula } from "@/components/zomatik/np-elegir-formula"
 
-export type ProyectoAlta = { codigo: number; numero: string; obra: string | null; client_id: string; cliente: string; construction_site_id: string | null; saldo_m3: number | null; estimado: boolean }
+export type ProyectoAlta = {
+  codigo: number; numero: string; obra: string | null; client_id: string; cliente: string; construction_site_id: string | null; saldo_m3: number | null; estimado: boolean
+  /** R si el proyecto es PRO, X si es PRO2 (null = no se sabe): el pedido toma ese R/X (aviso de remito, 03/12/2026). */
+  remito?: "R" | "X" | null
+}
 
 const m3t = (n: number) => n.toLocaleString("es-AR", { maximumFractionDigits: 1 })
 const dia = (s: string | null) => (s ? new Date(s.length === 10 ? `${s}T12:00:00Z` : s).toLocaleDateString("es-AR", { day: "2-digit", month: "2-digit", timeZone: "America/Argentina/Buenos_Aires" }) : "")
