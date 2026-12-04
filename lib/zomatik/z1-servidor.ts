@@ -477,13 +477,16 @@ export async function controlarCambiosZ1(usuario: string, o: { dias?: string[]; 
 const PASOS_REMITO_GRABADO = ["grabar_remito", "verificar_remito", "buscar_remito"]
 
 /**
- * Los remitos que grabó (o pudo grabar) el sistema contra la NP: los "ok" (no los "a_mano") y los de OTRAS filas con un
- * número que quedaron después de Grabar (`PASOS_REMITO_GRABADO`, p. ej. un "revisar" de verificar_remito). Solo esos
- * no cuentan como hechos a mano. Un error de la base corta (la fila vuelve a "pendiente"): nunca se sigue sin saberlo.
+ * Los remitos que el sistema ya CONOCE de la NP: los que grabó (los "ok"), los de OTRAS filas con un número que quedaron
+ * después de Grabar (`PASOS_REMITO_GRABADO`, p. ej. un "revisar" de verificar_remito), los remitos a mano que ya cerraron
+ * otras filas (`remito_estado = 'a_mano'` con su número; a veces una lista "RM a, RM b": se parte) y los que la NP tenía al
+ * traerla (`remitos_previos`, 1b). Solo esos no cuentan como hechos a mano: un remito que no está en ninguno sigue
+ * frenando (regla del 10/11). (04/12, caso real: un remito a mano ya anotado en una fila cerraba como «a mano» todas las
+ * filas siguientes de esa NP, sin OF ni remito.) Un error de la base corta (la fila vuelve a "pendiente"): nunca se sigue sin saberlo.
  * NP con varios hormigones (03/12): los de TODAS sus hermanas (mismo código de Zomatik): el remito del H21 no frena el
  * del H30.
  */
-async function remitosNuestros(sb: SB, npId: string, filaId: string, o: { conAMano?: boolean } = {}): Promise<RemitoNuestro[]> {
+async function remitosNuestros(sb: SB, npId: string, filaId: string): Promise<RemitoNuestro[]> {
   type Fila = { remito_numero: string | null; remito_codigo: number | null; comprobante: "7" | "19" | null }
   const { data: np, error: en } = await sb.from("zomatik_np").select("id, zomatik_codigo").eq("id", npId).maybeSingle()
   if (en) throw en
@@ -497,14 +500,11 @@ async function remitosNuestros(sb: SB, npId: string, filaId: string, o: { conAMa
   const { data: pv, error: e3 } = await sb.from("zomatik_np").select("id, remitos_previos").in("id", ids)
   if (e3 && !faltaPrevios(e3)) throw e3
   if (!e3) for (const x of (pv as { remitos_previos?: string[] | null }[] | null) || []) previos.push(...(x.remitos_previos || []))
-  // Uso del mismo hormigón de la otra planta (04/12): los remitos a mano que ya cerraron OTRAS filas de la NP (cada uno ya
-  // cubrió sus m³) no son nuevos para esta. Para las demás NP sigue la regla del 10/11 (cualquier remito a mano frena)
+  // Los remitos a mano que ya cerraron OTRAS filas de la NP (y sus hermanas): cada uno ya cubrió sus m³, no son nuevos
   const aMano: string[] = []
-  if (o.conAMano) {
-    const { data: am, error: e4 } = await sb.from("zomatik_remitos").select("remito_numero").in("np_id", ids).eq("estado", "ok").eq("remito_estado", "a_mano").neq("id", filaId)
-    if (e4) throw e4
-    for (const x of (am as { remito_numero: string | null }[] | null) || []) aMano.push(...String(x.remito_numero || "").split(",").map((t) => t.trim()).filter(Boolean))
-  }
+  const { data: am, error: e4 } = await sb.from("zomatik_remitos").select("remito_numero").in("np_id", ids).eq("remito_estado", "a_mano").not("remito_numero", "is", null).neq("estado", "anulado").neq("id", filaId)
+  if (e4) throw e4
+  for (const x of (am as { remito_numero: string | null }[] | null) || []) aMano.push(...String(x.remito_numero || "").split(",").map((t) => t.trim()).filter(Boolean))
   return [
     ...[...((data as Fila[]) || []), ...((g as Fila[]) || [])].map((x) => ({ numero: x.remito_numero, codigo: x.remito_codigo, comprobante: x.comprobante })),
     ...[...new Set([...previos, ...aMano])].map((numero) => ({ numero, codigo: null })),
@@ -1001,8 +1001,7 @@ export async function procesarZ1(o: { usuario: string; inicio: number; pedidoId?
             continue
           }
           const propio: RemitoNuestro | null = cortadoRemito && r.remito_numero ? { numero: r.remito_numero, codigo: r.remito_codigo, comprobante: r.comprobante } : null
-          // Equivalente: los remitos a mano que ya cerraron OTRAS filas de esta NP también cuentan (no se vuelven a tomar)
-          const am = await dep.robot.remitoAManoEnNp(nav, { npCodigo: d.np.zomatik_codigo, nuestros: await remitosNuestros(sb, r.np_id!, r.id, { conAMano: equivalente }), propio })
+          const am = await dep.robot.remitoAManoEnNp(nav, { npCodigo: d.np.zomatik_codigo, nuestros: await remitosNuestros(sb, r.np_id!, r.id), propio })
           if (am.estado === "ilegible") {
             await terminar({ estado: "pendiente", mensaje: am.mensaje, paso: "comprobantes_np", reintentar: true }, r.of_estado === "ok" ? "remito" : "OF")
             continue
