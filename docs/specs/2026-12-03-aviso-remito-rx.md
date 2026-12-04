@@ -402,5 +402,8 @@ No se tocan los archivos de NP (`np-bloque.tsx`, `np-aviso-saldo.*`, `np-saldo-c
 1. La obra es aviso **suave** (sin motivo al guardar), como dice el pedido; la descarga y la bomba piden motivo.
 2. Lectura de 50 pedidos por obra y por cliente para sacar los 10 con cada dato (una consulta por cada uno en vez de
    una por dato). En una obra con muchos directos, el historial de «quién pone la bomba» puede tener menos de 10.
-3. El R/X **no** tiene caja al elegir (sigue solo al guardar, como pide «R/X sigue como está»).
+3. ~~El R/X no tiene caja al elegir.~~ **Cambiado a pedido del dueño (04/12):** el R/X también lleva la caja ámbar al
+   elegir (debajo de los botones R/X), con el mismo texto del aviso de guardado (sección 7; «confirmar» suma
+   « ¿Seguro?», «frena» va en negrita). Se recalcula al cambiar R/X, obra, cliente o la NP elegida (300 ms de espera,
+   mismas consultas con tope de 5 s; si fallan, no hay caja). El motivo se pide recién al guardar, como antes.
 4. La precarga no copia la empresa de bomba ni la fibra (eso lo hace «Repetir el último pedido de esta obra»).

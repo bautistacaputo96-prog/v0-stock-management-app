@@ -324,6 +324,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   const [motivoHabitual, setMotivoHabitual] = useState("")
   const habitualConfirmado = useRef<string | null>(null)
   const habitualAceptado = useRef<{ avisos: AvisoHabitual[]; motivo: string } | null>(null)
+  // R/X al elegir (04/12/2026): el mismo aviso del guardado, en una caja junto a los botones (sin motivo hasta guardar)
+  const [avisoRemitoVivo, setAvisoRemitoVivo] = useState<{ clave: string; aviso: AvisoRemitoPedido | null } | null>(null)
   // Formulario abierto en modo lectura (pedido ajeno sin permiso de editar)
   const soloLectura = !!editingDispatch && !ajustaPedido(editingDispatch)
   // Fase 2: viajes, solo para los usuarios con el interruptor de funciones nuevas
@@ -513,6 +515,22 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
         ...(cambios.bomba_la_pone === "cliente" ? { bomba_empresa_id: "" } : {}),
       }))
   }, [histObra, isDialogOpen, editingDispatch, form.construction_site_id]) // eslint-disable-line react-hooks/exhaustive-deps
+  // R/X al elegir (04/12/2026): se recalcula cuando cambian el R/X, la obra, el cliente o la NP elegida. Las mismas
+  // consultas del guardado (tope 5 s); si fallan, no hay caja. Solo se muestra si sigue siendo la misma combinación
+  const elegidoRxVivo = (form.remito_tipo || selectedSite?.remito_tipo || selectedClient?.remito_tipo || "") as "" | TipoRx
+  const claveRxViva = elegidoRxVivo ? claveAvisoRemito(elegidoRxVivo) : ""
+  useEffect(() => {
+    if (!isDialogOpen || soloLectura || !elegidoRxVivo || !form.client_id || !form.construction_site_id) { setAvisoRemitoVivo(null); return }
+    if (editingDispatch && !npEleccionLista) return // al editar, esperar la NP guardada
+    let vivo = true
+    const clave = claveRxViva
+    const t = setTimeout(() => {
+      buscarAvisoRemito(elegidoRxVivo).then((aviso) => { if (vivo) setAvisoRemitoVivo({ clave, aviso }) })
+    }, 300)
+    return () => { vivo = false; clearTimeout(t) }
+  }, [isDialogOpen, soloLectura, claveRxViva, npEleccionLista, npDialogo]) // eslint-disable-line react-hooks/exhaustive-deps
+  const avisoRxCaja = avisoRemitoVivo && avisoRemitoVivo.clave === claveRxViva ? avisoRemitoVivo.aviso : null
+
   // Lo leído de la obra y del cliente elegidos (undefined = todavía leyendo; null = falló)
   const filasObraHab = form.construction_site_id && histObra?.id === form.construction_site_id ? histObra.filas : undefined
   const filasClienteHab = form.client_id && histCliente?.id === form.client_id ? histCliente.filas : undefined
@@ -2043,6 +2061,11 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                       </Button>
                     ))}
                   </div>
+                  {avisoRxCaja && (
+                    <p className={cn("rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] text-amber-900", avisoRxCaja.nivel === "frena" && "font-semibold")}>
+                      ⚠ {avisoRxCaja.texto}{avisoRxCaja.nivel === "confirmar" ? " ¿Seguro?" : ""}
+                    </p>
+                  )}
                 </div>
                 <div className="space-y-1 md:col-span-2">
                   <Label>Descarga *</Label>
