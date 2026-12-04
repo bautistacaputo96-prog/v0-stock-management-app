@@ -479,7 +479,8 @@ export function NpBloque({
   ) : null
   // «Ojo: este cliente tiene saldo a favor en Zomatik» (04/12): con «NP nueva» si hay NP pendientes; con «Traer NP de
   // Zomatik», siempre. Abre el panel
-  const alertaSaldo = clientId && !verSaldo && (valor.tipo === "nueva" || valor.tipo === "saldo") && !(estado && !estado.entra) ? (
+  // En el alta la alerta va arriba, en «¿Qué NP?» (una sola); acá, al editar
+  const alertaSaldo = !alta && clientId && !verSaldo && (valor.tipo === "nueva" || valor.tipo === "saldo") && !(estado && !estado.entra) ? (
     <NpAlertaSaldo clientId={clientId} siempre={valor.tipo === "saldo"} deshabilitado={deshabilitado} onVer={() => setVerSaldo(true)} />
   ) : null
   const botonVincular = puedeVincular && !soloLectura ? (
