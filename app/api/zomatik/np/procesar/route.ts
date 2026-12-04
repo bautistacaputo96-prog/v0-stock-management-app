@@ -20,6 +20,7 @@ import { hoyAR } from "@/lib/zomatik/np"
 import { controlarCambiosZ1, prepararOfSueltas, procesarZ1 } from "@/lib/zomatik/z1-servidor"
 import { procesarEdiciones } from "@/lib/zomatik/edicion-servidor"
 import { ultimosDias } from "@/lib/zomatik/z1"
+import { procesarRemitosAridos } from "@/lib/zomatik/remito-aridos-servidor"
 
 export const dynamic = "force-dynamic"
 export const maxDuration = 60
@@ -58,7 +59,15 @@ async function correr(usuario: string, frenar: boolean, inicio: number) {
     } catch (e) {
       console.error("[zomatik-z1] pasada", (e as Error)?.message)
     }
-    return NextResponse.json({ ok: true, pasada, proceso, ediciones, z1 })
+    // Remito de las salidas de áridos (docs/specs/2026-12-03-np-aridos.md, fase 2): con su llave apagada (o sin su
+    // migración) no hace nada; un error acá no cambia la pasada.
+    let aridos: unknown = null
+    try {
+      aridos = await procesarRemitosAridos({ usuario, inicio })
+    } catch (e) {
+      console.error("[zomatik-np-aridos] remitos", (e as Error)?.message)
+    }
+    return NextResponse.json({ ok: true, pasada, proceso, ediciones, z1, aridos })
   } catch (e) {
     if (faltaMigracion(e)) return NextResponse.json({ ok: false, sinMigracion: true })
     throw e

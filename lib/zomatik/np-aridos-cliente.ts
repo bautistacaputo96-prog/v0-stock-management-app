@@ -108,9 +108,12 @@ export async function cerrarNpArido(npId: string, motivo: string): Promise<{ ok:
 export async function registrarSalidaArido(p: {
   np_id: string; plant_id: string; fecha: string; patente: string; notes: string; created_by: string; usuario: string
   supera_confirmado: boolean; renglones: { renglon_id: string; toneladas: number }[]
-}): Promise<{ ok: true } | { ok: false; supera: boolean; error: string }> {
-  const { error } = await createClient().rpc("registrar_salida_arido" as never, { p } as never)
-  if (!error) return { ok: true }
+}): Promise<{ ok: true; salidaId: string | null; remitir: boolean } | { ok: false; supera: boolean; error: string }> {
+  const { data, error } = await createClient().rpc("registrar_salida_arido" as never, { p } as never)
+  if (!error) {
+    const d = (data ?? {}) as { salida_id?: string; remitir?: boolean }
+    return { ok: true, salidaId: d.salida_id ?? null, remitir: d.remitir === true }
+  }
   const m = String((error as { message?: string }).message || "")
   return { ok: false, supera: m.includes("SUPERA_NP"), error: m || "No se pudo registrar la salida" }
 }
@@ -121,4 +124,14 @@ export async function anularSalidaArido(p: { salida_id: string; motivo: string; 
   if (error) return { ok: false, error: String((error as { message?: string }).message || "No se pudo anular") }
   const sin = (data as { sin_devolver?: unknown } | null)?.sin_devolver
   return { ok: true, sinDevolver: Array.isArray(sin) ? sin.map(String) : [] }
+}
+
+/** «Remitir ahora» (fase 2): el robot remite la salida después de responder. También se llama al registrarla. */
+export async function remitirSalidaArido(salidaId: string): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const { status, j } = await post({ accion: "remitir", salida_id: salidaId }, 20_000)
+    return status === 200 && j?.ok ? { ok: true } : { ok: false, error: (j?.error as string) || `Error ${status}` }
+  } catch {
+    return { ok: false, error: MSJ_TRAER.sin_conexion }
+  }
 }

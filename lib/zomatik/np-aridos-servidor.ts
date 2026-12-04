@@ -66,6 +66,8 @@ export type SalidaAridoVista = {
   id: string; fecha: string; patente: string | null; supera_np: boolean; created_by: string | null; created_at: string
   anulada_at: string | null; anulada_motivo: string | null
   renglones: { renglon_id: string; material: string; toneladas: number; precio_t?: number | null }[]
+  /** El remito en Zomatik (fase 2; sin su migración no viene). Sin montos. */
+  remito_estado?: string | null; remito_numero?: string | null; mensaje?: string | null; paso?: string | null
 }
 export type NpAridoVista = {
   id: string; numero: string; zomatik_codigo: number; plant_id: string; client_id: string | null; cliente: string | null
@@ -81,7 +83,11 @@ type RenglonDB = { id: string; np_id: string; articulo_codigo: number; articulo_
 type SalidaDB = {
   id: string; np_id: string; fecha: string; patente: string | null; supera_np: boolean; created_by: string | null; created_at: string
   anulada_at: string | null; anulada_motivo: string | null
+  remito_estado?: string | null; remito_numero?: string | null; mensaje?: string | null; paso?: string | null
 }
+const COLUMNAS_SALIDA_VISTA = "id, np_id, fecha, patente, supera_np, created_by, created_at, anulada_at, anulada_motivo"
+/** Con la migración del remito (fase 2). Sin ella (42703), las de la fase 1. */
+const COLUMNAS_SALIDA_REMITO = `${COLUMNAS_SALIDA_VISTA}, remito_estado, remito_numero, mensaje, paso`
 type SalidaRenglonDB = { salida_id: string; renglon_id: string; kg: number | string; precio_t: number | string | null }
 
 const COLUMNAS_NP_ARIDO = "id, plant_id, client_id, cliente_nombre, numero, zomatik_codigo, tipo, proyecto_codigo, fecha_zomatik, estado, created_at"
@@ -94,14 +100,16 @@ export const DIAS_SALIDAS_RECIENTES = 7
 async function vistas(sb: SB, nps: NpDB[], conPrecio: boolean): Promise<NpAridoVista[]> {
   if (!nps.length) return []
   const ids = nps.map((n) => n.id)
-  const [rg, sl] = await Promise.all([
+  const salidasDe = (cols: string) => sb.from("zomatik_np_arido_salida").select(cols).in("np_id", ids).order("created_at", { ascending: false })
+  let [rg, sl] = await Promise.all([
     sb.from("zomatik_np_arido_renglon").select("id, np_id, articulo_codigo, articulo_nombre, material_id, toneladas, precio_t").in("np_id", ids),
-    sb.from("zomatik_np_arido_salida").select("id, np_id, fecha, patente, supera_np, created_by, created_at, anulada_at, anulada_motivo").in("np_id", ids).order("created_at", { ascending: false }),
+    salidasDe(COLUMNAS_SALIDA_REMITO),
   ])
+  if (sl.error && (sl.error as { code?: string }).code === "42703") sl = await salidasDe(COLUMNAS_SALIDA_VISTA)
   if (rg.error) throw rg.error
   if (sl.error) throw sl.error
   const renglones = (rg.data as RenglonDB[] | null) || []
-  const salidas = (sl.data as SalidaDB[] | null) || []
+  const salidas = (sl.data as unknown as SalidaDB[] | null) || []
   let sr: SalidaRenglonDB[] = []
   if (salidas.length) {
     const r = await sb.from("zomatik_np_arido_salida_renglon").select("salida_id, renglon_id, kg, precio_t").in("salida_id", salidas.map((s) => s.id))
@@ -139,6 +147,7 @@ async function vistas(sb: SB, nps: NpDB[], conPrecio: boolean): Promise<NpAridoV
       .map((s) => ({
         id: s.id, fecha: s.fecha, patente: s.patente, supera_np: s.supera_np, created_by: s.created_by, created_at: s.created_at,
         anulada_at: s.anulada_at, anulada_motivo: s.anulada_motivo,
+        ...(s.remito_estado !== undefined ? { remito_estado: s.remito_estado ?? null, remito_numero: s.remito_numero ?? null, mensaje: s.mensaje ?? null, paso: s.paso ?? null } : {}),
         renglones: sr.filter((x) => x.salida_id === s.id).map((x) => {
           const g = renglonPorId.get(x.renglon_id)
           return { renglon_id: x.renglon_id, material: (g && nombres.get(g.material_id)) || g?.articulo_nombre || "", toneladas: r3(num(x.kg) / 1000), ...(conPrecio ? { precio_t: numONull(x.precio_t) } : {}) }
@@ -360,6 +369,8 @@ async function leerYRegistrar(
     p: {
       plant_id: o.planta.id, client_id: clientId, cliente_zomatik: codCliente, cliente_nombre: filaZ.cliente || null, numero, zomatik_codigo: filaZ.codigo,
       tipo: ev.proyecto ? "proyecto" : "nueva", proyecto_codigo: ev.proyecto, fecha_zomatik: fecha, created_by: o.usuario,
+      // Los remitos que ya tenía (fase 2: no son "a mano" de una salida). Sin leer los comprobantes: nulo (no se sabe)
+      remitos_previos: leida.comprobantes ? leida.comprobantes.remitos.map((x) => x.numero) : null,
       renglones: ev.renglones.map((r) => ({ articulo_codigo: r.articuloCodigo, articulo_nombre: r.articuloNombre, material_id: r.material_id, toneladas: r.toneladas, precio_t: r.precio_t })),
     },
   })

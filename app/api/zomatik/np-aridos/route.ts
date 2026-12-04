@@ -12,14 +12,17 @@
  *   POST { accion: "vincular", material_id, plant_id, articulo_codigo (null = quitar), reemplazar?, mover?, motivo? }
  *        (materia_prima.editar) Nunca pisa sin aviso: 409 { motivo: "reemplaza" | "en_otro" } pide confirmación.
  *   POST { accion: "cerrar", np_id, motivo }                          (despacho.cargar) «No se entrega más».
+ *   POST { accion: "remitir", salida_id }                             (despacho.cargar) «Remitir ahora» (fase 2): la salida
+ *        frenada antes de grabar (o recién registrada) vuelve a 'pendiente' y el robot la remite después de responder.
  *
  * La salida y su anulación las llama el navegador directo a la base (registrar_salida_arido / anular_salida_arido).
  */
-import { NextResponse } from "next/server"
+import { NextResponse, after } from "next/server"
 import { esErrorDeConfiguracion, exigirSesion, respuestaError, respuestaModoLocal } from "@/lib/auth/servidor"
 import { puedeCon } from "@/lib/permisos"
 import { avisarFallaInesperada } from "@/lib/zomatik/np-servidor"
 import { MSJ_ARIDOS } from "@/lib/zomatik/np-aridos"
+import { procesarRemitosAridos, remitirAhora } from "@/lib/zomatik/remito-aridos-servidor"
 import { cerrarNpArido, faltaMigracionAridos, npsAridoAbiertas, traerNpArido, vincularMaterial, vinculosDePlanta } from "@/lib/zomatik/np-aridos-servidor"
 
 export const dynamic = "force-dynamic"
@@ -97,6 +100,18 @@ export async function POST(req: Request) {
         if (faltaMigracionAridos(e)) return NextResponse.json({ ok: false, error: MSJ_ARIDOS.falta_migracion }, { status: 409 })
         throw e
       }
+    }
+
+    if (accion === "remitir") {
+      if (!puedeCon(u, "despacho", "cargar")) return NextResponse.json({ ok: false, error: "Es de Despacho." }, { status: 403 })
+      const salidaId = typeof body?.salida_id === "string" ? body.salida_id : ""
+      if (!UUID.test(salidaId)) return NextResponse.json({ ok: false, error: "Faltan datos" }, { status: 400 })
+      const out = await remitirAhora({ salidaId, usuario: u.name })
+      if (!out.ok) return NextResponse.json(out, { status: out.status })
+      const inicio = Date.now()
+      // El robot, después de responder (con el turno; si está ocupado, la toma la próxima pasada)
+      after(() => procesarRemitosAridos({ usuario: u.name, inicio, salidaId }).then(() => {}, (e) => console.error("[zomatik-np-aridos] remitir", salidaId, (e as Error)?.message)))
+      return NextResponse.json({ ok: true })
     }
 
     if (accion !== "traer") return NextResponse.json({ ok: false, error: "Faltan datos" }, { status: 400 })

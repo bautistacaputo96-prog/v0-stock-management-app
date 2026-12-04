@@ -20,8 +20,9 @@ import { CampoMotivo, motivoValido } from "@/components/motivo"
 import { usePermisos, currentUserName } from "@/lib/current-user"
 import { MSJ_TRAER } from "@/lib/zomatik/np"
 import { MSJ_ARIDOS, materialRepetido, superaQueda, tTxt, toneladasTipeadas, type SinVincular } from "@/lib/zomatik/np-aridos"
+import { MSJ_REMITO_ARIDOS, PASOS_ANTES_DE_GRABAR } from "@/lib/zomatik/remito-aridos"
 import {
-  anularSalidaArido, cargarNpsArido, cerrarNpArido, traerNpArido, vincularMaterialArido, type MaterialElegible, type NpAridoVista,
+  anularSalidaArido, cargarNpsArido, cerrarNpArido, remitirSalidaArido, traerNpArido, vincularMaterialArido, type MaterialElegible, type NpAridoVista,
 } from "@/lib/zomatik/np-aridos-cliente"
 
 const fechaCorta = (iso: string | null) =>
@@ -63,6 +64,7 @@ export function NpAridosBloque({
   const [vinculando, setVinculando] = useState(false)
   const [anulando, setAnulando] = useState<{ id: string; motivo: string; enviando: boolean } | null>(null)
   const [cerrando, setCerrando] = useState<{ motivo: string; enviando: boolean } | null>(null)
+  const [remitiendo, setRemitiendo] = useState<string | null>(null)
 
   const recargar = useCallback(async (elegidaId?: string | null) => {
     const r = await cargarNpsArido(plantId)
@@ -151,6 +153,21 @@ export function NpAridosBloque({
     setAnulando(null)
     setEstado({ tono: r.sinDevolver?.length ? "ambar" : "gris", texto: MSJ_ARIDOS.anulada(r.sinDevolver || []) })
     recargar(np.id)
+  }
+
+  /** «Remitir ahora» (fase 2): el robot la remite después de responder; se recarga en unos segundos. */
+  async function remitir(salidaId: string) {
+    if (!np) return
+    setRemitiendo(salidaId)
+    const r = await remitirSalidaArido(salidaId)
+    setRemitiendo(null)
+    if (!r.ok) {
+      setEstado({ tono: "ambar", texto: r.error || "No se pudo remitir." })
+      return
+    }
+    setEstado({ tono: "gris", texto: "Remitiendo en Zomatik…" })
+    const id = np.id
+    setTimeout(() => { recargar(id) }, 15_000)
   }
 
   async function cerrar() {
@@ -319,6 +336,18 @@ export function NpAridosBloque({
                       <Button type="button" size="sm" variant="ghost" className="h-6 px-2 text-xs text-destructive" onClick={() => setAnulando({ id: s.id, motivo: "", enviando: false })}>Anular</Button>
                     ) : null}
                   </div>
+                  {MSJ_REMITO_ARIDOS.estado(s) && (
+                    <div className="mt-0.5 flex flex-wrap items-center justify-between gap-2">
+                      <span className={cn(s.remito_estado === "ok" ? "text-green-700" : s.remito_estado === "revisar" || s.remito_estado === "error" ? "text-amber-700" : "text-muted-foreground")}>
+                        {MSJ_REMITO_ARIDOS.estado(s)}
+                      </span>
+                      {!s.anulada_at && puede("despacho", "cargar") && (s.remito_estado === "error" || s.remito_estado === "pendiente" || (s.remito_estado === "revisar" && PASOS_ANTES_DE_GRABAR.includes(s.paso || "inicio"))) && (
+                        <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs" disabled={remitiendo === s.id} onClick={() => remitir(s.id)}>
+                          {remitiendo === s.id ? <Loader2 className="h-3 w-3 animate-spin" /> : "Remitir ahora"}
+                        </Button>
+                      )}
+                    </div>
+                  )}
                   {anulando?.id === s.id && (
                     <div className="mt-1 grid gap-1">
                       <CampoMotivo id={`motivo-${s.id}`} value={anulando.motivo} onChange={(v) => setAnulando({ ...anulando, motivo: v })} ejemplo="Ej: se cargó dos veces" />
