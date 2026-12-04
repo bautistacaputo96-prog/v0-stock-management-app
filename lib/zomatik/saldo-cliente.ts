@@ -11,7 +11,7 @@
  *
  * El reporte no trae precios (renglón: código, descripción, cantidad, entregados, diferencia): nada de montos acá.
  */
-import { numeroNormalizado, esSerieRebucret, queryLatin1 } from "@/lib/zomatik/np"
+import { numeroNormalizado, numeroZomatik, esSerieRebucret, queryLatin1 } from "@/lib/zomatik/np"
 import { sinComentarios, textoCelda } from "@/lib/zomatik/parseo"
 import { sinSufijoPlanta } from "@/lib/formulas-nombre"
 
@@ -39,13 +39,15 @@ export function cuerpoPendDet(o: { idcliente: number; cliente: string }): string
 
 export type RenglonPendDet = { codigo: string; nombre: string; cantidad: number; entregado: number; pendiente: number }
 export type NpPendDet = {
-  /** "NP 0001-00001051" / "NP2 0001-00002086" */
+  /** "NP 0001-00004101" / "NP2 0001-00004190" */
   numero: string
   comprobante: "15" | "16"
   /** AAAA-MM-DD (o null) */
   fecha: string | null
   fechaEntrega: string | null
-  /** Los remitos que ya tiene la NP en Zomatik, como "RM 0001-00002178" (del encabezado). */
+  /** «Sucursal: …» del encabezado (null si no lo dice). */
+  sucursal: string | null
+  /** Los remitos que ya tiene la NP en Zomatik, como "RM 0001-00003178" (del encabezado). */
   remitos: string[]
   renglones: RenglonPendDet[]
 }
@@ -53,27 +55,24 @@ export type NpPendDet = {
 /** Lo que no se entiende del reporte: "formato" con el paso y el largo (nunca el HTML, que puede tener datos). */
 const formato = (m: string, html: string) => Object.assign(new Error(`PEND ENT DET: ${m}`), { codigo: "formato", paso: "pend_det", largo: String(html ?? "").length })
 
-/** Filas más internas de la página, cada una con el texto de sus celdas (Zomatik arma el layout con tablas anidadas). */
-function filasDe(html: string): string[][] {
-  const out: string[][] = []
-  for (const tr of sinComentarios(html).match(/<tr\b(?:(?!<tr\b)[\s\S])*?<\/tr>/gi) || []) {
-    const celdas = (tr.match(/<t[dh]\b[^>]*>[\s\S]*?<\/t[dh]>/gi) || []).map(textoCelda)
-    if (celdas.some((c) => c !== "")) out.push(celdas)
-  }
-  return out
+/** Las filas de UNA tabla (sin las tablas anidadas), cada una con el texto de TODAS sus celdas (también las vacías). */
+function filasDeTabla(tabla: string): string[][] {
+  return (tabla.match(/<tr\b(?:(?!<tr\b)[\s\S])*?<\/tr>/gi) || []).map((tr) => (tr.match(/<t[dh]\b[^>]*>[\s\S]*?<\/t[dh]>/gi) || []).map(textoCelda))
 }
 
-/** "63" / "63,5" / "1.234,50" / "12.5" → número; null si no es un número. */
+/** Las tablas sin otras tablas adentro, en orden (Zomatik arma el layout con tablas anidadas). */
+const tablasDe = (html: string) => sinComentarios(html).match(/<table\b(?:(?!<table\b)[\s\S])*?<\/table>/gi) || []
+
+/** Una celda numérica del reporte con `numeroZomatik` (punto decimal; coma decimal con punto de miles); null si no es un número. */
 export function cantidadPendDet(s: string): number | null {
   const t = String(s ?? "").trim()
   if (!/^-?[\d.,]+$/.test(t)) return null
-  const n = Number(t.includes(",") ? t.replace(/\./g, "").replace(",", ".") : /^-?\d{1,3}(\.\d{3})+$/.test(t) ? t.replace(/\./g, "") : t)
-  return Number.isFinite(n) ? n : null
+  return numeroZomatik(t)
 }
 
 const fechaIso = (dd: string, mm: string, aaaa: string) => `${aaaa}-${mm.padStart(2, "0")}-${dd.padStart(2, "0")}`
 
-/** "RM 1-2178" → "RM 0001-00002178" (RM2 igual). */
+/** "RM 1-3401" → "RM 0001-00003401" (RM2 igual). */
 function remitoNormal(t: string): string | null {
   const m = t.match(/^(RM2?)\s*(\d{1,4}\s*-\s*\d{1,8})$/i)
   if (!m) return null
@@ -81,54 +80,65 @@ function remitoNormal(t: string): string | null {
   return n ? `${m[1].toUpperCase()} ${n}` : null
 }
 
+const sinTildes = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim()
+
+/** La sucursal de REBUCRET como la escribe el encabezado («Sucursal: REBUCRET»). */
+export const esSucursalRebucret = (s: string | null) => s === null || sinTildes(s) === "rebucret"
+
 /**
- * PEND ENT DET → las NP pendientes con sus renglones. Forma (relevada por el dueño el 04/12): una fila de encabezado por
- * NP («NP 0001-00001051, Fecha: 23/04/2026, CLIENTE, , , F.Entrega: …, RM 1-2178 | …») y las filas de artículo que la
- * SIGUEN son suyas («10090014 H30-620-10 C (HUD) 63 48 15»: código, descripción, cantidad, entregados, diferencia), hasta
- * el próximo encabezado o «Total: N». Tira "formato" si: un renglón viene antes del primer encabezado, un encabezado no
- * tiene renglones, un renglón tiene números ilegibles o que no cierran (cantidad − entregados ≠ diferencia), la página
- * dice que sigue en otra (paginado) o no se ve el reporte.
+ * PEND ENT DET → las NP pendientes con sus renglones. Forma REAL (verificada el 04/12): la tabla de datos es la ÚLTIMA de
+ * la página. Su fila de títulos tiene 13 celdas con vacías intercaladas («Codigo», "", «Descripcion», "", «Cantidad», "",
+ * «Entregados», "", «Diferencia», "", «Stock», "", «Espera»): las columnas se ubican por esa fila. Cada NP es una fila
+ * de 2 celdas con todo el texto en la primera («NP 0001-…, Fecha: dd/mm/aaaa, CLIENTE, …, F.Entrega: …, Sucursal: …,
+ * RM 1-3401 | …»); sus renglones son las filas que la SIGUEN, con el código en «Codigo»; entre bloques hay filas vacías;
+ * la última es «Total:» (en cualquier celda). Tira "formato" si: no está la fila de títulos, un renglón viene antes del
+ * primer encabezado, un encabezado no tiene renglones, un número no se entiende o no cierra (cantidad − entregados ≠
+ * diferencia), o la página dice que sigue en otra (paginado). Un cliente sin NP: la tabla con los títulos y el total.
  */
 export function parsearPendDet(html: string): { nps: NpPendDet[] } {
   const h = String(html ?? "")
   if (/[?&]pagina=\d+/i.test(h) || />\s*Siguiente\b/i.test(h)) throw formato("el reporte tiene más de una página", h)
+  const tablas = tablasDe(h)
+  const filas = tablas.length ? filasDeTabla(tablas[tablas.length - 1]) : []
+  const iTit = filas.findIndex((f) => f.some((c) => sinTildes(c) === "codigo") && f.some((c) => sinTildes(c) === "diferencia"))
+  if (iTit < 0) throw formato("no está la fila de títulos de la tabla", h)
+  const tit = filas[iTit].map(sinTildes)
+  const col = { codigo: tit.indexOf("codigo"), nombre: tit.indexOf("descripcion"), cantidad: tit.indexOf("cantidad"), entregado: tit.indexOf("entregados"), pendiente: tit.indexOf("diferencia") }
+  if (Object.values(col).some((i) => i < 0)) throw formato("faltan columnas en los títulos", h)
   const nps: NpPendDet[] = []
   let actual: NpPendDet | null = null
-  let total = false
-  for (const celdas of filasDe(h)) {
+  for (const celdas of filas.slice(iTit + 1)) {
     const llenas = celdas.filter((c) => c !== "")
-    const junto = llenas.join(", ")
-    if (/^Total\s*:/i.test(llenas[0] || "")) {
-      total = true
-      break
-    }
-    const enc = junto.match(/^(NP2?)\s+(\d{1,4}\s*-\s*\d{1,8})\b/i)
+    if (!llenas.length) continue
+    if (llenas.some((c) => /^Total\s*:?$/i.test(c) || /^Total\s*:/i.test(c))) break
+    const primera = celdas[0] || ""
+    const enc = primera.match(/^(NP2?)\s+(\d{1,4}\s*-\s*\d{1,8})\b/i)
     if (enc) {
       if (actual && !actual.renglones.length) throw formato(`la ${actual.numero} no tiene renglones`, h)
+      const junto = llenas.join(", ")
       const n = numeroNormalizado(enc[2])!
       const f = junto.match(/(?:^|[\s,])Fecha:\s*(\d{1,2})\/(\d{1,2})\/(\d{4})/i)
       const fe = junto.match(/F\.\s*Entrega:\s*(\d{1,2})\/(\d{1,2})\/(\d{4})/i)
+      const suc = junto.match(/Sucursal:\s*([^,|]+?)\s*(?=,|\||$)/i)
       const remitos = [...junto.matchAll(/\bRM2?\s*\d{1,4}\s*-\s*\d{1,8}/gi)].map((m) => remitoNormal(m[0])).filter((x): x is string => !!x)
       const pref = enc[1].toUpperCase() as "NP" | "NP2"
-      actual = { numero: `${pref} ${n}`, comprobante: pref === "NP2" ? "16" : "15", fecha: f ? fechaIso(f[1], f[2], f[3]) : null, fechaEntrega: fe ? fechaIso(fe[1], fe[2], fe[3]) : null, remitos: [...new Set(remitos)], renglones: [] }
+      actual = {
+        numero: `${pref} ${n}`, comprobante: pref === "NP2" ? "16" : "15", fecha: f ? fechaIso(f[1], f[2], f[3]) : null, fechaEntrega: fe ? fechaIso(fe[1], fe[2], fe[3]) : null,
+        sucursal: suc ? suc[1].trim() : null, remitos: [...new Set(remitos)], renglones: [],
+      }
       nps.push(actual)
       continue
     }
-    // ¿Renglón? Empieza con el código del artículo (solo dígitos) y termina en tres números
-    const primero = llenas[0] || ""
-    if (!/^\d{5,}(\s|$)/.test(primero)) continue
-    if (llenas.length < 4 && !/^\d{5,}\s+\S/.test(primero)) continue
-    const nums = llenas.slice(-3).map(cantidadPendDet)
-    if (nums.some((x) => x === null)) throw formato("un renglón tiene números que no se entienden", h)
+    const codigo = (celdas[col.codigo] || "").trim()
+    if (!/^\d{4,}$/.test(codigo)) throw formato("una fila no es ni encabezado de NP ni renglón", h)
     if (!actual) throw formato("hay un renglón antes del primer encabezado de NP", h)
+    const nums = [col.cantidad, col.entregado, col.pendiente].map((i) => cantidadPendDet(celdas[i] ?? ""))
+    if (nums.some((x) => x === null)) throw formato("un renglón tiene números que no se entienden", h)
     const [cantidad, entregado, pendiente] = nums as number[]
     if (Math.abs(cantidad - entregado - pendiente) > 0.01) throw formato("en un renglón la cantidad menos lo entregado no da la diferencia", h)
-    const texto = llenas.slice(0, -3).join(" ").trim()
-    const codigo = texto.match(/^\d+/)![0]
-    actual.renglones.push({ codigo, nombre: texto.slice(codigo.length).trim(), cantidad, entregado, pendiente })
+    actual.renglones.push({ codigo, nombre: (celdas[col.nombre] || "").trim(), cantidad, entregado, pendiente })
   }
   if (actual && !actual.renglones.length) throw formato(`la ${actual.numero} no tiene renglones`, h)
-  if (!nps.length && !total && !/Diferencia|Entregad/i.test(h)) throw formato("no se ve el reporte", h)
   return { nps }
 }
 
@@ -169,6 +179,7 @@ export function equivalentesDe<F extends FormulaEquiv>(f: FormulaEquiv | null | 
 
 export type EstadoSaldo =
   | "sirve" | "en_sistema" | "equivalente" | "otro_hormigon" | "otra_planta" | "solo_bombeo" | "con_remitos" | "otro_remito" | "sin_pendiente" | "renglon_doble" | "sin_formula"
+  | "cerrada"
 
 /** Una NP del saldo del cliente, lista para la pantalla (sin montos). */
 export type NpSaldoCliente = {
@@ -222,6 +233,7 @@ export const MSJ_SALDO = {
   con_remitos_sirve: "tiene remitos de antes",
   otro_remito: (deLaNp: "R" | "X") => (deLaNp === "X" ? "Es NP2 (remito X) y el pedido es R." : "Es NP (remito R) y el pedido es X."),
   sin_pendiente: "No le quedan m³ pendientes de ese hormigón.",
+  cerrada: "En el sistema está para devolver o ya se devolvió: no se usa.",
   renglon_doble: (articulo: string) => `Tiene dos renglones de ${articulo}: se usa a mano.`,
   sin_formula: "Elegí la fórmula del pedido para usar el saldo.",
   usar_todo: (m3: number) => `Usar todo el saldo (${m3t(m3)} m³)`,
@@ -281,13 +293,20 @@ export function clasificarSaldo(o: {
       continue
     }
     // ¿Ya está en el sistema con el mismo hormigón (o el equivalente)? Se muestra lo libre del sistema
-    const filas = o.enSistema.filter((x) => numeroNormalizado(x.numero) === numeroNormalizado(np.numero) && x.estado === "ok" && x.saldo_decision !== "cerrada" && x.saldo_decision !== "devolver")
+    const todasFilas = o.enSistema.filter((x) => numeroNormalizado(x.numero) === numeroNormalizado(np.numero) && x.estado === "ok")
+    const filas = todasFilas.filter((x) => x.saldo_decision !== "cerrada" && x.saldo_decision !== "devolver")
     const delArticulo = (fId: string | null) => {
       const f = o.formulas.find((y) => y.id === fId)
       return f?.zomatik_articulo_codigo ? Number(f.zomatik_articulo_codigo) : null
     }
     const mismo = filas.find((x) => delArticulo(x.formula_id) === Number(formula.zomatik_articulo_codigo))
     const eqFila = mismo ? null : filas.find((x) => equivs.some((e) => Number(e.zomatik_articulo_codigo) === delArticulo(x.formula_id)))
+    // Para devolver o devuelta en el sistema (del mismo hormigón o el equivalente): no se usa, aunque Zomatik la muestre pendiente
+    const cerrada = !mismo && !eqFila ? todasFilas.find((x) => x.saldo_decision === "cerrada" || x.saldo_decision === "devolver") : null
+    if (cerrada && [formula, ...equivs].some((f) => Number(f.zomatik_articulo_codigo) === delArticulo(cerrada.formula_id))) {
+      fila("cerrada", MSJ_SALDO.cerrada, { np_id: cerrada.np_id })
+      continue
+    }
     if (o.pedido.remito && o.pedido.remito !== remito && (mismo || eqFila || hormigon.some((r) => r.codigo === String(formula.zomatik_articulo_codigo) || equivs.some((e) => String(e.zomatik_articulo_codigo) === r.codigo)))) {
       fila("otro_remito", MSJ_SALDO.otro_remito(remito))
       continue

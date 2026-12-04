@@ -1641,7 +1641,11 @@ export function evaluarNpTraida(e: NpLeidaTraer & { pedido: PedidoTraer; remitos
   let previos: { remitos: string[]; entregado: number } | null = null
   if (comprobantes.remitos.length) {
     const del = pedido.articulo ? e.previos?.[String(pedido.articulo.codigo ?? "").trim()] : undefined
-    if (!del) return no("con_remitos", MSJ_TRAER.con_remitos(comprobantes.remitos.map((r) => r.numero)))
+    // El reporte tiene que cerrar con la NP leída: lo pendiente no pasa la cantidad del renglón y entregado + pendiente =
+    // cantidad. Si no (otra NP, el reporte desactualizado, un renglón cambiado), como siempre: no se trae
+    const cantidad = m3
+    const cierra = !!del && cantidad !== null && del.pendiente <= cantidad + TOL && Math.abs(del.entregado + del.pendiente - cantidad) <= 0.01
+    if (!del || !cierra) return no("con_remitos", MSJ_TRAER.con_remitos(comprobantes.remitos.map((r) => r.numero)))
     previos = { remitos: comprobantes.remitos.map((r) => r.numero), entregado: r3(del.entregado) }
     m3 = r3(del.pendiente)
   }

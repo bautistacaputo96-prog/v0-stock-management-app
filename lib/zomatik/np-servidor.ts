@@ -982,7 +982,9 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
   // artículo y planta, y al final el mismo hormigón de la otra planta), de la más vieja a la más nueva, sin las
   // descartadas y del mismo R/X. Cada una revalidada. Recién después, NP nueva / adicional
   let saldoNps: { id: string; libre: number; equivalente: boolean }[] | null = null
-  if (el.tipo === "saldo" && ped.formula_id && ped.status !== "cancelled" && ped.status !== "completed") {
+  // (en la pasada, con el pedido ya cubierto por lo que usa, no se arma: no hace falta)
+  const cubiertoUsos = usos.reduce((t, u) => t + (Number(u.m3) || 0), 0)
+  if (el.tipo === "saldo" && ped.formula_id && ped.status !== "cancelled" && ped.status !== "completed" && Number(ped.quantity_m3) > cubiertoUsos + 0.001) {
     const lista: { id: string; libre: number; equivalente: boolean }[] = []
     if (saldoElegida && "libre" in saldoElegida && el.np_id) lista.push({ id: el.np_id, libre: saldoElegida.libre, equivalente: saldoElegida.equivalente })
     let remitoPed: "R" | "X" | null = opciones.remito ?? null
@@ -1012,7 +1014,9 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
   const saldos = await saldosDe(sb, npsUso)
   // Las NP que el pedido ya usa y son del mismo hormigón de la otra planta (04/12): no se desvinculan por fórmula y planta
   const fsUso = await formulasEquiv(sb, [ped.formula_id, ...npsUso.map((x) => x.formula_id || "")])
-  const esEquivalente = (np: FilaNpDB) => !!np.plant_id && np.plant_id !== ped.plant_id && formulasEquivalentes(fsUso.get(ped.formula_id), fsUso.get(np.formula_id || ""))
+  // Solo una NP de saldo (no propia del pedido): un pedido con NP propia que cambia de planta sigue como siempre (se
+  // desvincula y va NP de la planta nueva)
+  const esEquivalente = (np: FilaNpDB) => np.scheduled_dispatch_id !== ped.id && !!np.plant_id && np.plant_id !== ped.plant_id && formulasEquivalentes(fsUso.get(ped.formula_id), fsUso.get(np.formula_id || ""))
   // La edición de la NP (spec 2026-11-18): con la llave de la planta y la migración, cada NP dice si se puede editar y
   // si ya tiene una edición abierta de este pedido
   const ctxEd = llaveEdicion(planta) ? await contextoEdicion(sb, npsUso.map((x) => x.id)) : { ajustes: null, activos: new Map<string, Set<string>>() }

@@ -2254,7 +2254,9 @@ Spec: `docs/specs/2026-12-04-saldo-cliente.md`. Motivo: un pedido usó 1 m³ de 
   con motivo (el descarte de la 35). La pasada hace lo mismo.
 - Z1 con el uso de la otra planta: OF, materia prima y remitir la OF como siempre (artículo del pedido, depósito de la
   planta que despachó); **el remito queda a mano** («revisar», paso `remito_equivalente`). Hecho el remito a mano en
-  Zomatik, «Remitir en Zomatik» lo ve y cierra la fila. La fase E hará que el robot lo remita (prueba en Zomatik antes).
+  Zomatik, «Remitir en Zomatik» lo ve y cierra la fila solo si lo remitido del renglón (PEND ENT DET) da justo sus m³; si
+  no, queda «revisar». Vale solo para NP de saldo (una NP propia del pedido que cambia de planta se desvincula como
+  siempre). La fase E hará que el robot lo remita (prueba en Zomatik antes).
 - 1b: una NP con remitos de antes se trae con lo pendiente del renglón (PEND ENT DET) y guarda esos remitos (no cuentan
   como "a mano"); al finalizar, su ajuste queda para hacer a mano. Migración `202612041200_np_remitos_previos.sql`; sin
   ella, «Tiene remitos de antes» y no se usan.

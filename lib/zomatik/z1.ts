@@ -90,9 +90,10 @@ export type DespachoZ1 = {
 /** Una NP que usa el pedido (en el orden de sus usos), con lo que reserva. */
 export type NpZ1 = {
   np_id: string; n: number; estado: string; numero: string | null; zomatik_codigo: number | null; formula_id: string | null; plant_id: string | null; m3_uso: number
-  /** Del mismo hormigón de la otra planta (04/12, docs/specs/2026-12-04-saldo-cliente.md): no se frena por fórmula ni
-   *  planta; su remito queda a mano (la OF la hace el robot). */
-  equivalente?: boolean
+  /** NP de saldo del mismo hormigón de la otra planta (04/12, docs/specs/2026-12-04-saldo-cliente.md): las fórmulas de
+   *  despacho para las que es la equivalente. Un despacho de esas fórmulas no se frena por fórmula ni planta; su remito
+   *  queda a mano (la OF la hace el robot). */
+  equivalentes?: string[]
 }
 
 export type RemitoPlan = {
@@ -142,7 +143,7 @@ export function planificarRemitos(despachos: DespachoZ1[], nps: NpZ1[], yaRemiti
     const m3 = r3(d.m3)
     const aptas = usables.filter((x) => {
       const comp = comprobanteRemito(x.numero)!
-      return (!d.remito_tipo || TIPO_DE_COMPROBANTE[comp] === d.remito_tipo) && (x.equivalente === true || ((!x.formula_id || !d.formula_id || x.formula_id === d.formula_id) && (!x.plant_id || !d.plant_id || x.plant_id === d.plant_id)))
+      return (!d.remito_tipo || TIPO_DE_COMPROBANTE[comp] === d.remito_tipo) && (!!d.formula_id && !!x.equivalentes?.includes(d.formula_id) || ((!x.formula_id || !d.formula_id || x.formula_id === d.formula_id) && (!x.plant_id || !d.plant_id || x.plant_id === d.plant_id)))
     })
     if (!aptas.length) {
       problemas.push(`El despacho ${d.remito || d.id.slice(0, 8)} (${m3} m³) no coincide con ninguna NP del pedido (R/X, fórmula o planta): revisalo.`)
@@ -666,6 +667,9 @@ export const PASO_REMITO_EQUIVALENTE = "remito_equivalente"
 /** El remito de un uso con el renglón de la otra planta (04/12): la OF ya la hizo el robot; el remito, a mano. */
 export const msjRemitoEquivalente = (np: string | null, planta: string, of: string | null) =>
   `Es de la ${np || "NP"} con el artículo de ${planta} (mismo hormigón)${of ? `: la ${of} ya está hecha` : ""}. Remití estos m³ a mano en Zomatik contra esa NP y tocá «Remitir en Zomatik»: el sistema ve el remito y lo cierra.`
+/** Hay un remito a mano nuevo en la NP del renglón de la otra planta, pero lo remitido no da los m³ de la fila. */
+export const msjRemitoEquivalenteNoCoincide = (numeros: string[], m3: number, leido: number | null) =>
+  `Hay un remito a mano en la NP (${numeros.join(", ")}) pero ${leido === null ? "no se pudo controlar cuánto remitió (PEND ENT DET)" : `lo remitido para esta fila da ${String(leido).replace(".", ",")} m³ y son ${String(m3).replace(".", ",")} m³`}: revisalo en Zomatik y tocá «Remitir en Zomatik».`
 /** Cerrado: el remito a mano del renglón de la otra planta ya está en Zomatik. */
 export const msjRemitoEquivalenteHecho = (numeros: string[]) => `Remito hecho a mano (renglón de la otra planta): ${numeros.join(", ")}.`
 

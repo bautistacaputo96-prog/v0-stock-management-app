@@ -77,11 +77,14 @@ export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, re
   }
 
   const idDe = (x: NpSaldoCliente) => x.np_id || traidas[x.numero] || null
-  const usables = resp.nps.filter((x) => x.usable && !fuera.has(x.numero))
+  // Sin R/X en el pedido: el de la primera que se puede usar (nunca NP y NP2 juntas, como el servidor)
+  const remitoUsar = remito === "R" || remito === "X" ? remito : resp.nps.find((x) => x.usable && !fuera.has(x.numero))?.remito ?? null
+  const usables = resp.nps.filter((x) => x.usable && !fuera.has(x.numero) && (!remitoUsar || x.remito === remitoUsar))
   const aTraer = usables.filter((x) => !idDe(x))
   const totalUsable = usables.reduce((s, x) => s + Number(x.libre ?? x.pendiente ?? 0), 0)
   const linea = formulaId && usables.length ? lineaRepartoSaldo(m3, usables.map((x) => ({ numero: x.numero, libre: Number(x.libre ?? x.pendiente ?? 0) }))) : null
-  const fueraEnSistema = resp.nps.filter((x) => fuera.has(x.numero) && x.np_id)
+  // «No usar» de una NP del sistema (o traída desde este panel): va al descarte del pedido, con motivo
+  const fueraEnSistema = resp.nps.filter((x) => fuera.has(x.numero) && idDe(x))
   const ocupado = !!trayendo || !!deshabilitado
 
   /** Trae una NP (si no está en el sistema) y devuelve su id, o null si no se pudo (el error queda en su línea). */
@@ -176,7 +179,7 @@ export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, re
             disabled={ocupado || !motivoDescarteValido(motivo)}
             className="rounded border bg-white px-2 py-0.5 font-medium disabled:opacity-50"
             onClick={() => {
-              onDescartar(fueraEnSistema.map((x) => x.np_id!), fueraEnSistema.map((x) => x.numero), motivo.trim())
+              onDescartar(fueraEnSistema.map((x) => idDe(x)!), fueraEnSistema.map((x) => x.numero), motivo.trim())
               setDescartado(motivo.trim())
             }}
           >

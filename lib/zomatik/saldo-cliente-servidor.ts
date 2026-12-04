@@ -15,15 +15,15 @@ import type { NavegadorNp } from "@/lib/zomatik/np-robot"
 import { SUCURSAL_REBUCRET, bytesLatin1, esSerieRebucret } from "@/lib/zomatik/np"
 import { actividadNp, esFallaDeAcceso, llaveDe, plantasNp, saldosDe, type FilaNpDB } from "@/lib/zomatik/np-servidor"
 import { REPORTE_PEND_DET_BUSCAR } from "@/lib/zomatik/web"
-import { MSJ_SALDO, clasificarSaldo, faltaPrevios, cuerpoPendDet, parsearPendDet, type FormulaEquiv, type NpPendDet, type NpSaldoCliente } from "@/lib/zomatik/saldo-cliente"
+import { MSJ_SALDO, clasificarSaldo, esSucursalRebucret, faltaPrevios, cuerpoPendDet, parsearPendDet, type FormulaEquiv, type NpPendDet, type NpSaldoCliente } from "@/lib/zomatik/saldo-cliente"
 
 type SB = ReturnType<typeof sbServicio>
 
 const formato = (m: string, largo = 0) => Object.assign(new Error(`PEND ENT DET: ${m}`), { codigo: "formato", paso: "pend_det", largo })
 
 /**
- * PEND ENT DET de un cliente (solo lectura). Elige la sucursal REBUCRET, hace el POST exacto y, si la página muestra la
- * sucursal, exige que sea la 18. Las NP de otra serie se descartan (vale solo la de REBUCRET).
+ * PEND ENT DET de un cliente (solo lectura). Elige la sucursal REBUCRET, hace el POST exacto (`bus_sucursal=18`) y, si la
+ * página muestra la sucursal, exige que sea la 18. Las NP de otra serie o con otra «Sucursal:» en el encabezado se descartan.
  */
 export async function leerPendDet(nav: NavegadorNp, o: { idcliente: number; cliente: string }): Promise<NpPendDet[]> {
   if (!(await nav.sucursal(SUCURSAL_REBUCRET))) throw Object.assign(new Error("La sesión de Zomatik se cerró"), { codigo: "sesion_caida" })
@@ -31,7 +31,8 @@ export async function leerPendDet(nav: NavegadorNp, o: { idcliente: number; clie
   if (r.status !== 200) throw formato(`respondió ${r.status}`, r.html?.length ?? 0)
   const suc = sucursalDePagina(r.html)
   if (suc !== null && suc !== SUCURSAL_REBUCRET) throw formato(`la página vino de otra sucursal (${suc})`, r.html.length)
-  return parsearPendDet(r.html).nps.filter((x) => esSerieRebucret(x.numero))
+  // Solo las NP de la sucursal REBUCRET (el encabezado dice «Sucursal: …»; la 20 «REBUCRET-Planta Canning» es otra) y de su serie
+  return parsearPendDet(r.html).nps.filter((x) => esSerieRebucret(x.numero) && esSucursalRebucret(x.sucursal))
 }
 
 
