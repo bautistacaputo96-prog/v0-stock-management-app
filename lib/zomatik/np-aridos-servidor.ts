@@ -17,7 +17,7 @@ import { DEPENDENCIAS_TRAER, MARGEN_REQUEST_MS, PRESUPUESTO_TRAER_MS, conLimite,
 import { actividadNp, esFallaDeAcceso } from "@/lib/zomatik/np-servidor"
 import { MSJ_TRAER, comprobanteDeNumero, esSerieRebucret, numeroCompleto, numeroNpTipeado, plantaDelDepositoNp } from "@/lib/zomatik/np"
 import {
-  MSJ_ARIDOS, TIPOS_ARIDO, evaluarNpArido, faltaMigracionAridos, queda as quedaDe, tTxt,
+  MSJ_ARIDOS, TIPOS_ARIDO, evaluarNpArido, faltaMigracionAridos, queda as quedaDe, sugerenciaArticulo, tTxt,
   type MaterialPlanta, type MotivoArido, type NpLeidaArido, type SinVincular,
 } from "@/lib/zomatik/np-aridos"
 
@@ -176,9 +176,12 @@ export async function npsAridoAbiertas(o: { plantId: string; conPrecio: boolean;
 export type ResultadoTraerArido =
   | { ok: true; yaEstaba: boolean; np: NpAridoVista; avisos: string[] }
   /** `sinVincular`: los artículos de áridos de la NP sin material de la planta, y los materiales para elegir. */
-  | { ok: false; motivo: MotivoArido; error: string; sinVincular?: SinVincular[]; materiales?: { id: string; name: string }[] }
+  | { ok: false; motivo: MotivoArido; error: string; sinVincular?: SinVincular[]; materiales?: MaterialElegible[] }
 
-const no = (motivo: MotivoArido, error: string, extra: { sinVincular?: SinVincular[]; materiales?: { id: string; name: string }[] } = {}): ResultadoTraerArido => ({ ok: false, motivo, error, ...extra })
+/** Un material de la planta para vincular desde el traer. `enLaNp`: ya está con otro artículo de la misma NP. */
+export type MaterialElegible = { id: string; name: string; enLaNp: boolean }
+
+const no = (motivo: MotivoArido, error: string, extra: { sinVincular?: SinVincular[]; materiales?: MaterialElegible[] } = {}): ResultadoTraerArido => ({ ok: false, motivo, error, ...extra })
 
 const ESPERA_TURNO_MS = 15_000
 const ENTRE_INTENTOS_MS = 3_000
@@ -332,7 +335,12 @@ async function leerYRegistrar(
   const ev = evaluarNpArido({ fila: filaZ, ...leida }, { materiales, plantaNombre: o.planta.name, articulosHormigon })
   if (!ev.ok) {
     if (ev.motivo === "sin_vincular") {
-      const aridos = materiales.filter((m) => (TIPOS_ARIDO as readonly string[]).includes(String(m.tipo))).map((m) => ({ id: m.id, name: m.name })).sort((a, b) => a.name.localeCompare(b.name))
+      // `enLaNp`: el material ya está vinculado con otro artículo de esta NP (no se ofrece: un material, un artículo)
+      const deLaNp = new Set(leida.renglones.map((r) => String(r.codigoArticulo ?? "").trim()))
+      const aridos = materiales
+        .filter((m) => (TIPOS_ARIDO as readonly string[]).includes(String(m.tipo)))
+        .map((m) => ({ id: m.id, name: m.name, enLaNp: m.zomatik_articulo_codigo !== null && deLaNp.has(String(m.zomatik_articulo_codigo)) }))
+        .sort((a, b) => a.name.localeCompare(b.name))
       return no(ev.motivo, ev.error, { sinVincular: ev.sinVincular, materiales: aridos })
     }
     return no(ev.motivo, ev.error)
@@ -381,23 +389,122 @@ async function leerYRegistrar(
 // Vincular un material y cerrar una NP
 // ---------------------------------------------------------------------------
 
-export async function vincularMaterial(o: { materialId: string; plantId: string; articuloCodigo: number; usuario: string; sb?: SB }): Promise<{ ok: true } | { ok: false; error: string; status: number }> {
+export type ResultadoVincular =
+  | { ok: true }
+  /** `reemplaza`: el material ya tiene otro artículo. `en_otro`: el artículo ya está en otro material de la planta.
+   *  Las dos piden confirmación explícita (y motivo): se repite con `reemplazar` / `mover`. */
+  | { ok: false; error: string; status: number; motivo?: "reemplaza" | "en_otro" | "falta_motivo"; actual?: { codigo: number; nombre: string | null }; otro?: { id: string; name: string } }
+
+/** El nombre de un artículo de áridos: el de la copia de Zomatik (`zomatik_articulos`) o, si no está (la línea 131 no se
+ *  copia), el del último renglón de una NP de áridos traída con ese código. null si no se sabe. */
+export async function nombresArticulos(sb: SB, codigos: number[]): Promise<Map<number, string>> {
+  const out = new Map<number, string>()
+  const cs = [...new Set(codigos.filter((c) => Number.isInteger(c) && c > 0))]
+  if (!cs.length) return out
+  const { data: za } = await sb.from("zomatik_articulos").select("codigo, nombre").in("codigo", cs)
+  for (const a of (za as { codigo: number; nombre: string | null }[] | null) || []) if (a.nombre) out.set(Number(a.codigo), a.nombre)
+  const faltan = cs.filter((c) => !out.has(c))
+  if (faltan.length) {
+    const { data: rg } = await sb.from("zomatik_np_arido_renglon").select("articulo_codigo, articulo_nombre").in("articulo_codigo", faltan)
+    for (const r of (rg as { articulo_codigo: number; articulo_nombre: string }[] | null) || []) if (r.articulo_nombre && !out.has(Number(r.articulo_codigo))) out.set(Number(r.articulo_codigo), r.articulo_nombre)
+  }
+  return out
+}
+
+export type VinculoMaterial = { id: string; name: string; tipo: string; zomatik_articulo_codigo: number | null; articulo_nombre: string | null; sugerido: number | null }
+
+/** Los áridos de la planta con su artículo de Zomatik (para Materias Primas). Sin la migración: `migracion` false. */
+export async function vinculosDePlanta(o: { plantId: string; sb?: SB }): Promise<{ migracion: boolean; materiales: VinculoMaterial[] }> {
   const sb = o.sb ?? sbServicio()
-  if (!Number.isInteger(o.articuloCodigo) || o.articuloCodigo <= 0 || o.articuloCodigo > 2_000_000_000) return { ok: false, error: "El código del artículo no es válido.", status: 400 }
+  const { data, error } = await sb.from("materials").select("id, name, tipo, zomatik_articulo_codigo").eq("plant_id", o.plantId)
+  if (error) {
+    if (faltaMigracionAridos(error) || (error as { code?: string }).code === "42703") return { migracion: false, materiales: [] }
+    throw error
+  }
+  const mats = ((data as MaterialPlanta[] | null) || []).filter((m) => (TIPOS_ARIDO as readonly string[]).includes(String(m.tipo)))
+  const nombres = await nombresArticulos(sb, mats.map((m) => Number(m.zomatik_articulo_codigo)))
+  return {
+    migracion: true,
+    materiales: mats
+      .map((m) => ({
+        id: m.id, name: m.name, tipo: String(m.tipo), zomatik_articulo_codigo: m.zomatik_articulo_codigo ?? null,
+        articulo_nombre: m.zomatik_articulo_codigo ? nombres.get(Number(m.zomatik_articulo_codigo)) ?? null : null, sugerido: sugerenciaArticulo(m.name),
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+  }
+}
+
+const conNombre = (codigo: number, nombre: string | null | undefined) => `${codigo}${nombre ? ` (${nombre})` : ""}`
+
+/**
+ * Material de la planta ↔ artículo de Zomatik. `articuloCodigo` null = quitar el vínculo. Nunca pisa sin aviso: si el
+ * material ya tiene otro artículo pide `reemplazar`; si el artículo ya está en otro material de la planta pide `mover`
+ * (se lo saca al otro y se lo pone a este). Quitar, reemplazar o mover piden motivo (va a Actividad).
+ */
+export async function vincularMaterial(o: {
+  materialId: string; plantId: string; articuloCodigo: number | null; usuario: string
+  reemplazar?: boolean; mover?: boolean; motivo?: string | null; sb?: SB
+}): Promise<ResultadoVincular> {
+  const sb = o.sb ?? sbServicio()
+  const codigo = o.articuloCodigo
+  if (codigo !== null && (!Number.isInteger(codigo) || codigo <= 0 || codigo > 2_000_000_000)) return { ok: false, error: "El código del artículo no es válido.", status: 400 }
+  const motivo = String(o.motivo ?? "").trim()
+  const conMotivo = motivo.replace(/\s+/g, "").length >= 5
   const { data: m, error } = await sb.from("materials").select("id, name, plant_id, tipo, zomatik_articulo_codigo").eq("id", o.materialId).maybeSingle()
   if (error) throw error
   const mat = m as (MaterialPlanta & { plant_id: string | null }) | null
   if (!mat || mat.plant_id !== o.plantId) return { ok: false, error: "El material no es de esta planta.", status: 400 }
   if (!(TIPOS_ARIDO as readonly string[]).includes(String(mat.tipo))) return { ok: false, error: "Solo se vinculan arenas y piedras.", status: 400 }
-  if (mat.zomatik_articulo_codigo === o.articuloCodigo) return { ok: true }
-  const { error: eU } = await sb.from("materials").update({ zomatik_articulo_codigo: o.articuloCodigo } as never).eq("id", mat.id)
+  const antes = mat.zomatik_articulo_codigo ?? null
+  if (antes === codigo) return { ok: true }
+  const faltaMotivo = (): ResultadoVincular => ({ ok: false, error: "Escribí el motivo (al menos 5 letras).", status: 400, motivo: "falta_motivo" })
+
+  // Quitar
+  if (codigo === null) {
+    if (!conMotivo) return faltaMotivo()
+    const { error: eQ } = await sb.from("materials").update({ zomatik_articulo_codigo: null } as never).eq("id", mat.id)
+    if (eQ) throw eQ
+    await actividadNp(sb, {
+      usuario: o.usuario, action: "editar", pedidoId: null, plantId: o.plantId, referencia: mat.name,
+      detalle: { "Qué pasó": "Material desvinculado de Zomatik", Material: mat.name, Antes: antes, Motivo: motivo },
+    })
+    return { ok: true }
+  }
+
+  const nombres = await nombresArticulos(sb, [codigo, ...(antes ? [antes] : [])])
+  // El material ya tiene otro artículo: confirmación explícita
+  if (antes !== null && !o.reemplazar)
+    return {
+      ok: false, status: 409, motivo: "reemplaza", actual: { codigo: antes, nombre: nombres.get(antes) ?? null },
+      error: MSJ_ARIDOS.vinculo_reemplaza(mat.name, conNombre(antes, nombres.get(antes)), conNombre(codigo, nombres.get(codigo))),
+    }
+  // El artículo ya está en otro material de la planta: ofrecer pasarlo
+  const { data: otros, error: eO } = await sb.from("materials").select("id, name, plant_id, zomatik_articulo_codigo").eq("plant_id", o.plantId).eq("zomatik_articulo_codigo", codigo)
+  if (eO) throw eO
+  const otro = ((otros as { id: string; name: string }[] | null) || []).find((x) => x.id !== mat.id) ?? null
+  if (otro && !o.mover)
+    return { ok: false, status: 409, motivo: "en_otro", otro: { id: otro.id, name: otro.name }, error: MSJ_ARIDOS.vinculo_en_otro(conNombre(codigo, nombres.get(codigo)), otro.name, mat.name) }
+  if ((antes !== null || otro) && !conMotivo) return faltaMotivo()
+
+  if (otro) {
+    const { error: eS } = await sb.from("materials").update({ zomatik_articulo_codigo: null } as never).eq("id", otro.id)
+    if (eS) throw eS
+  }
+  const { error: eU } = await sb.from("materials").update({ zomatik_articulo_codigo: codigo } as never).eq("id", mat.id)
   if (eU) {
+    // Se devuelve el artículo al otro material (no queda nadie sin vínculo a medias)
+    if (otro) await sb.from("materials").update({ zomatik_articulo_codigo: codigo } as never).eq("id", otro.id).then(() => {}, () => {})
     if ((eU as { code?: string }).code === "23505") return { ok: false, error: MSJ_ARIDOS.vinculo_repetido, status: 409 }
     throw eU
   }
   await actividadNp(sb, {
     usuario: o.usuario, action: "editar", pedidoId: null, plantId: o.plantId, referencia: mat.name,
-    detalle: { "Qué pasó": "Material vinculado con Zomatik", Material: mat.name, "Artículo de Zomatik": o.articuloCodigo, ...(mat.zomatik_articulo_codigo ? { Antes: mat.zomatik_articulo_codigo } : {}) },
+    detalle: {
+      "Qué pasó": "Material vinculado con Zomatik", Material: mat.name, "Artículo de Zomatik": conNombre(codigo, nombres.get(codigo)),
+      ...(antes !== null ? { Antes: conNombre(antes, nombres.get(antes)) } : {}),
+      ...(otro ? { "Se lo sacó a": otro.name } : {}),
+      ...(conMotivo ? { Motivo: motivo } : {}),
+    },
   })
   return { ok: true }
 }

@@ -92,7 +92,7 @@ CREATE TABLE IF NOT EXISTS public.zomatik_np_arido_salida (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   withdrawal_id uuid NOT NULL UNIQUE REFERENCES public.manual_material_withdrawals(id),
   np_id uuid NOT NULL REFERENCES public.zomatik_np_arido(id),
-  plant_id uuid NOT NULL,
+  plant_id uuid NOT NULL REFERENCES public.plants(id),
   fecha date NOT NULL,
   patente text,
   supera_np boolean NOT NULL DEFAULT false,
@@ -284,6 +284,9 @@ GRANT EXECUTE ON FUNCTION public.registrar_salida_arido(jsonb) TO authenticated,
 -- ── Anular una salida de áridos (sección 6.2) ───────────────────────────────────────────────────────────────────
 -- Entrada: salida_id, motivo (al menos 5 letras), usuario. Devuelve el stock con un movimiento 'consumo' de kg
 -- negativos (como las ediciones que devuelven) y marca la salida y su withdrawal como anuladas. «Salió» vuelve atrás.
+-- Recuento posterior (como _aplicar_neto del motor y el borrado de ingresos, 202611231200): si después de la salida se
+-- cargó un recuento de ese material (_ancla_stock), el stock ya está contado: movimiento de 0 kg con la nota y no se
+-- devuelve nada de ese material.
 CREATE OR REPLACE FUNCTION public.anular_salida_arido(p jsonb)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -300,6 +303,9 @@ DECLARE
   v_dia      date := (now() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date;
   v_mover    jsonb := '{}'::jsonb;
   v_detalle  text[] := ARRAY[]::text[];
+  v_sin      text[] := ARRAY[]::text[];
+  v_ancla    timestamptz;
+  v_nota     text;
   r          record;
 BEGIN
   IF length(regexp_replace(coalesce(v_motivo, ''), '\s', '', 'g')) < 5 THEN
@@ -321,10 +327,20 @@ BEGIN
      WHERE sr.salida_id = v_s.id
      ORDER BY m.id
   LOOP
-    INSERT INTO stock_movements (material_id, movement_type, quantity_kg, reference_type, reference_id, movement_date, notes)
-    VALUES (r.mid, 'consumo', -r.kg, 'manual_withdrawal', v_s.withdrawal_id, v_dia, 'Anulada la venta ' || coalesce(v_numero, '') || ': ' || v_motivo);
-    IF r.descuenta_stock THEN
-      v_mover := public._sumar_kg(v_mover, r.mid, -r.kg);
+    v_nota := 'Anulada la venta ' || coalesce(v_numero, '') || ': ' || v_motivo;
+    v_ancla := public._ancla_stock(r.mid, v_s.created_at);
+    IF v_ancla IS NOT NULL THEN
+      INSERT INTO stock_movements (material_id, movement_type, quantity_kg, reference_type, reference_id, movement_date, notes)
+      VALUES (r.mid, 'consumo', 0, 'manual_withdrawal', v_s.withdrawal_id, v_dia,
+              v_nota || ' · no se devuelve stock: recuento posterior a la salida ('
+                     || to_char(v_ancla AT TIME ZONE 'America/Argentina/Buenos_Aires', 'DD/MM/YYYY') || '); ' || r.kg || ' kg sin mover');
+      v_sin := v_sin || r.material;
+    ELSE
+      INSERT INTO stock_movements (material_id, movement_type, quantity_kg, reference_type, reference_id, movement_date, notes)
+      VALUES (r.mid, 'consumo', -r.kg, 'manual_withdrawal', v_s.withdrawal_id, v_dia, v_nota);
+      IF r.descuenta_stock THEN
+        v_mover := public._sumar_kg(v_mover, r.mid, -r.kg);
+      END IF;
     END IF;
     v_detalle := v_detalle || (r.material || ' ' || replace(rtrim(to_char(r.kg / 1000.0, 'FM999990.99'), '.'), '.', ',') || ' t');
   END LOOP;
@@ -333,8 +349,9 @@ BEGIN
   UPDATE manual_material_withdrawals SET anulada_at = now(), anulada_por = v_usuario, anulada_motivo = v_motivo, updated_at = now() WHERE id = v_s.withdrawal_id;
   INSERT INTO activity_log (user_name, action, entity, entity_id, reference, plant_id, details)
   VALUES (v_usuario, 'borrar', 'despacho', v_s.withdrawal_id::text, v_numero, v_s.plant_id,
-          jsonb_build_object('Qué pasó', 'Salida de áridos anulada', 'NP', v_numero, 'Materiales', array_to_string(v_detalle, ' · '), 'Motivo', v_motivo));
-  RETURN jsonb_build_object('salida_id', v_s.id, 'withdrawal_id', v_s.withdrawal_id);
+          jsonb_strip_nulls(jsonb_build_object('Qué pasó', 'Salida de áridos anulada', 'NP', v_numero, 'Materiales', array_to_string(v_detalle, ' · '), 'Motivo', v_motivo,
+            'No se devuelve stock (recuento posterior)', CASE WHEN cardinality(v_sin) > 0 THEN array_to_string(v_sin, ', ') END)));
+  RETURN jsonb_build_object('salida_id', v_s.id, 'withdrawal_id', v_s.withdrawal_id, 'sin_devolver', to_jsonb(v_sin));
 END;
 $$;
 REVOKE EXECUTE ON FUNCTION public.anular_salida_arido(jsonb) FROM PUBLIC, anon;

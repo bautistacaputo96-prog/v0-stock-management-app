@@ -7,13 +7,13 @@
 import { createClient } from "@/lib/supabase/client"
 import { MSJ_TRAER } from "@/lib/zomatik/np"
 import type { MotivoArido, SinVincular } from "@/lib/zomatik/np-aridos"
-import type { NpAridoVista } from "@/lib/zomatik/np-aridos-servidor"
+import type { MaterialElegible, NpAridoVista, ResultadoVincular, VinculoMaterial } from "@/lib/zomatik/np-aridos-servidor"
 
-export type { NpAridoVista, RenglonAridoVista, SalidaAridoVista } from "@/lib/zomatik/np-aridos-servidor"
+export type { MaterialElegible, NpAridoVista, RenglonAridoVista, ResultadoVincular, SalidaAridoVista, VinculoMaterial } from "@/lib/zomatik/np-aridos-servidor"
 
 export type RespuestaTraerArido =
   | { ok: true; yaEstaba: boolean; np: NpAridoVista; avisos: string[] }
-  | { ok: false; motivo: MotivoArido; error: string; sinVincular?: SinVincular[]; materiales?: { id: string; name: string }[] }
+  | { ok: false; motivo: MotivoArido; error: string; sinVincular?: SinVincular[]; materiales?: MaterialElegible[] }
 
 async function json(r: Response) {
   return r.json().catch(() => ({}))
@@ -58,19 +58,40 @@ export async function traerNpArido(numero: string, plantId: string): Promise<Res
     return {
       ok: false, motivo: (j?.motivo as MotivoArido) || "datos", error: (j?.error as string) || `Error ${status}`,
       ...(j?.sinVincular ? { sinVincular: j.sinVincular as SinVincular[] } : {}),
-      ...(j?.materiales ? { materiales: j.materiales as { id: string; name: string }[] } : {}),
+      ...(j?.materiales ? { materiales: j.materiales as MaterialElegible[] } : {}),
     }
   } catch {
     return { ok: false, motivo: "sin_conexion", error: MSJ_TRAER.sin_conexion }
   }
 }
 
-export async function vincularMaterialArido(o: { materialId: string; plantId: string; articuloCodigo: number }): Promise<{ ok: boolean; error?: string }> {
+/** Vincular (o quitar, con `articuloCodigo` null). 409 `reemplaza` / `en_otro`: hay que confirmar y repetir con la marca. */
+export async function vincularMaterialArido(o: {
+  materialId: string; plantId: string; articuloCodigo: number | null; reemplazar?: boolean; mover?: boolean; motivo?: string
+}): Promise<ResultadoVincular> {
   try {
-    const { status, j } = await post({ accion: "vincular", material_id: o.materialId, plant_id: o.plantId, articulo_codigo: o.articuloCodigo }, 20_000)
-    return status === 200 && j?.ok ? { ok: true } : { ok: false, error: (j?.error as string) || `Error ${status}` }
+    const { status, j } = await post({
+      accion: "vincular", material_id: o.materialId, plant_id: o.plantId, articulo_codigo: o.articuloCodigo,
+      reemplazar: !!o.reemplazar, mover: !!o.mover, ...(o.motivo ? { motivo: o.motivo } : {}),
+    }, 20_000)
+    if (status === 200 && j?.ok) return { ok: true }
+    return { ...(j as object), ok: false, status, error: (j?.error as string) || `Error ${status}` } as ResultadoVincular
   } catch {
-    return { ok: false, error: MSJ_TRAER.sin_conexion }
+    return { ok: false, status: 0, error: MSJ_TRAER.sin_conexion }
+  }
+}
+
+/** Los áridos de la planta con su artículo de Zomatik. `migracion` false: sin la migración (no se muestra nada). */
+export async function cargarVinculos(plantId: string): Promise<{ migracion: boolean; materiales: VinculoMaterial[] }> {
+  try {
+    return await conCorte(20_000, async (signal) => {
+      const r = await fetch(`/api/zomatik/np-aridos?vinculos=1&plant_id=${encodeURIComponent(plantId)}`, { cache: "no-store", signal })
+      if (!r.ok) return { migracion: false, materiales: [] }
+      const j = await json(r)
+      return { migracion: j?.migracion === true, materiales: (j?.materiales as VinculoMaterial[]) || [] }
+    })
+  } catch {
+    return { migracion: false, materiales: [] }
   }
 }
 
@@ -94,7 +115,10 @@ export async function registrarSalidaArido(p: {
   return { ok: false, supera: m.includes("SUPERA_NP"), error: m || "No se pudo registrar la salida" }
 }
 
-export async function anularSalidaArido(p: { salida_id: string; motivo: string; usuario: string }): Promise<{ ok: boolean; error?: string }> {
-  const { error } = await createClient().rpc("anular_salida_arido" as never, { p } as never)
-  return error ? { ok: false, error: String((error as { message?: string }).message || "No se pudo anular") } : { ok: true }
+/** `sinDevolver`: los materiales que no devolvieron stock porque hubo un recuento después de la salida. */
+export async function anularSalidaArido(p: { salida_id: string; motivo: string; usuario: string }): Promise<{ ok: boolean; error?: string; sinDevolver?: string[] }> {
+  const { data, error } = await createClient().rpc("anular_salida_arido" as never, { p } as never)
+  if (error) return { ok: false, error: String((error as { message?: string }).message || "No se pudo anular") }
+  const sin = (data as { sin_devolver?: unknown } | null)?.sin_devolver
+  return { ok: true, sinDevolver: Array.isArray(sin) ? sin.map(String) : [] }
 }

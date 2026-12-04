@@ -52,6 +52,11 @@ export const MSJ_ARIDOS = {
   es_de_aridos: "Es una NP de áridos: cargá la salida en Despacho › Despacho por árido.",
   vinculado: "Material vinculado. Buscá la NP de nuevo.",
   vinculo_repetido: "Ese artículo ya está vinculado con otro material de esta planta.",
+  vinculo_reemplaza: (material: string, actual: string, nuevo: string) => `${material} ya está vinculado con ${actual}. ¿Lo cambiás por ${nuevo}?`,
+  vinculo_en_otro: (articulo: string, otro: string, material: string) => `El artículo ${articulo} ya está vinculado con ${otro}. ¿Lo pasás a ${material}? ${otro} queda sin artículo.`,
+  vinculo_mismo_material: "Elegí un material distinto para cada artículo.",
+  anulada: (sinDevolver: string[]) =>
+    sinDevolver.length ? `Salida anulada. No se devolvió stock de ${sinDevolver.join(", ")}: hubo un recuento después de la salida.` : "Salida anulada: el stock volvió.",
 } as const
 
 /** Claves de `claveMaterial` que son áridos (arena y piedra). */
@@ -199,12 +204,25 @@ export function sugerenciaArticulo(nombreMaterial: unknown): number | null {
 }
 
 /**
- * ¿La NP es de áridos para el traer de hormigón (5.5)? Todos sus renglones tienen material vinculado en la planta (por
- * el código del artículo). Sin renglones, no.
+ * ¿La NP es de áridos para el traer de hormigón (5.5)? Tiene al menos un renglón de árido (vinculado con un material de
+ * la planta, o un artículo de áridos conocido de `CODIGOS_ARTICULO`) y ninguno de hormigón (artículo de una fórmula).
+ * Los demás renglones (flete, servicio) no cambian nada.
  */
-export function esNpDeAridos(renglones: { codigoArticulo: string }[], codigosVinculados: (number | string)[]): boolean {
-  const v = new Set(codigosVinculados.map((x) => plano(x)))
-  return renglones.length > 0 && renglones.every((r) => v.has(plano(r.codigoArticulo)))
+export function esNpDeAridos(
+  renglones: { codigoArticulo: string }[],
+  o: { vinculados: (number | string)[]; hormigon: (number | string)[] },
+): boolean {
+  const v = new Set(o.vinculados.map((x) => plano(x)))
+  const h = new Set(o.hormigon.map((x) => plano(x)))
+  const esArido = (c: string) => v.has(c) || CLAVES_ARIDO.has(CODIGOS_ARTICULO[c] ?? "")
+  const cs = renglones.map((r) => plano(r.codigoArticulo))
+  return cs.some(esArido) && !cs.some((c) => h.has(c))
+}
+
+/** ¿Algún material elegido para dos artículos de la misma NP? (un material, un artículo) */
+export function materialRepetido(eleccion: Record<string | number, string>): boolean {
+  const ids = Object.values(eleccion).filter(Boolean)
+  return new Set(ids).size !== ids.length
 }
 
 /** ¿El error es porque falta la migración de las NP de áridos? (las rutas responden "falta la migración" en vez de romper) */

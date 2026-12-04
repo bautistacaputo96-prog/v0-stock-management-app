@@ -7,7 +7,10 @@
  *   POST { accion: "traer", numero, plant_id }                       (despacho.cargar)
  *        Lee la NP en Zomatik (solo lectura, turno del robot), la controla y la registra.
  *        200 { ok, yaEstaba, np, avisos } · 422 { ok: false, motivo, error, sinVincular?, materiales? } · 503 · 409.
- *   POST { accion: "vincular", material_id, plant_id, articulo_codigo } (materia_prima.editar)
+ *   GET  ?vinculos=1&plant_id=   (materia_prima.ver) Los áridos de la planta con su artículo de Zomatik (Materias Primas).
+ *        { ok, migracion, materiales }. Sin la migración: migracion = false (la pantalla no muestra la columna).
+ *   POST { accion: "vincular", material_id, plant_id, articulo_codigo (null = quitar), reemplazar?, mover?, motivo? }
+ *        (materia_prima.editar) Nunca pisa sin aviso: 409 { motivo: "reemplaza" | "en_otro" } pide confirmación.
  *   POST { accion: "cerrar", np_id, motivo }                          (despacho.cargar) «No se entrega más».
  *
  * La salida y su anulación las llama el navegador directo a la base (registrar_salida_arido / anular_salida_arido).
@@ -17,7 +20,7 @@ import { esErrorDeConfiguracion, exigirSesion, respuestaError, respuestaModoLoca
 import { puedeCon } from "@/lib/permisos"
 import { avisarFallaInesperada } from "@/lib/zomatik/np-servidor"
 import { MSJ_ARIDOS } from "@/lib/zomatik/np-aridos"
-import { cerrarNpArido, faltaMigracionAridos, npsAridoAbiertas, traerNpArido, vincularMaterial } from "@/lib/zomatik/np-aridos-servidor"
+import { cerrarNpArido, faltaMigracionAridos, npsAridoAbiertas, traerNpArido, vincularMaterial, vinculosDePlanta } from "@/lib/zomatik/np-aridos-servidor"
 
 export const dynamic = "force-dynamic"
 export const maxDuration = 60
@@ -33,8 +36,14 @@ export async function GET(req: Request) {
     const r = await exigirSesion()
     if (r.respuesta) return r.respuesta
     const u = r.sesion.usuario
+    const q = new URL(req.url).searchParams
+    const plantId = q.get("plant_id") || ""
+    if (q.get("vinculos") === "1") {
+      if (!puedeCon(u, "materia_prima", "ver")) return NextResponse.json({ ok: false, error: "Es de Materias Primas." }, { status: 403 })
+      if (!UUID.test(plantId)) return NextResponse.json({ ok: false, error: "Faltan datos" }, { status: 400 })
+      return sinCache(NextResponse.json({ ok: true, ...(await vinculosDePlanta({ plantId })) }))
+    }
     if (!puedeCon(u, "despacho", "ver")) return NextResponse.json({ ok: false, error: "Es de Despacho." }, { status: 403 })
-    const plantId = new URL(req.url).searchParams.get("plant_id") || ""
     if (!UUID.test(plantId)) return NextResponse.json({ ok: false, error: "Faltan datos" }, { status: 400 })
     try {
       const out = await npsAridoAbiertas({ plantId, conPrecio: puedeCon(u, "precios_np", "editar") })
@@ -63,10 +72,11 @@ export async function POST(req: Request) {
       if (!puedeCon(u, "materia_prima", "editar")) return NextResponse.json({ ok: false, error: MSJ_ARIDOS.sin_vincular_sin_permiso }, { status: 403 })
       const materialId = typeof body?.material_id === "string" ? body.material_id : ""
       const plantId = typeof body?.plant_id === "string" ? body.plant_id : ""
-      const codigo = Number(body?.articulo_codigo)
-      if (!UUID.test(materialId) || !UUID.test(plantId) || !Number.isInteger(codigo)) return NextResponse.json({ ok: false, error: "Faltan datos" }, { status: 400 })
+      const codigo = body?.articulo_codigo === null ? null : Number(body?.articulo_codigo)
+      const motivo = typeof body?.motivo === "string" ? body.motivo.trim().slice(0, 500) : null
+      if (!UUID.test(materialId) || !UUID.test(plantId) || (codigo !== null && !Number.isInteger(codigo))) return NextResponse.json({ ok: false, error: "Faltan datos" }, { status: 400 })
       try {
-        const out = await vincularMaterial({ materialId, plantId, articuloCodigo: codigo, usuario: u.name })
+        const out = await vincularMaterial({ materialId, plantId, articuloCodigo: codigo, usuario: u.name, reemplazar: body?.reemplazar === true, mover: body?.mover === true, motivo })
         return out.ok ? NextResponse.json(out) : NextResponse.json(out, { status: out.status })
       } catch (e) {
         if (faltaMigracionAridos(e)) return NextResponse.json({ ok: false, error: MSJ_ARIDOS.falta_migracion }, { status: 409 })

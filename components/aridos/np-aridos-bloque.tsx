@@ -19,9 +19,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { CampoMotivo, motivoValido } from "@/components/motivo"
 import { usePermisos, currentUserName } from "@/lib/current-user"
 import { MSJ_TRAER } from "@/lib/zomatik/np"
-import { MSJ_ARIDOS, superaQueda, tTxt, toneladasTipeadas, type SinVincular } from "@/lib/zomatik/np-aridos"
+import { MSJ_ARIDOS, materialRepetido, superaQueda, tTxt, toneladasTipeadas, type SinVincular } from "@/lib/zomatik/np-aridos"
 import {
-  anularSalidaArido, cargarNpsArido, cerrarNpArido, traerNpArido, vincularMaterialArido, type NpAridoVista,
+  anularSalidaArido, cargarNpsArido, cerrarNpArido, traerNpArido, vincularMaterialArido, type MaterialElegible, type NpAridoVista,
 } from "@/lib/zomatik/np-aridos-cliente"
 
 const fechaCorta = (iso: string | null) =>
@@ -56,7 +56,9 @@ export function NpAridosBloque({
   const [numero, setNumero] = useState("")
   const [buscando, setBuscando] = useState(false)
   const [estado, setEstado] = useState<Estado>(null)
-  const [faltan, setFaltan] = useState<{ sinVincular: SinVincular[]; materiales: { id: string; name: string }[] } | null>(null)
+  const [faltan, setFaltan] = useState<{ sinVincular: (SinVincular & { hecho?: boolean })[]; materiales: MaterialElegible[] } | null>(null)
+  /** Vincular pide confirmación: el material ya tenía otro artículo (`reemplaza`) o el artículo estaba en otro material (`en_otro`). */
+  const [confirmar, setConfirmar] = useState<{ articulo: number; texto: string; tipo: "reemplaza" | "en_otro"; motivo: string; flags: { reemplazar: boolean; mover: boolean } } | null>(null)
   const [eleccion, setEleccion] = useState<Record<number, string>>({})
   const [vinculando, setVinculando] = useState(false)
   const [anulando, setAnulando] = useState<{ id: string; motivo: string; enviando: boolean } | null>(null)
@@ -83,6 +85,7 @@ export function NpAridosBloque({
     if (!n.trim() || buscando) return
     setBuscando(true)
     setFaltan(null)
+    setConfirmar(null)
     setEstado({ tono: "gris", texto: MSJ_TRAER.buscando })
     const r = await traerNpArido(n.trim(), plantId)
     setBuscando(false)
@@ -96,25 +99,41 @@ export function NpAridosBloque({
     }
     setEstado({ tono: "ambar", texto: r.error })
     if (r.motivo === "sin_vincular" && r.sinVincular?.length) {
-      setFaltan({ sinVincular: r.sinVincular, materiales: r.materiales || [] })
+      setFaltan({ sinVincular: r.sinVincular.map((x) => ({ ...x })), materiales: r.materiales || [] })
       setEleccion(Object.fromEntries(r.sinVincular.map((s) => [s.articuloCodigo, s.materialSugeridoId || ""])))
     }
   }
 
-  async function vincular() {
+  /** Vincula los artículos que faltan, de a uno. Si uno pide confirmación, frena ahí y muestra la pregunta (con motivo);
+   *  al confirmar, sigue con ese y los que quedan. Nunca pisa un vínculo sin preguntar. */
+  async function vincular(conf?: { articulo: number; reemplazar: boolean; mover: boolean; motivo: string }) {
     if (!faltan) return
+    if (materialRepetido(eleccion)) {
+      setEstado({ tono: "ambar", texto: MSJ_ARIDOS.vinculo_mismo_material })
+      return
+    }
     setVinculando(true)
     for (const s of faltan.sinVincular) {
       const materialId = eleccion[s.articuloCodigo]
-      if (!materialId) continue
-      const r = await vincularMaterialArido({ materialId, plantId, articuloCodigo: s.articuloCodigo })
+      if (!materialId || s.hecho) continue
+      const flags = conf?.articulo === s.articuloCodigo ? conf : null
+      const r = await vincularMaterialArido({ materialId, plantId, articuloCodigo: s.articuloCodigo, reemplazar: !!flags?.reemplazar, mover: !!flags?.mover, motivo: flags?.motivo })
       if (!r.ok) {
         setVinculando(false)
+        if (r.motivo === "reemplaza" || r.motivo === "en_otro") {
+          setConfirmar({
+            articulo: s.articuloCodigo, texto: r.error, tipo: r.motivo, motivo: flags?.motivo || "",
+            flags: { reemplazar: !!flags?.reemplazar || r.motivo === "reemplaza", mover: !!flags?.mover || r.motivo === "en_otro" },
+          })
+          return
+        }
         setEstado({ tono: "ambar", texto: r.error || "No se pudo vincular." })
         return
       }
+      s.hecho = true
     }
     setVinculando(false)
+    setConfirmar(null)
     setFaltan(null)
     setEstado({ tono: "gris", texto: MSJ_ARIDOS.vinculado })
     buscar()
@@ -130,7 +149,7 @@ export function NpAridosBloque({
       return
     }
     setAnulando(null)
-    setEstado({ tono: "gris", texto: "Salida anulada: el stock volvió." })
+    setEstado({ tono: r.sinDevolver?.length ? "ambar" : "gris", texto: MSJ_ARIDOS.anulada(r.sinDevolver || []) })
     recargar(np.id)
   }
 
@@ -199,16 +218,35 @@ export function NpAridosBloque({
                 <Select value={eleccion[s.articuloCodigo] || ""} onValueChange={(v) => setEleccion({ ...eleccion, [s.articuloCodigo]: v })}>
                   <SelectTrigger className="h-8 w-56"><SelectValue placeholder="Material de la planta" /></SelectTrigger>
                   <SelectContent>
-                    {faltan.materiales.map((m) => <SelectItem key={m.id} value={m.id}>{m.name}</SelectItem>)}
+                    {faltan.materiales.map((m) => {
+                      // Un material, un artículo: no se ofrece el que ya está con otro artículo de esta NP ni el elegido para otro
+                      const usado = m.enLaNp || Object.entries(eleccion).some(([a, id]) => id === m.id && Number(a) !== s.articuloCodigo)
+                      return <SelectItem key={m.id} value={m.id} disabled={usado}>{m.name}{m.enLaNp ? " (ya está en esta NP)" : ""}</SelectItem>
+                    })}
                   </SelectContent>
                 </Select>
               </div>
             ))}
-            <div>
-              <Button type="button" size="sm" className="h-8" disabled={vinculando || faltan.sinVincular.some((s) => !eleccion[s.articuloCodigo])} onClick={vincular}>
-                {vinculando ? <Loader2 className="h-4 w-4 animate-spin" /> : "Vincular"}
-              </Button>
-            </div>
+            {confirmar ? (
+              <div className="grid gap-1 rounded border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
+                <p>{confirmar.texto}</p>
+                <CampoMotivo id="motivo-vincular" value={confirmar.motivo} onChange={(v) => setConfirmar({ ...confirmar, motivo: v })} ejemplo="Ej: el artículo estaba mal vinculado" />
+                <div className="flex gap-2">
+                  <Button type="button" size="sm" className="h-7" disabled={vinculando || !motivoValido(confirmar.motivo)}
+                    onClick={() => vincular({ articulo: confirmar.articulo, ...confirmar.flags, motivo: confirmar.motivo.trim() })}>
+                    {vinculando ? <Loader2 className="h-4 w-4 animate-spin" /> : confirmar.tipo === "en_otro" ? "Sí, pasarlo" : "Sí, cambiarlo"}
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" className="h-7" onClick={() => setConfirmar(null)}>No</Button>
+                </div>
+              </div>
+            ) : (
+              <div>
+                <Button type="button" size="sm" className="h-8" disabled={vinculando || faltan.sinVincular.some((s) => !eleccion[s.articuloCodigo]) || materialRepetido(eleccion)} onClick={() => vincular()}>
+                  {vinculando ? <Loader2 className="h-4 w-4 animate-spin" /> : "Vincular"}
+                </Button>
+                {materialRepetido(eleccion) && <p className="text-amber-700">{MSJ_ARIDOS.vinculo_mismo_material}</p>}
+              </div>
+            )}
           </div>
         ) : (
           <p className="text-xs text-amber-700">{MSJ_ARIDOS.sin_vincular_sin_permiso}</p>
