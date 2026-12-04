@@ -375,6 +375,11 @@ Todas las existentes de `test:zomatik-np`, `test:zomatik-z1`, `test:zomatik-ajus
 
 ## 10. C — Script del caso real (lo corre el dueño, después de publicar y aplicar la migración)
 
+> **Actualizado 03/12:** el dueño corrió un arreglo urgente que dejó la fila traída sin fórmula y con 174 m³, con los
+> dos pedidos encima y la NP duplicada mandada a vaciar. El script que vale es el de
+> `docs/specs/2026-12-03-np-varios-articulos-script.md` (partir esa fila en hermanas H21 108 / H30 66). Lo de abajo
+> queda como historia.
+
 Con el modelo D1, el script **no** reescribe la fila H21: el H30 pasa a ser una fila hermana.
 
 1. **Crear la fila H30** (preferido, por la app): en el pedido H30, bloque de la NP, «Traer NP de Zomatik» → `X` →
@@ -450,3 +455,27 @@ H21; los pedidos salieron con NP nuevas de lista (duplicadas en Zomatik).
 - Descartado: tabla de renglones con usos por renglón (reescribe saldo, Z1 y ajuste); cambiar la fórmula de la fila
   única; no dejar traer NP con varios hormigones.
 ```
+
+## 14. Desvíos de la implementación (fase 1, 03/12)
+
+- **Sección de `zomatik.md`:** main ya tenía la 34 (arena de la OF): esta va como **35**. Si `feat/bombeo-np` toma la
+  35, renumerar al publicar.
+- **Renglón de hormigón sin fórmula (3.1):** para saber si un renglón sin fórmula es de hormigón (y no bombeo ni fibra)
+  se mira `zomatik_articulos.linea` (empieza con «Hormig»). Si el artículo no está en la copia, no se avisa.
+- **Renglón doble de otra hermana:** aviso propio `msjRenglonDobleHermana` («La NP tiene dos renglones de {artículo}: ese
+  hormigón no se programa desde el sistema.»), en vez de reusar el de "sin fórmula".
+- **Registrar hermanas:** si la elegida choca con la marca (23505) se usa esa y no se insertan las otras (las insertó el
+  que ganó). Una hermana que choca se saltea.
+- **Actividad al traer:** además de `Hormigones`, si se agregó una hermana a una NP ya traída lleva `Ya estaban` (las
+  marcas de las filas que ya estaban). Con un solo hormigón, la entrada es idéntica a la de antes.
+- **Fila traída sin fórmula** (el arreglo urgente del caso): «Traer NP de Zomatik» no le agrega hermanas (no se sabe su
+  artículo; duplicaría el saldo) y sigue como antes (`otro_articulo`). Prueba en `zomatik-np-traer.test.mjs`.
+- **`npUsable` / `otra_formula`:** recibe el `id` del pedido (opcional) para no contar su propio uso. Desde «Traer NP»
+  (sin pedido) cuenta cualquier uso activo de un pedido activo, o cualquier remito no anulado.
+- **Freno B, Actividad:** «No se generó la NP: hay NP con saldo de este hormigón» (con `NP` y `Libres`), una vez por
+  pedido y conjunto de NP (mismo criterio que los avisos). El descarte se registra en Actividad solo cuando cambia.
+  Sin la migración, el motivo va igual a Actividad con `Guardado: no (falta la migración)`.
+- **Pantalla:** el toast al guardar dice «Hay una NP…» o «Hay NP…» según cuántas frenan. El campo del motivo no tiene
+  "cancelar": «Usar esta NP» sigue disponible. «No sirve» y el freno solo aparecen con la fórmula elegida (sin fórmula no
+  se sabe el artículo). La función del guardado es `handleSave` (la spec decía `handleSubmit`).
+- **Control de eliminadas:** las filas se agrupan por `zomatik_codigo` (sin código, por número).

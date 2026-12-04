@@ -2219,3 +2219,21 @@ despachos del remito (Σ `dispatch_materials.quantity`, prorrateado por el `m3` 
 Va lo de Zomatik (y queda en `of_mp_mensaje`) si no se puede leer, si nuestra fórmula no lleva esa arena (no se puede
 mandar 0) o si lo nuestro no está entre la mitad y el doble de lo de Zomatik. `of_mp_detalle` suma `propuesto` y
 `fuente` (`sistema` / `zomatik`) en las arenas. Sin cambios de base.
+
+## 35. NP de Zomatik con varios hormigones y NP nueva con saldo disponible (03/12/2026) — cambia 28 y 33
+
+Spec: `docs/specs/2026-12-03-np-varios-articulos.md`. Motivo: una NP traída con H21 y H30 quedó registrada solo como
+H21; los pedidos salieron con NP nuevas de lista (duplicadas en Zomatik).
+
+- **Una fila de `zomatik_np` por renglón de hormigón** ("hermanas": mismo número y código, marca con el código del
+  artículo). Se registran todas al traer. Una NP de un hormigón queda como antes.
+- Una fila toma la fórmula del pedido si es otra del mismo artículo y nadie más la usa.
+- Remitos: los de las hermanas cuentan como nuestros. Autorización y control de eliminadas, por NP.
+- **No se puede guardar «NP nueva»** si el cliente tiene en la planta una NP con saldo del mismo hormigón: «Usar esta
+  NP» o «No sirve» con motivo (queda en el pedido y en Actividad). Lo controla también el servidor (la pasada no la
+  genera). Vale igual para «NP de un proyecto» con una NP con saldo de ese proyecto. Sin la migración
+  `202612031200_np_descarte_saldo.sql`, solo controla la pantalla.
+- Hasta la fase 2, el ajuste de una NP con varios hormigones queda "revisar" («Remitir sin ajustar» de un gerencial).
+- Bombeo de traídas: remito final al cerrarse la NP (fase 2, sobre `feat/bombeo-np`).
+- Descartado: tabla de renglones con usos por renglón (reescribe saldo, Z1 y ajuste); cambiar la fórmula de la fila
+  única; no dejar traer NP con varios hormigones.
