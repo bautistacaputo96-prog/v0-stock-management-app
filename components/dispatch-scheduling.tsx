@@ -46,7 +46,7 @@ import { coincideBusqueda } from "@/lib/buscar-texto"
 import { NpChip } from "@/components/zomatik/np-chip"
 import { NpSaldos } from "@/components/zomatik/np-saldos"
 import { NpPregunta, type ProyectoAlta } from "@/components/zomatik/np-pregunta"
-import { MSJ_SALDO } from "@/lib/zomatik/saldo-cliente"
+import { NpAlertaSaldo } from "@/components/zomatik/np-alerta-saldo"
 import { NpCancelarPregunta, npDespuesDeCancelar, npsEnZomatik, type DecisionNpCancelar } from "@/components/zomatik/np-cancelar"
 import { avisarNp, edicionesTrabadas, estadoNpDePedido, generarNpAhora, resolverEdicionNp, tieneEdicionPorHacer, useNp, usePasadaNp, type EdicionNp, type EleccionNp, type EstadoPedidoNp, type NpFila, type NpSaldo } from "@/lib/zomatik/np-cliente"
 import { VincularCartel } from "@/components/zomatik/vincular-cartel"
@@ -1541,11 +1541,12 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                     setNpEleccion({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: x.id })
                   }}
                 />
-                {/* Saldo del cliente (04/12): apenas hay cliente con «Traer NP de Zomatik», el botón a mano */}
-                {npEleccion.tipo === "saldo" && form.client_id && (
-                  <button type="button" className="mt-1 rounded border px-2 py-0.5 text-xs hover:bg-muted/50" onClick={() => setPedirVerSaldo((n) => n + 1)}>
-                    {MSJ_SALDO.boton}
-                  </button>
+                {/* Saldo del cliente (04/12): la alerta «Ojo: este cliente tiene saldo a favor en Zomatik» con el botón que
+                    abre el panel del bloque de la NP (con «NP nueva» si hay NP pendientes; con «Traer NP de Zomatik», siempre) */}
+                {(npEleccion.tipo === "saldo" || npEleccion.tipo === "nueva") && form.client_id && (
+                  <div className="mt-1">
+                    <NpAlertaSaldo clientId={form.client_id} siempre={npEleccion.tipo === "saldo"} onVer={() => setPedirVerSaldo((n) => n + 1)} />
+                  </div>
                 )}
               </SeccionPedido>
             )}

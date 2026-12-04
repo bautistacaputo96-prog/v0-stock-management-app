@@ -4,7 +4,7 @@ Spec: `docs/specs/2026-12-04-saldo-cliente.md` (fases 1 y 1b).
 
 | Archivo | Qué es |
 |---|---|
-| `pend-det.html` | **ARMADO a mano** con la forma REAL verificada el 04/12 (no es una captura): el selector de sucursal (18 REBUCRET, 20 REBUCRET-Planta Canning, 22 TREXCIN), el formulario de búsqueda y, como ÚLTIMA tabla, los datos: la fila de títulos de 13 celdas con vacías intercaladas («Codigo», "", «Descripcion», "", «Cantidad», "", «Entregados», "", «Diferencia», "", «Stock», "", «Espera»), por NP una fila de 2 celdas con todo el encabezado en la primera, sus renglones de 13 celdas (Stock y Espera vacíos), filas vacías entre bloques y al final «Total:». |
+| `pend-det.html` | **ARMADO a mano** copiando la ESTRUCTURA del HTML real del 04/12 (no es una captura): el selector de sucursal (18 REBUCRET, 20 REBUCRET-Planta Canning, 22 TREXCIN), el formulario de búsqueda y, como ÚLTIMA tabla, los datos: títulos de 13 `<td>` (`headerlistado` y separadores `<td width="1" bgcolor="#999999">`); por NP un `<tr height="25">` con el encabezado en un `<td colspan="12">` (links a la NP, la fecha, el cliente, la entrega y los remitos, «Deposito», «Sucursal», «Vend», «Observaciones») y la casilla de prioridad, **sin cerrar**, seguido de un `<tr>` suelto vacío; los renglones `<tr height="20">` de 13 `<td>` con `&nbsp;` en los números y la casilla de espera; un `<input type="hidden" name="vitems…">` suelto entre bloques; y el total sin `</tr>`. |
 
 **Repo público:** cliente ficticio («CLIENTE FICTICIO SA»); números de NP y de remito, fechas, cantidades y códigos de
 artículo INVENTADOS (ninguno es real). Sin precios (el reporte no los trae).

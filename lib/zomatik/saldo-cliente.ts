@@ -55,9 +55,14 @@ export type NpPendDet = {
 /** Lo que no se entiende del reporte: "formato" con el paso y el largo (nunca el HTML, que puede tener datos). */
 const formato = (m: string, html: string) => Object.assign(new Error(`PEND ENT DET: ${m}`), { codigo: "formato", paso: "pend_det", largo: String(html ?? "").length })
 
-/** Las filas de UNA tabla (sin las tablas anidadas), cada una con el texto de TODAS sus celdas (también las vacías). */
+/**
+ * Las filas de UNA tabla, cada una con el texto de TODAS sus celdas (también las vacías). Tolerante como un navegador
+ * (REAL 04/12): Zomatik deja `<tr>` sin cerrar (el encabezado de cada NP y el total), un `<tr>` suelto vacío e inputs
+ * sueltos entre filas. Por eso se corta por cada `<tr` (no por `<tr>…</tr>`) y en cada pedazo se toman sus `<td>`.
+ */
 function filasDeTabla(tabla: string): string[][] {
-  return (tabla.match(/<tr\b(?:(?!<tr\b)[\s\S])*?<\/tr>/gi) || []).map((tr) => (tr.match(/<t[dh]\b[^>]*>[\s\S]*?<\/t[dh]>/gi) || []).map(textoCelda))
+  const pedazos = tabla.split(/<tr\b/i).slice(1)
+  return pedazos.map((p) => (p.match(/<t[dh]\b[^>]*>[\s\S]*?(?:<\/t[dh]>|(?=<t[dh]\b)|$)/gi) || []).map((c) => textoCelda(c.replace(/<\/t[dh]>$/i, "")).replace(/&([a-zA-Z])(acute|grave|tilde|uml|circ);/g, "$1")))
 }
 
 /** Las tablas sin otras tablas adentro, en orden (Zomatik arma el layout con tablas anidadas). */
@@ -86,8 +91,9 @@ const sinTildes = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, 
 export const esSucursalRebucret = (s: string | null) => s === null || sinTildes(s) === "rebucret"
 
 /**
- * PEND ENT DET → las NP pendientes con sus renglones. Forma REAL (verificada el 04/12): la tabla de datos es la ÚLTIMA de
- * la página. Su fila de títulos tiene 13 celdas con vacías intercaladas («Codigo», "", «Descripcion», "", «Cantidad», "",
+ * PEND ENT DET → las NP pendientes con sus renglones. Forma REAL (HTML real del 04/12): la tabla de datos es la ÚLTIMA de
+ * la página (la última con la fila de títulos), con `<tr>` sin cerrar, un `<tr>` vacío suelto después de cada encabezado e
+ * inputs sueltos entre bloques (`filasDeTabla` lo tolera); números con `&nbsp;`. Su fila de títulos tiene 13 celdas con vacías intercaladas («Codigo», "", «Descripcion», "", «Cantidad», "",
  * «Entregados», "", «Diferencia», "", «Stock», "", «Espera»): las columnas se ubican por esa fila. Cada NP es una fila
  * de 2 celdas con todo el texto en la primera («NP 0001-…, Fecha: dd/mm/aaaa, CLIENTE, …, F.Entrega: …, Sucursal: …,
  * RM 1-3401 | …»); sus renglones son las filas que la SIGUEN, con el código en «Codigo»; entre bloques hay filas vacías;
@@ -98,9 +104,11 @@ export const esSucursalRebucret = (s: string | null) => s === null || sinTildes(
 export function parsearPendDet(html: string): { nps: NpPendDet[] } {
   const h = String(html ?? "")
   if (/[?&]pagina=\d+/i.test(h) || />\s*Siguiente\b/i.test(h)) throw formato("el reporte tiene más de una página", h)
-  const tablas = tablasDe(h)
-  const filas = tablas.length ? filasDeTabla(tablas[tablas.length - 1]) : []
-  const iTit = filas.findIndex((f) => f.some((c) => sinTildes(c) === "codigo") && f.some((c) => sinTildes(c) === "diferencia"))
+  // La tabla de datos: la última con la fila de títulos (en la página real es la última tabla)
+  const esTitulo = (f: string[]) => f.some((c) => sinTildes(c) === "codigo") && f.some((c) => sinTildes(c) === "diferencia")
+  const tablas = tablasDe(h).map(filasDeTabla)
+  const filas = [...tablas].reverse().find((t) => t.some(esTitulo)) ?? []
+  const iTit = filas.findIndex(esTitulo)
   if (iTit < 0) throw formato("no está la fila de títulos de la tabla", h)
   const tit = filas[iTit].map(sinTildes)
   const col = { codigo: tit.indexOf("codigo"), nombre: tit.indexOf("descripcion"), cantidad: tit.indexOf("cantidad"), entregado: tit.indexOf("entregados"), pendiente: tit.indexOf("diferencia") }
@@ -383,4 +391,32 @@ export function pendienteDeRenglon(nps: NpPendDet[], numero: string, comprobante
 export const faltaPrevios = (e: unknown) => {
   const x = (e ?? {}) as { code?: string; message?: string }
   return x.code === "42703" || x.code === "PGRST204" || /remitos_previos|m3_entregado_previo/i.test(String(x.message || ""))
+}
+
+// ---------------------------------------------------------------------------
+// La alerta «Ojo: este cliente tiene saldo en Zomatik» (pedido del dueño, 04/12)
+// ---------------------------------------------------------------------------
+
+/**
+ * Cuántas NP con saldo tiene el cliente, sin repetir número: las pendientes en Zomatik que todavía no están en el sistema
+ * (copia nocturna) y las del sistema con m³ libres (sin las que se devuelven o se cerraron).
+ */
+export function cuentaAlertaSaldo(pendientesZomatik: { numero: string }[] | null, sistema: { numero: string | null; libre: number; saldo_decision?: string | null }[] | null): number {
+  const claves = new Set<string>()
+  for (const p of pendientesZomatik ?? []) {
+    const n = numeroNormalizado(p.numero)
+    if (n) claves.add(`${/^NP2\b/i.test(p.numero.trim()) ? "16" : "15"}|${n}`)
+  }
+  for (const x of sistema ?? []) {
+    if (!(Number(x.libre) > 0.001) || x.saldo_decision === "devolver" || x.saldo_decision === "cerrada") continue
+    const n = numeroNormalizado(x.numero)
+    claves.add(n ? `${/^NP2\b/i.test(String(x.numero).trim()) ? "16" : "15"}|${n}` : `?|${claves.size}`)
+  }
+  return claves.size
+}
+
+/** El texto de la alerta: con NP pendientes, cuántas; sin (con «Traer NP de Zomatik» elegido), la invitación a mirarlo. */
+export function textoAlertaSaldo(n: number): string {
+  if (n > 0) return `Ojo: este cliente tiene saldo a favor en Zomatik (${n} NP pendiente${n === 1 ? "" : "s"}).`
+  return "Ojo: mirá el saldo de este cliente en Zomatik antes de elegir la NP."
 }

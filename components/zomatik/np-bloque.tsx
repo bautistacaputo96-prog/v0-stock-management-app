@@ -44,7 +44,7 @@ import { FibraNpAviso } from "@/components/despacho/fibra-np-aviso"
 import { NpAvisoSaldo } from "@/components/zomatik/np-aviso-saldo"
 import { NpElegirFormula } from "@/components/zomatik/np-elegir-formula"
 import { NpSaldoCliente } from "@/components/zomatik/np-saldo-cliente"
-import { MSJ_SALDO } from "@/lib/zomatik/saldo-cliente"
+import { NpAlertaSaldo } from "@/components/zomatik/np-alerta-saldo"
 import { lineaRepartoSaldo, npsParaUsar } from "@/lib/zomatik/np"
 import { bloqueoDe, candidatosAvisoNp, debeAvisarNpConSaldo, descarteCubre, npsQueFrenan, type BloqueoSaldo, type CandidatoAvisoNp, type DescarteSaldoForm } from "@/lib/zomatik/np-aviso-saldo"
 import { avisoProyectoNp, propuestaDeProyecto } from "@/lib/zomatik/np-aviso-proyecto"
@@ -477,8 +477,10 @@ export function NpBloque({
       onCerrar={() => setVerSaldo(false)}
     />
   ) : null
-  const botonVerSaldo = clientId && !deshabilitado && !verSaldo ? (
-    <button type="button" className="rounded border px-2 py-0.5 text-xs hover:bg-muted/50" onClick={() => setVerSaldo(true)}>{MSJ_SALDO.boton}</button>
+  // «Ojo: este cliente tiene saldo a favor en Zomatik» (04/12): con «NP nueva» si hay NP pendientes; con «Traer NP de
+  // Zomatik», siempre. Abre el panel
+  const alertaSaldo = clientId && !verSaldo && (valor.tipo === "nueva" || valor.tipo === "saldo") && !(estado && !estado.entra) ? (
+    <NpAlertaSaldo clientId={clientId} siempre={valor.tipo === "saldo"} deshabilitado={deshabilitado} onVer={() => setVerSaldo(true)} />
   ) : null
   const botonVincular = puedeVincular && !soloLectura ? (
     <button type="button" className="rounded border border-amber-400 bg-white px-2 py-0.5 text-xs font-medium" onClick={onVincular}>Vincular</button>
@@ -519,9 +521,9 @@ export function NpBloque({
           descarte={descarteVale}
           onDescartar={(motivo) => bloqueo && setDescarte({ motivo, np_ids: bloqueo.np_ids })}
           onCambiarDescarte={() => setDescarte(null)}
-          onVerTodo={clientId ? () => setVerSaldo(true) : undefined}
         />
       )}
+      {alertaSaldo}
       <div className="grid grid-cols-1 gap-1.5 md:grid-cols-3">
         {OPCIONES.map(([k, l, d]) => (
           <button
@@ -616,7 +618,6 @@ export function NpBloque({
               {buscando ? "Buscando…" : "Buscar"}
             </button>
             <span className="cursor-help text-muted-foreground" title="El número de la NP en Zomatik: 1195, 0001-00001195 o NP2 2086. Tiene que ser del cliente del pedido.">(?)</span>
-            {botonVerSaldo}
           </div>
           {!clientId && <p className="text-xs text-muted-foreground">Elegí el cliente para buscar, o buscala arriba solo con el número.</p>}
           {busqueda && (
