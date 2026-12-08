@@ -524,7 +524,7 @@ export async function remitosNuestros(sb: SB, npId: string, filaId: string | nul
 /**
  * Los remitos de servicios (bombeo) que el sistema hizo contra la NP de ese código de Zomatik (cubre las hermanas): los
  * 'ok', los que tienen el número guardado en un paso de Grabar (pudieron quedar) y los «Ya está remitido a mano» de un
- * gerencial (con número). Sin la tabla (migración 202612081200 sin aplicar): ninguno. Otro error de la base corta.
+ * gerencial (con número). Sin la tabla (migración 202612081300 sin aplicar): ninguno. Otro error de la base corta.
  */
 export async function serviciosConocidos(sb: SB, npCodigo: number, excluir: string | null = null): Promise<RemitoNuestro[]> {
   const { data, error } = await sb.from("zomatik_remito_servicio").select("id, estado, paso, remito_numero, remito_codigo, comprobante").eq("np_codigo", npCodigo)

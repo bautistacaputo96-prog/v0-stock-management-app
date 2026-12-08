@@ -6,10 +6,11 @@
  *   POST { accion: "crear", pedido_id, np_codigo, dia, fecha, renglones: [{codigo, cantidad}], remitos_vistos }
  *        Confirmar: vuelve a leer la NP, registra el remito (zomatik_servicio_remito_crear) y el robot lo hace después de
  *        responder. 409 { motivo: "np_cambio" }: la NP tiene un remito nuevo, volver a abrir.
- *   POST { accion: "no_va", pedido_id, np_codigo, dia?, motivo }      «No hay bombeo para remitir».
+ *   POST { accion: "no_va", pedido_id, np_codigo, dia, motivo }       «No hay bombeo para remitir» de ese día.
  *   POST { accion: "reintentar", fila_id }                             Una fila que frenó antes de grabar vuelve a la cola.
  *   POST { accion: "a_mano", fila_id, numero, motivo }                 Solo gerencial: «Ya está remitido a mano».
- *   POST { accion: "anular", fila_id, motivo, confirmado_sin_remito? } Solo gerencial: no se remite (revisar / error).
+ *   POST { accion: "anular", fila_id, motivo, confirmado_sin_remito? } Solo gerencial: no se remite.
+ *        Los dos, para una fila 'revisar' / 'error' o un «a mano» del robot sin número (que bloquea su día).
  *
  * Las funciones de la base son SOLO del servidor (en producción no hay rebucret_*): el permiso se controla acá y el
  * usuario y si es gerencial salen de la sesión.
@@ -36,6 +37,8 @@ export async function GET(req: Request) {
   try {
     const r = await exigirSesion()
     if (r.respuesta) return r.respuesta
+    // Lee Zomatik con el turno del robot: en el modo prueba local, no
+    if (r.sesion.local) return respuestaModoLocal()
     const u = r.sesion.usuario
     if (!puedeRemitir(u)) return NextResponse.json({ ok: false, error: SIN_PERMISO }, { status: 403 })
     const pedidoId = new URL(req.url).searchParams.get("pedido") || ""
@@ -50,6 +53,8 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
+  // Al entrar (como /api/zomatik/remito): la lectura de Zomatik de «crear» ya gasta parte del tiempo de la función
+  const inicio = Date.now()
   try {
     const r = await exigirSesion()
     if (r.respuesta) return r.respuesta
@@ -67,7 +72,6 @@ export async function POST(req: Request) {
       if (!entrada) return NextResponse.json({ ok: false, error: "Faltan datos" }, { status: 400 })
       const out = await crearRemitoServicio({ entrada, usuario: u.name })
       if (!out.ok) return NextResponse.json(out, { status: out.status })
-      const inicio = Date.now()
       const id = out.data.id
       // El robot, después de responder (con el turno; si está ocupado, la toma la próxima pasada)
       after(() => procesarRemitosServicios({ usuario: u.name, inicio, filaId: id }).then(() => {}, (e) => console.error("[zomatik-servicios] remito al confirmar", id, (e as Error)?.message)))
@@ -79,7 +83,7 @@ export async function POST(req: Request) {
       const npCodigo = Number(body?.np_codigo)
       const dia = typeof body?.dia === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.dia) ? body.dia : null
       const motivo = motivoDe(body?.motivo)
-      if (!pedidoId || !Number.isInteger(npCodigo) || npCodigo <= 0) return NextResponse.json({ ok: false, error: "Faltan datos" }, { status: 400 })
+      if (!pedidoId || !Number.isInteger(npCodigo) || npCodigo <= 0 || !dia) return NextResponse.json({ ok: false, error: "Faltan datos" }, { status: 400 })
       if (motivo.replace(/\s+/g, "").length < 5) return NextResponse.json({ ok: false, error: "Escribí el motivo (al menos 5 letras)." }, { status: 400 })
       const out = await noVaServicio({ pedidoId, npCodigo, dia, motivo, usuario: u.name })
       return out.ok ? NextResponse.json({ ok: true }) : NextResponse.json(out, { status: out.status })
@@ -89,7 +93,6 @@ export async function POST(req: Request) {
       if (!filaId) return NextResponse.json({ ok: false, error: "Faltan datos" }, { status: 400 })
       const out = await reintentarServicio({ filaId, usuario: u.name })
       if (!out.ok) return NextResponse.json(out, { status: out.status })
-      const inicio = Date.now()
       after(() => procesarRemitosServicios({ usuario: u.name, inicio, filaId }).then(() => {}, (e) => console.error("[zomatik-servicios] reintentar", filaId, (e as Error)?.message)))
       return NextResponse.json({ ok: true })
     }

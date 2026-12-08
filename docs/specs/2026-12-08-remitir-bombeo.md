@@ -1,6 +1,6 @@
 # Remitir bombeo en Zomatik (08/12/2026)
 
-Rama `feat/remitir-bombeo` (sale de `origin/main` dc3f7ea). Migración `supabase/migrations/202612081200_remito_servicios.sql`
+Rama `feat/remitir-bombeo` (sale de `origin/main` dc3f7ea). Migración `supabase/migrations/202612081300_remito_servicios.sql`
 **sin aplicar** (sección 8). Todo detrás de una llave por planta **apagada** (`zomatik_np_config.remitir_servicios_activo`).
 Depende de `feat/np-aridos` (sección 3, D2). Leer antes: `docs/specs/2026-12-03-np-aridos.md` (sección 9, el remito sin OF)
 y `docs/specs/2026-12-02-bombeo-en-np.md` (rama `feat/bombeo-np`).
@@ -168,7 +168,7 @@ tiempo (`quedaTiempo`).
 
 | Archivo | Qué | Patrón |
 |---|---|---|
-| `supabase/migrations/202612081200_remito_servicios.sql` (nuevo) | Sección 8 | `202612041800_remito_aridos.sql` |
+| `supabase/migrations/202612081300_remito_servicios.sql` (nuevo) | Sección 8 | `202612041800_remito_aridos.sql` |
 | `lib/zomatik/remito-aridos-robot.ts` | `generarRemitoSinOf` genérico; `generarRemitoArido` envoltorio | — |
 | `lib/zomatik/remito-servicios.ts` (nuevo, puro) | `propuestaServicios` (D5), `validarServicios`, `marcaServicio`, `observacionesServicio`, `MSJ_SERVICIOS`, `chipServicio` | `remito-aridos.ts`, `z1.ts` |
 | `lib/zomatik/remito-servicios-servidor.ts` (nuevo) | `configServicios`, `llaveServicios`, `leerServiciosPedido` (1.a), `procesarRemitosServicios`, `reintentar`, `estadoServicios` | `remito-aridos-servidor.ts`, `saldo-cliente-servidor.ts` |
@@ -186,7 +186,7 @@ tiempo (`quedaTiempo`).
 
 ## 8. Base de datos
 
-`supabase/migrations/202612081200_remito_servicios.sql`, **sin aplicar**, se puede correr dos veces, en una transacción
+`supabase/migrations/202612081300_remito_servicios.sql`, **sin aplicar**, se puede correr dos veces, en una transacción
 (para probarla: `ROLLBACK`). **No usa ninguna función `rebucret_*` ni `_rebucret_*`** (no existen en producción).
 
 ```sql
@@ -349,6 +349,18 @@ Rama: se unió `feat/np-aridos` (4e0ee5a) con `--no-ff` para tener el robot sin 
     seguridad son controles del SQL (sin base). Fixture armado (`lib/__fixtures__/remito-servicios`), no capturado.
 11. **Sin la migración:** el ítem no aparece (sin `remitir_servicios_activo` la llave queda apagada), la lectura responde
     «Falta la migración», Z1/«Traer NP»/áridos como hoy (pruebas en verde). Migración sin aplicar.
+
+12. **Revisión del 08/12 (rebote de 5d454d0):**
+    - Un «a mano» del robot **sin número** (vio en la NP un remito que no hizo el sistema, que puede ser este mismo bombeo)
+      **bloquea ese día y NP**: `zomatik_servicio_remito_crear` y `zomatik_servicio_no_va` lo rechazan, la propuesta de
+      ese día queda en 0 y el diálogo lo muestra bloqueado. Lo resuelve un gerencial con «Ya está remitido a mano» (con el
+      número: cuenta como remitido) o «Anular» (`zomatik_servicio_a_mano` y `zomatik_servicio_anular` aceptan `a_mano`
+      sin número).
+    - `zomatik_servicio_a_mano` acepta solo `revisar`/`error`/`a_mano` sin número (ya no `pendiente`).
+    - `zomatik_servicio_no_va` exige la NP `ok` y un día con despachos del pedido (el día es obligatorio).
+    - La ruta toma `inicio` al entrar (la relectura de Zomatik de «crear» gasta tiempo de la función) y el GET frena en
+      el modo prueba local.
+    - Migración renombrada a `202612081300_remito_servicios.sql` (ya había otra `202612081200`).
 
 Pendiente fuera de esta fase: fase 2 (chip, abrir al finalizar), las comprobaciones en Zomatik de la sección 5 y sacar el
 6.6 de `feat/bombeo-np` (D4).

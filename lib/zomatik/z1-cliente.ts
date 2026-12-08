@@ -21,6 +21,8 @@ export type ServicioEstado = {
   /** Frenó antes de grabar: «Reintentar» */
   reintentar: boolean
   created_by: string | null
+  /** «A mano» del robot sin número: bloquea su día hasta que lo resuelva un gerencial */
+  bloquea?: boolean
 }
 
 /** El ajuste de una NP del pedido al finalizar (docs/specs/2026-11-06-ajustar-np-al-finalizar.md). */

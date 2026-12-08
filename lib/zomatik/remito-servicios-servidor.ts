@@ -13,7 +13,7 @@
  *
  * LLAVE PROPIA: `zomatik_np_config.remitir_servicios_activo` (APAGADA) y además `activo` (NP) y `deposito`.
  * `llaveServicios()` es el único lugar que arma la llave que pide `navegadorZ1()` para estos remitos.
- * Sin la migración 202612081200 (no existe la tabla o la columna): no hace nada (la lectura dice que falta).
+ * Sin la migración 202612081300 (no existe la tabla o la columna): no hace nada (la lectura dice que falta).
  */
 import { sbServicio } from "@/lib/auth/servidor"
 import { navegadorZ1, mensajeZomatik } from "@/lib/zomatik/cliente"
@@ -28,7 +28,7 @@ import { remitosNuestros, serviciosConocidos } from "@/lib/zomatik/z1-servidor"
 import { DEPENDENCIAS_SALDO, leerPendDet, type DependenciasSaldo } from "@/lib/zomatik/saldo-cliente-servidor"
 import type { NpPendDet } from "@/lib/zomatik/saldo-cliente"
 import {
-  MSJ_SERVICIOS, PASOS_SERVICIO_ANTES_DE_GRABAR, SERVICIOS_POR_DEFECTO, observacionesServicio, propuestaServicios, servicioEnDuda, textoRenglonesServicio,
+  MSJ_SERVICIOS, PASOS_SERVICIO_ANTES_DE_GRABAR, SERVICIOS_POR_DEFECTO, observacionesServicio, propuestaServicios, servicioBloquea, servicioEnDuda, textoRenglonesServicio,
   validarServicios, type PedidoServicios,
 } from "@/lib/zomatik/remito-servicios"
 
@@ -78,12 +78,17 @@ const COLUMNAS_FILA =
 export type FilaServicio = {
   id: string; estado: string; dia: string | null; fecha: string | null; np_numero: string; np_codigo: number; renglones: RenglonServicioDB[]; remito_numero: string | null
   mensaje: string | null; motivo: string | null; en_duda: boolean; reintentar: boolean; created_by: string | null
+  /** 'a_mano' del robot sin número: bloquea su día y NP hasta que lo resuelva un gerencial («a mano» o «Anular») */
+  bloquea: boolean
 }
 const puedeReintentar = (f: { estado: string; paso: string | null }) => f.estado === "error" ? !PASOS_REMITO_GRABADO.includes(f.paso || "") : f.estado === "revisar" && PASOS_SERVICIO_ANTES_DE_GRABAR.includes(f.paso || "inicio")
 const paraPantalla = (f: FilaServicioDB): FilaServicio => ({
   id: f.id, estado: f.estado, dia: f.dia, fecha: f.fecha, np_numero: f.np_numero, np_codigo: f.np_codigo, renglones: f.renglones || [], remito_numero: f.remito_numero,
-  mensaje: f.mensaje, motivo: f.motivo, en_duda: servicioEnDuda(f), reintentar: puedeReintentar(f), created_by: f.created_by,
+  mensaje: f.mensaje, motivo: f.motivo, en_duda: servicioEnDuda(f), reintentar: puedeReintentar(f), created_by: f.created_by, bloquea: servicioBloquea(f),
 })
+
+/** Los días de una NP con un «a mano» del robot sin número: no se vuelven a remitir (propuesta en 0, crear rechaza). */
+const diasBloqueados = (filas: FilaServicioDB[], npCodigo: number) => [...new Set(filas.filter((f) => f.np_codigo === npCodigo && f.dia && servicioBloquea(f)).map((f) => f.dia as string))]
 
 /** Lo ya remitido (ok, o a mano confirmado con número) por día y artículo, de una NP. */
 function yaRemitidoDe(filas: FilaServicioDB[], npCodigo: number): Record<string, Record<string, number>> {
@@ -108,7 +113,9 @@ export type NpServicios = {
   /** Artículos de servicio que la NP trae más de una vez (no se ofrecen: van a mano). */
   dobles: string[]
   remitos_vistos: string[]
-  /** día → código → cantidad propuesta (D5) */
+  /** Días bloqueados por un «a mano» del robot sin número (los resuelve un gerencial) */
+  bloqueados: string[]
+  /** día → código → cantidad propuesta (D5; 0 en los días bloqueados) */
   propuesta: Record<string, Record<string, number>>
 }
 
@@ -238,10 +245,10 @@ export async function leerServiciosPedido(o: { pedidoId: string; usuario: string
     for (const r of deServicio) cuenta.set(r.codigo, (cuenta.get(r.codigo) || 0) + 1)
     const dobles = [...new Set(deServicio.filter((r) => (cuenta.get(r.codigo) || 0) > 1).map((r) => r.nombre || r.codigo))]
     const renglones = deServicio.filter((r) => cuenta.get(r.codigo) === 1 && r.pendiente > 0.0005).map((r) => ({ codigo: Number(r.codigo), nombre: r.nombre, pendiente: r.pendiente }))
-    nps.push({
-      np_codigo: Number(n.zomatik_codigo), numero, enReporte: !!enR, renglones, dobles, remitos_vistos: enR?.remitos || [],
-      propuesta: propuestaServicios({ pedido: ped, dias, renglones, yaRemitido: yaRemitidoDe(filas, Number(n.zomatik_codigo)) }),
-    })
+    const bloqueados = diasBloqueados(filas, Number(n.zomatik_codigo))
+    const propuesta = propuestaServicios({ pedido: ped, dias, renglones, yaRemitido: yaRemitidoDe(filas, Number(n.zomatik_codigo)) })
+    for (const d of bloqueados) if (propuesta[d]) propuesta[d] = Object.fromEntries(Object.keys(propuesta[d]).map((k) => [k, 0]))
+    nps.push({ np_codigo: Number(n.zomatik_codigo), numero, enReporte: !!enR, renglones, dobles, remitos_vistos: enR?.remitos || [], bloqueados, propuesta })
   }
   return {
     ok: true,
@@ -315,6 +322,7 @@ export async function crearRemitoServicio(o: { entrada: EntradaCrearServicio; us
   if (e.fecha < e.dia || e.fecha > lect.hoy) return { ok: false, error: "La fecha del remito tiene que ser entre el día del bombeo y hoy.", status: 422 }
   const np = lect.nps.find((x) => x.np_codigo === e.npCodigo)
   if (!np) return { ok: false, error: "La NP no es de este pedido. Actualizá la pantalla.", status: 422 }
+  if (np.bloqueados.includes(e.dia)) return { ok: false, error: MSJ_SERVICIOS.bloqueado(`${e.dia.slice(8, 10)}/${e.dia.slice(5, 7)}`), status: 422, motivo: "bloqueado" }
   if (!np.renglones.length) return { ok: false, error: MSJ_SERVICIOS.sin_bombeo, status: 422 }
   // Los remitos que tiene la NP ahora tienen que ser los que vio la persona (o menos)
   const vio = new Set(e.vistos.map((x) => claveRemito(x)).filter(Boolean))
@@ -349,7 +357,7 @@ function errorRpc(error: { code?: string; message?: string }, duplicado: string)
 // 1.b / 1.f Otras acciones
 // ---------------------------------------------------------------------------
 
-export async function noVaServicio(o: { pedidoId: string; npCodigo: number; dia: string | null; motivo: string; usuario: string; sb?: SB }): Promise<Respuesta> {
+export async function noVaServicio(o: { pedidoId: string; npCodigo: number; dia: string; motivo: string; usuario: string; sb?: SB }): Promise<Respuesta> {
   const sb = o.sb ?? sbServicio()
   const { data, error } = await sb.rpc("zomatik_servicio_no_va", { p: { usuario: o.usuario, scheduled_dispatch_id: o.pedidoId, np_codigo: o.npCodigo, dia: o.dia, motivo: o.motivo } })
   if (error) return errorRpc(error, "Hay un remito del bombeo de este pedido en curso.")

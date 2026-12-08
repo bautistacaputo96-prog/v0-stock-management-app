@@ -20,6 +20,8 @@
 --   zomatik_remito_servicio                     una fila por remito de servicios (uno por pedido y día de bombeo).
 --   Funciones: zomatik_servicio_remito_crear, zomatik_servicio_remito_tomar, zomatik_servicio_no_va,
 --              zomatik_servicio_a_mano, zomatik_servicio_anular.
+--   Un 'a_mano' del robot SIN número (vio en la NP un remito que no hizo el sistema) bloquea ese día y NP: no se vuelve a
+--   confirmar hasta que un gerencial lo marque «Ya está remitido a mano» (con el número) o lo anule.
 --
 -- Qué pasa con los datos ya cargados:
 --   zomatik_remito_servicio: tabla nueva, vacía.
@@ -166,6 +168,13 @@ BEGIN
     RAISE EXCEPTION 'Poné al menos una cantidad.';
   END IF;
 
+  -- El robot vio un remito que no hizo el sistema para ese día y NP ('a_mano' sin número): puede ser este mismo bombeo.
+  -- No se vuelve a remitir: lo resuelve un gerencial («Ya está remitido a mano» con el número, o «Anular»)
+  IF EXISTS (SELECT 1 FROM zomatik_remito_servicio s WHERE s.scheduled_dispatch_id = v_pedido AND s.dia = v_dia AND s.np_codigo = v_codigo
+              AND s.estado = 'a_mano' AND s.remito_numero IS NULL) THEN
+    RAISE EXCEPTION 'La NP tiene un remito que no hizo el sistema para el bombeo del %: lo resuelve un gerencial («Ya está remitido a mano» o «Anular»).', to_char(v_dia, 'DD/MM');
+  END IF;
+
   -- Nunca dos en curso del mismo pedido (además del índice único). Solo se reemplaza una del mismo día y NP que frenó antes de grabar
   FOR v_previa IN
     SELECT s.id, s.estado, s.dia, s.np_codigo, s.paso, s.remito_numero FROM zomatik_remito_servicio s
@@ -237,7 +246,7 @@ REVOKE EXECUTE ON FUNCTION public.zomatik_servicio_remito_tomar(uuid, text[]) FR
 GRANT EXECUTE ON FUNCTION public.zomatik_servicio_remito_tomar(uuid, text[]) TO service_role;
 
 -- ── «No hay bombeo para remitir» (motivo ≥ 5 letras): fila 'no_va' sin marca ───────────────────────────────────
--- Entrada: usuario, scheduled_dispatch_id, np_codigo, dia (opcional: sin día = todo el pedido), motivo.
+-- Entrada: usuario, scheduled_dispatch_id, np_codigo, dia (un día con despachos del pedido), motivo.
 CREATE OR REPLACE FUNCTION public.zomatik_servicio_no_va(p jsonb)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -257,7 +266,7 @@ BEGIN
   IF length(regexp_replace(coalesce(v_motivo, ''), '\s', '', 'g')) < 5 THEN
     RAISE EXCEPTION 'Escribí el motivo (al menos 5 letras).';
   END IF;
-  IF v_pedido IS NULL OR v_codigo IS NULL THEN
+  IF v_pedido IS NULL OR v_codigo IS NULL OR v_dia IS NULL THEN
     RAISE EXCEPTION 'Faltan datos.';
   END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('zomatik_servicio:' || v_pedido::text, 0));
@@ -270,14 +279,20 @@ BEGIN
     RAISE EXCEPTION 'El remito del bombeo está apagado en esta planta.';
   END IF;
   SELECT n.id, n.numero INTO v_np FROM zomatik_np n
-   WHERE n.zomatik_codigo = v_codigo AND n.numero IS NOT NULL AND n.plant_id = v_plant
+   WHERE n.zomatik_codigo = v_codigo AND n.estado = 'ok' AND n.numero IS NOT NULL AND n.plant_id = v_plant
      AND EXISTS (SELECT 1 FROM zomatik_np_uso u WHERE u.np_id = n.id AND u.scheduled_dispatch_id = v_pedido AND u.activo)
    ORDER BY n.created_at, n.id
    LIMIT 1;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'La NP no es de este pedido o de esta planta. Actualizá la pantalla.';
   END IF;
-  IF EXISTS (SELECT 1 FROM zomatik_remito_servicio s WHERE s.scheduled_dispatch_id = v_pedido AND s.estado IN ('pendiente', 'generando', 'revisar', 'error')) THEN
+  IF NOT EXISTS (SELECT 1 FROM dispatches d WHERE d.scheduled_dispatch_id = v_pedido AND NOT coalesce(d.is_test_dispatch, false)
+                  AND (d.dispatch_date AT TIME ZONE 'America/Argentina/Buenos_Aires')::date = v_dia) THEN
+    RAISE EXCEPTION 'Ese día no hubo despachos de este pedido.';
+  END IF;
+  IF EXISTS (SELECT 1 FROM zomatik_remito_servicio s WHERE s.scheduled_dispatch_id = v_pedido
+              AND (s.estado IN ('pendiente', 'generando', 'revisar', 'error')
+                   OR (s.estado = 'a_mano' AND s.remito_numero IS NULL AND s.dia = v_dia AND s.np_codigo = v_codigo))) THEN
     RAISE EXCEPTION 'Hay un remito del bombeo de este pedido en curso o para revisar: resolvelo primero.';
   END IF;
   INSERT INTO zomatik_remito_servicio (id, scheduled_dispatch_id, np_id, np_codigo, np_numero, plant_id, dia, comprobante, estado, motivo, created_by)
@@ -285,7 +300,7 @@ BEGIN
   INSERT INTO activity_log (user_name, action, entity, entity_id, reference, plant_id, details)
   VALUES (v_usuario, 'editar', 'zomatik_np', v_pedido::text, v_np.numero, v_plant,
           jsonb_strip_nulls(jsonb_build_object('Qué pasó', 'Bombeo: no hay bombeo para remitir', 'NP', v_np.numero,
-            'Día del bombeo', CASE WHEN v_dia IS NOT NULL THEN to_char(v_dia, 'DD/MM/YYYY') END, 'Motivo', v_motivo)));
+            'Día del bombeo', to_char(v_dia, 'DD/MM/YYYY'), 'Motivo', v_motivo)));
   RETURN jsonb_build_object('id', v_id);
 END;
 $$;
@@ -293,9 +308,9 @@ REVOKE EXECUTE ON FUNCTION public.zomatik_servicio_no_va(jsonb) FROM PUBLIC, ano
 GRANT EXECUTE ON FUNCTION public.zomatik_servicio_no_va(jsonb) TO service_role;
 
 -- ── «Ya está remitido a mano» (solo gerencial): la fila queda 'a_mano' con el número ────────────────────────────
--- Entrada: fila_id, numero ("RM 0001-00002261"), motivo, usuario, gerencial. Solo una fila que el robot no está
--- trabajando ('error' o 'revisar'; también 'pendiente' sin un Grabar en curso). El número cuenta como remito conocido
--- de la NP para Z1, «Traer NP» y los otros remitos de servicio.
+-- Entrada: fila_id, numero ("RM 0001-00002261"), motivo, usuario, gerencial. Solo una fila 'error' o 'revisar', o
+-- 'a_mano' SIN número (el robot vio un remito que no hizo el sistema: el gerencial dice cuál es el del bombeo). El
+-- número cuenta como remito conocido de la NP para Z1, «Traer NP» y los otros remitos de servicio.
 CREATE OR REPLACE FUNCTION public.zomatik_servicio_a_mano(p jsonb)
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -322,11 +337,8 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'El remito del bombeo no existe. Actualizá la pantalla.';
   END IF;
-  IF v_s.estado NOT IN ('error', 'revisar', 'pendiente') THEN
+  IF NOT (v_s.estado IN ('error', 'revisar') OR (v_s.estado = 'a_mano' AND v_s.remito_numero IS NULL)) THEN
     RAISE EXCEPTION 'Este remito del bombeo no está para revisar (está %).', v_s.estado;
-  END IF;
-  IF v_s.estado = 'pendiente' AND v_s.paso IN ('grabar_remito', 'verificar_remito', 'buscar_remito') THEN
-    RAISE EXCEPTION 'El robot lo está por buscar en Zomatik (se cortó al grabar): esperá a que termine.';
   END IF;
   IF (v_numero LIKE 'RM2 %') <> (v_s.comprobante = '19') THEN
     RAISE EXCEPTION 'La NP es % y el remito tiene que ser %.', CASE WHEN v_s.comprobante = '19' THEN 'NP2' ELSE 'NP' END, CASE WHEN v_s.comprobante = '19' THEN 'RM2' ELSE 'RM' END;
@@ -345,7 +357,7 @@ $$;
 REVOKE EXECUTE ON FUNCTION public.zomatik_servicio_a_mano(jsonb) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.zomatik_servicio_a_mano(jsonb) TO service_role;
 
--- ── Anular un remito del bombeo para revisar (solo gerencial): 'revisar' / 'error' → 'no_va' ────────────────────
+-- ── Anular un remito del bombeo para revisar (solo gerencial): 'revisar' / 'error' / 'a_mano' sin número → 'no_va' ─
 -- Entrada: fila_id, motivo, confirmado_sin_remito, usuario, gerencial. Con el número guardado en un paso de Grabar (en
 -- duda: el remito pudo quedar en Zomatik) exige confirmado_sin_remito («Ya revisé en Zomatik: ese remito no existe»).
 CREATE OR REPLACE FUNCTION public.zomatik_servicio_anular(p jsonb)
@@ -372,7 +384,7 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'El remito del bombeo no existe. Actualizá la pantalla.';
   END IF;
-  IF v_s.estado NOT IN ('revisar', 'error') THEN
+  IF NOT (v_s.estado IN ('revisar', 'error') OR (v_s.estado = 'a_mano' AND v_s.remito_numero IS NULL)) THEN
     RAISE EXCEPTION 'Este remito del bombeo no está para revisar (está %).', v_s.estado;
   END IF;
   IF v_s.remito_numero IS NOT NULL AND v_s.paso IN ('grabar_remito', 'verificar_remito', 'buscar_remito') THEN

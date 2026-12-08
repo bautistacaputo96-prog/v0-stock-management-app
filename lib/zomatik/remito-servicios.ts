@@ -173,6 +173,9 @@ export function textoRenglonesServicio(rs: { codigo: number; nombre?: string | n
     .join(" + ")
 }
 
+/** ¿La fila es un «a mano» del robot (vio un remito ajeno) sin el número del bombeo? Bloquea ese día y NP. */
+export const servicioBloquea = (s: { estado?: string | null; remito_numero?: string | null }) => s.estado === "a_mano" && !s.remito_numero
+
 /** ¿El remito pudo quedar en Zomatik (un Grabar cortado o rechazado con el número guardado)? Lo destraba un gerencial. */
 export function servicioEnDuda(s: { estado?: string | null; remito_numero?: string | null; paso?: string | null }): boolean {
   return !!s.remito_numero && ["error", "revisar"].includes(String(s.estado)) && PASOS_REMITO_GRABADO.includes(s.paso || "")
@@ -196,6 +199,8 @@ export const MSJ_SERVICIOS = {
   confirmado: "Remitiendo el bombeo en Zomatik…",
   apagado: "El remito del bombeo está apagado en esta planta.",
   falta_migracion: "Falta la migración del remito del bombeo: avisale a Bautista.",
+  /** El robot vio un remito que no hizo el sistema para ese día: no se vuelve a remitir hasta que lo resuelva un gerencial. */
+  bloqueado: (dia: string) => `El bombeo del ${dia} quedó a mano: la NP tiene un remito que no hizo el sistema. Lo resuelve un gerencial («Ya está remitido a mano» o «Anular»).`,
   np_cambio: "La NP tiene un remito nuevo en Zomatik desde que abriste esta ventana: volvé a abrir «Remitir bombeo» y revisá lo que queda.",
   // Robot (sin grabar nada)
   sin_cantidad: "No hay cantidades para remitir.",

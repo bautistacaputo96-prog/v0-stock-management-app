@@ -602,7 +602,7 @@ async function articulosDe(sb: SB, formulaIds: string[]): Promise<Map<string, nu
 
 /**
  * Los remitos que grabó (o pudo grabar) el sistema contra las filas del grupo, como "RM 0001-00002250" (3.1.1), y los
- * remitos de servicios (bombeo) de la NP de ese código (08/12, D7; sin la migración 202612081200, ninguno).
+ * remitos de servicios (bombeo) de la NP de ese código (08/12, D7; sin la migración 202612081300, ninguno).
  */
 async function remitosDelGrupo(sb: SB, npIds: string[], npCodigo: number | null = null): Promise<string[]> {
   const out: string[] = []

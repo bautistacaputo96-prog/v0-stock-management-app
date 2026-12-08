@@ -20,7 +20,7 @@ import type { PedidoT } from "./tipos"
 
 type NpLeida = {
   np_codigo: number; numero: string; enReporte: boolean; renglones: { codigo: number; nombre: string; pendiente: number }[]; dobles: string[]
-  remitos_vistos: string[]; propuesta: Record<string, Record<string, number>>
+  remitos_vistos: string[]; bloqueados?: string[]; propuesta: Record<string, Record<string, number>>
 }
 type Lectura = { ok: true; dias: { dia: string; m3: number }[]; nps: NpLeida[]; filas: ServicioEstado[]; hoy: string }
 
@@ -103,10 +103,12 @@ export function RemitirBombeo({ pedido, numero, gerencial, onClose, onCambio }: 
     setTextos(Object.fromEntries((n?.renglones || []).map((r) => [String(r.codigo), cantidadTxt(p[String(r.codigo)] ?? 0, decimalesDe(r.codigo))])))
   }
 
+  // Día bloqueado: el robot vio un remito que no hizo el sistema (puede ser este bombeo). Lo resuelve un gerencial abajo
+  const bloqueado = !!np && !!dia && (np.bloqueados || []).includes(dia)
   const validacion = np ? validarServicios(np.renglones.map((r) => ({ codigo: r.codigo, nombre: r.nombre, texto: textos[String(r.codigo)] ?? "", pendiente: r.pendiente }))) : null
 
   async function confirmar() {
-    if (!pedido || !np || !validacion?.ok || !dia || !fecha) return
+    if (!pedido || !np || bloqueado || !validacion?.ok || !dia || !fecha) return
     setEnviando(true)
     const r = await postear({
       accion: "crear", pedido_id: pedido.id, np_codigo: np.np_codigo, dia, fecha, remitos_vistos: np.remitos_vistos,
@@ -124,9 +126,9 @@ export function RemitirBombeo({ pedido, numero, gerencial, onClose, onCambio }: 
   }
 
   async function hacerNoVa() {
-    if (!pedido || !np || !motivoValido(motivo)) return
+    if (!pedido || !np || !dia || !motivoValido(motivo)) return
     setEnviando(true)
-    const r = await postear({ accion: "no_va", pedido_id: pedido.id, np_codigo: np.np_codigo, dia: dia || null, motivo: motivo.trim() })
+    const r = await postear({ accion: "no_va", pedido_id: pedido.id, np_codigo: np.np_codigo, dia, motivo: motivo.trim() })
     setEnviando(false)
     toast({ title: r.ok ? "Listo: no hay bombeo para remitir" : "No se pudo", description: r.error, variant: r.ok ? undefined : "destructive" })
     if (r.ok) {
@@ -205,7 +207,7 @@ export function RemitirBombeo({ pedido, numero, gerencial, onClose, onCambio }: 
                       <Label htmlFor="bombeo-dia">Día del bombeo</Label>
                       <select id="bombeo-dia" className="h-10 w-full rounded-md border bg-background px-2" value={dia} onChange={(e) => elegirDia(np, e.target.value)}>
                         {lect.dias.map((d) => (
-                          <option key={d.dia} value={d.dia}>{ddmm(d.dia)} · {cantidadTxt(d.m3)} m³{cerradoDia(lect.filas, np.np_codigo, d.dia) ? " · ya tiene remito" : ""}</option>
+                          <option key={d.dia} value={d.dia}>{ddmm(d.dia)} · {cantidadTxt(d.m3)} m³{(np.bloqueados || []).includes(d.dia) ? " · bloqueado (a mano)" : cerradoDia(lect.filas, np.np_codigo, d.dia) ? " · ya tiene remito" : ""}</option>
                         ))}
                       </select>
                     </div>
@@ -216,6 +218,7 @@ export function RemitirBombeo({ pedido, numero, gerencial, onClose, onCambio }: 
                     <Input id="bombeo-fecha" type="date" className="h-10" value={fecha} min={dia} max={lect.hoy} onChange={(e) => setFecha(e.target.value)} />
                   </div>
                 </div>
+                {bloqueado && <p className="text-red-700">{MSJ_SERVICIOS.bloqueado(ddmm(dia))}</p>}
                 <div className="space-y-1.5">
                   {np.renglones.map((r) => {
                     const k = String(r.codigo)
@@ -227,7 +230,7 @@ export function RemitirBombeo({ pedido, numero, gerencial, onClose, onCambio }: 
                             {nombreServicio(r.codigo, r.nombre)}
                             {esBomba(r.codigo) && <span className="ml-1 cursor-help text-xs text-muted-foreground" title={MSJ_SERVICIOS.ayuda_bomba}>(?)</span>}
                           </span>
-                          <Input className={cn("h-10 w-24 text-right tabular-nums", err && "border-red-500")} inputMode="decimal" value={textos[k] ?? ""}
+                          <Input className={cn("h-10 w-24 text-right tabular-nums", err && "border-red-500")} inputMode="decimal" value={textos[k] ?? ""} disabled={bloqueado}
                             onChange={(e) => setTextos((t) => ({ ...t, [k]: e.target.value }))} aria-label={nombreServicio(r.codigo, r.nombre)} />
                           <span className="w-24 text-xs text-muted-foreground">queda {cantidadTxt(r.pendiente, decimalesDe(r.codigo))}</span>
                         </div>
@@ -251,10 +254,10 @@ export function RemitirBombeo({ pedido, numero, gerencial, onClose, onCambio }: 
                       {ddmm(f.dia)} · {f.np_numero} · <span className={cn(f.estado === "ok" && "text-emerald-700", ["revisar", "error"].includes(f.estado) && "text-red-700")}>{MSJ_SERVICIOS.estado(f)}</span>
                     </span>
                     {f.reintentar && <Button size="sm" variant="outline" className="h-8" disabled={enviando} onClick={() => reintentar(f)}>Reintentar</Button>}
-                    {gerencial && ["revisar", "error"].includes(f.estado) && (
+                    {gerencial && (["revisar", "error"].includes(f.estado) || f.bloquea) && (
                       <Button size="sm" variant="outline" className="h-8" disabled={enviando} onClick={() => { setMotivo(""); setNumeroAMano(""); setAccion({ tipo: "a_mano", fila: f }) }}>Ya está remitido a mano</Button>
                     )}
-                    {gerencial && ["revisar", "error"].includes(f.estado) && (
+                    {gerencial && (["revisar", "error"].includes(f.estado) || f.bloquea) && (
                       <Button size="sm" variant="outline" className="h-8" disabled={enviando} onClick={() => { setMotivo(""); setSinRemito(false); setAccion({ tipo: "anular", fila: f }) }}>Anular</Button>
                     )}
                   </div>
@@ -297,8 +300,8 @@ export function RemitirBombeo({ pedido, numero, gerencial, onClose, onCambio }: 
           ) : (
             <>
               <Button className="h-11" variant="outline" disabled={enviando} onClick={onClose}>Cerrar</Button>
-              {lect && np && <Button className="h-11" variant="outline" disabled={enviando} onClick={() => { setMotivo(""); setNoVa(true) }}>{MSJ_SERVICIOS.no_hay}</Button>}
-              {lect && np && np.renglones.length > 0 && <Button className="h-11" disabled={enviando || !validacion?.ok || !fecha} onClick={confirmar}>Remitir en Zomatik</Button>}
+              {lect && np && dia && !bloqueado && <Button className="h-11" variant="outline" disabled={enviando} onClick={() => { setMotivo(""); setNoVa(true) }}>{MSJ_SERVICIOS.no_hay}</Button>}
+              {lect && np && np.renglones.length > 0 && <Button className="h-11" disabled={enviando || bloqueado || !validacion?.ok || !fecha} onClick={confirmar}>Remitir en Zomatik</Button>}
             </>
           )}
         </DialogFooter>
