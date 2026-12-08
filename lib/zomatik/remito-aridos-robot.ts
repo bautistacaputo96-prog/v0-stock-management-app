@@ -12,6 +12,10 @@
  *     como lote, la razón social (los áridos no tienen obra en el sistema). Si falta, "revisar" sin grabar;
  *   - el costo de cada renglón de «Continuar» vuelve en `costos` (control de precio, sin frenar).
  * El robot del hormigón (`generarRemito`) no cambia.
+ *
+ * Desde el 08/12 (docs/specs/2026-12-08-remitir-bombeo.md, D2) el cuerpo es genérico, `generarRemitoSinOf` (renglones
+ * por artículo y cantidad, lugar de entrega preferido opcional, textos por tipo): lo usan los áridos
+ * (`generarRemitoArido`, el envoltorio de siempre) y el remito de servicios (bombeo).
  */
 import { cantidadTexto, conValores, datosSecundarios, multipartLatin1, numeroNormalizado, queryLatin1, recorte, type CampoForm } from "@/lib/zomatik/np"
 import {
@@ -23,6 +27,48 @@ import type { NavegadorNp } from "@/lib/zomatik/np-robot"
 import { MSJ_REMITO_ARIDOS, costosItemsRemito } from "@/lib/zomatik/remito-aridos"
 
 export type RenglonRemitoArido = { articuloCodigo: number; articuloNombre: string; toneladas: number }
+
+/** Un renglón de un remito sin OF: el artículo de la NP y la cantidad a remitir (t, m³ o unidades). */
+export type RenglonSinOf = { articuloCodigo: number; articuloNombre: string; cantidad: number }
+
+/** Los textos de cada tipo de remito sin OF (áridos, servicios). Sin montos. */
+export type TextosRemitoSinOf = {
+  sin_cantidad: string
+  sin_entrega: (falta: string) => string
+  aviso_sin_entrega: string
+  sin_pendientes_np: string
+  sin_pendiente: (articulo: string) => string
+  renglon_doble: (articulo: string) => string
+  supera: (articulo: string, pendiente: number | null, cantidad: number) => string
+  aviso_supera: string
+  sin_stock: (articulo: string, stock: number | null) => string
+  /** «Remitir ahora», «Reintentar»…: el botón que se nombra cuando se terminó el talonario. */
+  boton: string
+}
+
+export type DatosRemitoSinOf = {
+  marca: string
+  /** Código de la NP en Zomatik (modificar_remitos.php?pedido=N) */
+  npCodigo: number
+  comprobante: "7" | "19"
+  deposito: number
+  fecha: string
+  renglones: RenglonSinOf[]
+  patente: string | null
+  observaciones: string
+  observacionesimp: string
+  /** El número elegido (o el que se guardó en un intento anterior). Si está usado se prueban los siguientes. */
+  numero: string
+  /** Lote si ni la entrega ni el alta lo traen (p. ej. la razón social del cliente). */
+  lote: string | null
+  /** Lugar de entrega preferido (la obra del pedido); lo que falte sale del alta y, si no, del cliente. */
+  entrega?: { direccion: string | null; localidad: string | null; lote: string | null } | null
+  /** Hubo un Grabar antes que pudo llegar: primero se busca el remito por su número y la marca. */
+  buscarAntes: boolean
+  /** Los remitos de la NP que son del sistema (o conocidos): cualquier otro frena. */
+  nuestros: RemitoNuestro[]
+  textos: TextosRemitoSinOf
+}
 
 export type DatosRemitoArido = {
   marca: string
@@ -50,14 +96,39 @@ export type ResultadoRemitoArido = ResultadoZ1 & {
   costos?: Record<number, number | null>
 }
 
+/** Textos del remito de áridos (los de siempre). */
+const TEXTOS_ARIDOS: TextosRemitoSinOf = {
+  sin_cantidad: "No hay toneladas para remitir.",
+  sin_entrega: MSJ_REMITO_ARIDOS.sin_entrega,
+  aviso_sin_entrega: "Remito de áridos: falta el lugar de entrega",
+  sin_pendientes_np: MSJ_REMITO_ARIDOS.sin_pendientes_np,
+  sin_pendiente: MSJ_REMITO_ARIDOS.sin_pendiente,
+  renglon_doble: MSJ_REMITO_ARIDOS.renglon_doble,
+  supera: MSJ_REMITO_ARIDOS.supera,
+  aviso_supera: "Salida de áridos mayor que lo pendiente de la NP",
+  sin_stock: MSJ_REMITO_ARIDOS.sin_stock,
+  boton: "«Remitir ahora»",
+}
+
+/** El remito de una salida de áridos: `generarRemitoSinOf` con las t de cada renglón y los textos de áridos. */
 export async function generarRemitoArido(nav: NavegadorNp, d: DatosRemitoArido, o: OpcionesZ1): Promise<ResultadoRemitoArido> {
+  const { renglones, ...resto } = d
+  return generarRemitoSinOf(nav, { ...resto, renglones: renglones.map((x) => ({ articuloCodigo: x.articuloCodigo, articuloNombre: x.articuloNombre, cantidad: x.toneladas })), entrega: null, textos: TEXTOS_ARIDOS }, o)
+}
+
+/**
+ * Remito de venta (RM / RM2) contra una NP, SIN OF ni «Composicion» (D2 de docs/specs/2026-12-08-remitir-bombeo.md): lo
+ * usan los áridos y los servicios (bombeo). Cada renglón con su cantidad y todos los demás pendientes de la NP en 0.
+ */
+export async function generarRemitoSinOf(nav: NavegadorNp, d: DatosRemitoSinOf, o: OpcionesZ1): Promise<ResultadoRemitoArido> {
+  const tx = d.textos
   const azar = o.azar || (() => Math.floor(Math.random() * 345343))
   const boundary = o.boundary || `----rebucret${Date.now().toString(36)}`
   const pref = PREFIJO_REMITO[d.comprobante]
   let costos: Record<number, number | null> | undefined
   const r = await ejecutar(o, async (marcar) => {
     if (!d.npCodigo) throw dato("La NP no tiene código de Zomatik.")
-    if (!d.renglones.length || d.renglones.some((x) => !(x.toneladas > 0))) throw dato("No hay toneladas para remitir.")
+    if (!d.renglones.length || d.renglones.some((x) => !(x.cantidad > 0))) throw dato(tx.sin_cantidad)
     let numero = numeroNormalizado(d.numero)
     if (!numero || numero.slice(0, 4) !== (d.comprobante === "7" ? "0001" : "0099")) throw dato(`El número de remito "${d.numero}" no es del talonario de ${pref}.`)
     await aRebucret(nav)
@@ -84,14 +155,16 @@ export async function generarRemitoArido(nav: NavegadorNp, d: DatosRemitoArido, 
     const cliente = datosSecundarios(sec.html)
     if (!cliente) throw formato("el remito", "los datos del cliente no se entendieron", sec.html)
     const delCliente = datosClienteRemito(f.campos, cliente)
-    // Lugar de entrega (Validarremito los exige): el del alta; si no, el del cliente y la razón social como lote
-    const entregaDireccion = (f.campos.entrega_direccion || cliente.direccion || "").trim()
-    const entregaLocalidad = (f.campos.entrega_localidad || cliente.localidad || "").trim()
-    const lote = (f.campos.lote || d.lote || cliente.razon_social || "").trim()
+    // Lugar de entrega (Validarremito los exige): el preferido (la obra, si vino); si no, el del alta; si no, el del
+    // cliente y la razón social como lote
+    const e = d.entrega || null
+    const entregaDireccion = (e?.direccion || f.campos.entrega_direccion || cliente.direccion || "").trim()
+    const entregaLocalidad = (e?.localidad || f.campos.entrega_localidad || cliente.localidad || "").trim()
+    const lote = (e?.lote || f.campos.lote || d.lote || cliente.razon_social || "").trim()
     const faltaEntrega = !entregaLocalidad ? "la localidad" : !entregaDireccion ? "la dirección" : !lote ? "el lote" : null
     if (faltaEntrega) {
-      const fr = new Freno("revisar", MSJ_REMITO_ARIDOS.sin_entrega(faltaEntrega))
-      fr.aviso = "Remito de áridos: falta el lugar de entrega"
+      const fr = new Freno("revisar", tx.sin_entrega(faltaEntrega))
+      fr.aviso = tx.aviso_sin_entrega
       throw fr
     }
 
@@ -103,28 +176,28 @@ export async function generarRemitoArido(nav: NavegadorNp, d: DatosRemitoArido, 
     const man = await nav.get(`manage_remitos.php?${q}`)
     const items = itemsRemito(man.html)
     if (!items) throw formato("el remito", "los pendientes no se entendieron", man.html)
-    if (!items.length) throw new Freno("revisar", MSJ_REMITO_ARIDOS.sin_pendientes_np, false, man.html)
+    if (!items.length) throw new Freno("revisar", tx.sin_pendientes_np, false, man.html)
     if (items.some((x) => x.pedido !== null && x.pedido !== d.npCodigo)) throw formato("el remito", "vinieron renglones de otra NP", man.html)
     const leidos = costosItemsRemito(man.html)
-    const elegidos = new Map<string, number>() // id del renglón de Zomatik → t
+    const elegidos = new Map<string, number>() // id del renglón de Zomatik → cantidad
     costos = {}
     for (const rg of d.renglones) {
       const mio = items.filter((x) => esItemDe(x, { codigo: rg.articuloCodigo, nombre: rg.articuloNombre }))
-      if (!mio.length) throw new Freno("revisar", MSJ_REMITO_ARIDOS.sin_pendiente(rg.articuloNombre), false, man.html)
-      if (mio.length > 1) throw new Freno("revisar", MSJ_REMITO_ARIDOS.renglon_doble(rg.articuloNombre), false, man.html)
+      if (!mio.length) throw new Freno("revisar", tx.sin_pendiente(rg.articuloNombre), false, man.html)
+      if (mio.length > 1) throw new Freno("revisar", tx.renglon_doble(rg.articuloNombre), false, man.html)
       const it = mio[0]
       costos[rg.articuloCodigo] = leidos.get(it.id) ?? null
-      if (it.pendiente === null || rg.toneladas > it.pendiente + 0.001) {
-        const fr = new Freno("revisar", MSJ_REMITO_ARIDOS.supera(it.nombreArticulo, it.pendiente, rg.toneladas))
-        fr.aviso = "Salida de áridos mayor que lo pendiente de la NP"
+      if (it.pendiente === null || rg.cantidad > it.pendiente + 0.001) {
+        const fr = new Freno("revisar", tx.supera(it.nombreArticulo, it.pendiente, rg.cantidad))
+        fr.aviso = tx.aviso_supera
         throw fr
       }
-      if (!it.sinControlStock && d.deposito !== 99 && (it.stock === null || rg.toneladas > it.stock + 0.001)) {
-        const fs = new Freno("pendiente", MSJ_REMITO_ARIDOS.sin_stock(it.nombreArticulo, it.stock), true)
+      if (!it.sinControlStock && d.deposito !== 99 && (it.stock === null || rg.cantidad > it.stock + 0.001)) {
+        const fs = new Freno("pendiente", tx.sin_stock(it.nombreArticulo, it.stock), true)
         fs.sinStock = true
         throw fs
       }
-      elegidos.set(it.id, rg.toneladas)
+      elegidos.set(it.id, rg.cantidad)
     }
 
     // El número, justo antes de grabar: usado → el siguiente (hasta 5); fuera del talonario → revisar y aviso
@@ -137,7 +210,7 @@ export async function generarRemitoArido(nav: NavegadorNp, d: DatosRemitoArido, 
       if (i === 0 && guardadoNoEsta && v.motivo === "usado")
         return { estado: "revisar", mensaje: `El remito ${pref} ${numero} figura usado en Zomatik pero no aparece en el listado: puede ser el nuestro de un corte. Revisalo en Zomatik antes de seguir.`, paso: "buscar_remito", grabado: true }
       if (v.motivo === "fuera") {
-        const f2 = new Freno("revisar", `El talonario de ${pref} se terminó (${pref} ${numero} no está cargado en Zomatik). Cargá un talonario nuevo y tocá «Remitir ahora». No se grabó nada.`)
+        const f2 = new Freno("revisar", `El talonario de ${pref} se terminó (${pref} ${numero} no está cargado en Zomatik). Cargá un talonario nuevo y tocá ${tx.boton}. No se grabó nada.`)
         f2.aviso = `Cargar talonario nuevo de ${pref} en Zomatik`
         f2.olvidarNumero = true
         throw f2
@@ -156,7 +229,7 @@ export async function generarRemitoArido(nav: NavegadorNp, d: DatosRemitoArido, 
       ...delCliente, comprobante: d.comprobante, numero, fecha: d.fecha, fentrega: d.fecha, deposito: String(d.deposito), transporte: "1",
       entrega_direccion: entregaDireccion, entrega_localidad: entregaLocalidad, lote, patente: d.patente || "", observaciones: d.observaciones, observacionesimp: d.observacionesimp,
     }
-    // «Continuar» precarga TODO lo pendiente: cada renglón de la salida con sus t y todos los demás en 0
+    // «Continuar» precarga TODO lo pendiente: cada renglón con su cantidad y todos los demás en 0
     const renglones = items.flatMap((x) => x.campos.map((c) => (c.nombre.toLowerCase() === `cantidad${x.id}` ? { nombre: c.nombre, valor: elegidos.has(x.id) ? cantidadTexto(elegidos.get(x.id)!) : "0" } : c)))
     const nombresItems = new Set([...renglones, ...camposSueltosRemito(man.html)].map((c) => c.nombre))
     const base = conValores(f.orden.filter((c: CampoForm) => !nombresItems.has(c.nombre)), valores)

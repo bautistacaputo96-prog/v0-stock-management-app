@@ -21,6 +21,7 @@ import { controlarCambiosZ1, prepararOfSueltas, procesarZ1 } from "@/lib/zomatik
 import { procesarEdiciones } from "@/lib/zomatik/edicion-servidor"
 import { ultimosDias } from "@/lib/zomatik/z1"
 import { procesarRemitosAridos } from "@/lib/zomatik/remito-aridos-servidor"
+import { procesarRemitosServicios } from "@/lib/zomatik/remito-servicios-servidor"
 
 export const dynamic = "force-dynamic"
 export const maxDuration = 60
@@ -67,7 +68,15 @@ async function correr(usuario: string, frenar: boolean, inicio: number) {
     } catch (e) {
       console.error("[zomatik-np-aridos] remitos", (e as Error)?.message)
     }
-    return NextResponse.json({ ok: true, pasada, proceso, ediciones, z1, aridos })
+    // Remito del bombeo (docs/specs/2026-12-08-remitir-bombeo.md, 1.g): las filas confirmadas que quedaron en la cola, si
+    // queda tiempo. Con su llave apagada (o sin su migración) no hace nada; un error acá no cambia la pasada.
+    let servicios: unknown = null
+    try {
+      servicios = await procesarRemitosServicios({ usuario, inicio })
+    } catch (e) {
+      console.error("[zomatik-servicios] remitos", (e as Error)?.message)
+    }
+    return NextResponse.json({ ok: true, pasada, proceso, ediciones, z1, aridos, servicios })
   } catch (e) {
     if (faltaMigracion(e)) return NextResponse.json({ ok: false, sinMigracion: true })
     throw e

@@ -485,15 +485,21 @@ const PASOS_REMITO_GRABADO = ["grabar_remito", "verificar_remito", "buscar_remit
  * filas siguientes de esa NP, sin OF ni remito.) Un error de la base corta (la fila vuelve a "pendiente"): nunca se sigue sin saberlo.
  * NP con varios hormigones (03/12): los de TODAS sus hermanas (mismo código de Zomatik): el remito del H21 no frena el
  * del H30.
+ * Remito de servicios (08/12, docs/specs/2026-12-08-remitir-bombeo.md, D7): los remitos del bombeo que hizo el sistema
+ * contra la NP (`serviciosConocidos`) también son nuestros: el bombeo de hoy no frena el hormigón de mañana.
+ * `filaId` (opcional): la fila de Z1 que se está remitiendo (no cuenta); `excluirServicio`: la fila de servicio que se
+ * está remitiendo (la usa el robot del bombeo).
  */
-async function remitosNuestros(sb: SB, npId: string, filaId: string): Promise<RemitoNuestro[]> {
+export async function remitosNuestros(sb: SB, npId: string, filaId: string | null, o: { excluirServicio?: string | null } = {}): Promise<RemitoNuestro[]> {
   type Fila = { remito_numero: string | null; remito_codigo: number | null; comprobante: "7" | "19" | null }
   const { data: np, error: en } = await sb.from("zomatik_np").select("id, zomatik_codigo").eq("id", npId).maybeSingle()
   if (en) throw en
   const ids = [...new Set([npId, ...(await hermanas(sb, { id: npId, zomatik_codigo: (np as { zomatik_codigo?: number | null } | null)?.zomatik_codigo ?? null })).map((x) => x.id)])]
   const { data, error } = await sb.from("zomatik_remitos").select("remito_numero, remito_codigo, comprobante").in("np_id", ids).eq("estado", "ok").eq("remito_estado", "ok")
   if (error) throw error
-  const { data: g, error: e2 } = await sb.from("zomatik_remitos").select("remito_numero, remito_codigo, comprobante").in("np_id", ids).in("paso", PASOS_REMITO_GRABADO).not("remito_numero", "is", null).neq("estado", "anulado").neq("id", filaId)
+  let qg = sb.from("zomatik_remitos").select("remito_numero, remito_codigo, comprobante").in("np_id", ids).in("paso", PASOS_REMITO_GRABADO).not("remito_numero", "is", null).neq("estado", "anulado")
+  if (filaId) qg = qg.neq("id", filaId)
+  const { data: g, error: e2 } = await qg
   if (e2) throw e2
   // Fase 1b (04/12): los remitos que la NP ya tenía en Zomatik cuando se trajo tampoco son "a mano". Sin la migración, ninguno
   const previos: string[] = []
@@ -502,13 +508,34 @@ async function remitosNuestros(sb: SB, npId: string, filaId: string): Promise<Re
   if (!e3) for (const x of (pv as { remitos_previos?: string[] | null }[] | null) || []) previos.push(...(x.remitos_previos || []))
   // Los remitos a mano que ya cerraron OTRAS filas de la NP (y sus hermanas): cada uno ya cubrió sus m³, no son nuevos
   const aMano: string[] = []
-  const { data: am, error: e4 } = await sb.from("zomatik_remitos").select("remito_numero").in("np_id", ids).eq("remito_estado", "a_mano").not("remito_numero", "is", null).neq("estado", "anulado").neq("id", filaId)
+  let qa = sb.from("zomatik_remitos").select("remito_numero").in("np_id", ids).eq("remito_estado", "a_mano").not("remito_numero", "is", null).neq("estado", "anulado")
+  if (filaId) qa = qa.neq("id", filaId)
+  const { data: am, error: e4 } = await qa
   if (e4) throw e4
   for (const x of (am as { remito_numero: string | null }[] | null) || []) aMano.push(...String(x.remito_numero || "").split(",").map((t) => t.trim()).filter(Boolean))
+  const codigo = (np as { zomatik_codigo?: number | null } | null)?.zomatik_codigo ?? null
   return [
     ...[...((data as Fila[]) || []), ...((g as Fila[]) || [])].map((x) => ({ numero: x.remito_numero, codigo: x.remito_codigo, comprobante: x.comprobante })),
     ...[...new Set([...previos, ...aMano])].map((numero) => ({ numero, codigo: null })),
+    ...(codigo ? await serviciosConocidos(sb, codigo, o.excluirServicio ?? null) : []),
   ]
+}
+
+/**
+ * Los remitos de servicios (bombeo) que el sistema hizo contra la NP de ese código de Zomatik (cubre las hermanas): los
+ * 'ok', los que tienen el número guardado en un paso de Grabar (pudieron quedar) y los «Ya está remitido a mano» de un
+ * gerencial (con número). Sin la tabla (migración 202612081200 sin aplicar): ninguno. Otro error de la base corta.
+ */
+export async function serviciosConocidos(sb: SB, npCodigo: number, excluir: string | null = null): Promise<RemitoNuestro[]> {
+  const { data, error } = await sb.from("zomatik_remito_servicio").select("id, estado, paso, remito_numero, remito_codigo, comprobante").eq("np_codigo", npCodigo)
+  if (error) {
+    if (["42P01", "PGRST205", "42703"].includes(String((error as { code?: string }).code || ""))) return []
+    throw error
+  }
+  type F = { id: string; estado: string; paso: string | null; remito_numero: string | null; remito_codigo: number | null; comprobante: "7" | "19" | null }
+  return ((data as unknown as F[] | null) || [])
+    .filter((x) => x.id !== excluir && x.remito_numero && x.estado !== "no_va" && (x.estado === "ok" || x.estado === "a_mano" || PASOS_REMITO_GRABADO.includes(x.paso || "")))
+    .map((x) => ({ numero: x.remito_numero, codigo: x.estado === "ok" ? x.remito_codigo : null, comprobante: x.comprobante }))
 }
 
 /**

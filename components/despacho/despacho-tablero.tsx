@@ -48,6 +48,7 @@ import { ResumenDia } from "./resumen-dia"
 import { EntregaDialog, type EntregaAbierta, type ResultadoDespacho } from "./entrega-dialog"
 import { ReabrirDialog, SuspenderDialog } from "./suspender-dialog"
 import { CancelarDialog, FinalizarDialog } from "./finalizar-dialog"
+import { RemitirBombeo } from "./remitir-bombeo"
 import { HumedadAcopio } from "./humedad-acopio"
 import { usarArrastre } from "./usar-arrastre"
 import type { CamionT, DespachoT, PedidoT, Planta, TipoResuelto, ViajeT } from "./tipos"
@@ -104,6 +105,8 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
   const [sinAjustar, setSinAjustar] = useState<{ pedido: PedidoT; x: Resolver } | null>(null)
   const [motivoSinAjustar, setMotivoSinAjustar] = useState("")
   const [enviandoSinAjustar, setEnviandoSinAjustar] = useState(false)
+  // Remito del bombeo (spec 2026-12-08): el diálogo del pedido elegido
+  const [bombeo, setBombeo] = useState<PedidoT | null>(null)
 
   // Pantalla
   const [selViaje, setSelViaje] = useState<string | null>(null)
@@ -685,6 +688,9 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
         onRemitir={(p) => remitirAhora(p.id)}
         ajustesPorPedido={remitos.ajustes}
         onSinAjustar={(p, x) => { setMotivoSinAjustar(""); setSinAjustar({ pedido: p, x }) }}
+        serviciosPorPedido={remitos.servicios}
+        serviciosActivo={remitos.serviciosActivo}
+        onRemitirBombeo={setBombeo}
         permisos={{ despachar: puedeDespachar, ajusta: (p) => ajustaPedido(p), cancelar: puedeCancelar, gerencial: esGerencial }}
         onConfirmar={confirmarPedido}
         onGerenciador={(p) => setGerenciar({ ...(p as any), plant_id: p.plant_id || planta })}
@@ -894,6 +900,7 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <RemitirBombeo pedido={bombeo} numero={bombeo ? numeroPedido[bombeo.id] ?? null : null} gerencial={esGerencial} onClose={() => setBombeo(null)} onCambio={() => remitos.recargarEn()} />
       <CancelarDialog
         pedido={cancelar} onClose={() => setCancelar(null)} onConfirmar={hacerCancelar}
         extra={npCancelarNps === null ? <p className="text-xs text-muted-foreground">Leyendo la NP del pedido…</p> : cancelar && <NpCancelarPregunta nps={npCancelarNps} despachado={Number(cancelar.dispatched_m3 || 0)} valor={npCancelarDecision} onCambio={setNpCancelarDecision} />}

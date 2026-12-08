@@ -65,6 +65,16 @@ Para confirmar en Zomatik (con una NP de prueba, antes de prender la llave): que
 `novalidarstock = 1` en «Continuar» (si controlan stock, el robot frena "sin stock" fuera del depósito 99); que BOMBA DE
 ARRASTRE acepte 1,5; que un remito con fecha de hace más de 7 días se acepte.
 
+### Decisiones del dueño 08/12
+
+- **P1.** Remito aparte, está bien («es lo mismo»). Queda D1.
+- **P2.** El SUPERFLUIDIFICANTE (10099015) va en el mismo diálogo, propuesto por los m³ del día. La BOMBA PLUMA (10099001) se
+  cobra igual que la de arrastre (10099004): 1 por día, editable (1,5 si arma y desarma). `servicios_articulos` arranca con
+  los 4 artículos.
+- **P3.** El bombeo lo programa en general un gerencial (en el pedido); **remitir** lo puede hacer quien despacha o programa
+  (por ejemplo, el usuario de planta que despacha): permiso `despacho.cargar` o `programacion.cargar`. «Ya está remitido a
+  mano» y anular siguen siendo de un gerencial (D9).
+
 ## 6. Alcance por fases
 
 ### Fase 0 — prerequisitos (no es código de esta rama)
@@ -303,3 +313,42 @@ Prender (después de probar con una NP real y el OK del dueño):
 | Doble cobro con `feat/bombeo-np` | D4: se le saca el 6.6 antes de publicarla; el revisor de esa rama lo controla |
 | Esta rama sale antes que áridos | No se puede (D3): el obrero rebasea sobre `main` con áridos publicado |
 | Turno del robot ocupado (pasada de Z1) | La lectura espera 15 s y responde «ocupado»; la fila creada la toma la pasada |
+
+## 13. Desvíos de la implementación (fase 1, obrero 08/12)
+
+Rama: se unió `feat/np-aridos` (4e0ee5a) con `--no-ff` para tener el robot sin OF; el único conflicto fue `package.json`
+(los dos scripts de prueba). Cuando áridos se publique, esta rama se rebasea sobre `main` (D3).
+
+1. **Lo que se guarda al confirmar lo relee el servidor.** `crear` vuelve a leer PEND ENT DET (mismo turno y tope que la
+   lectura): el pendiente de cada renglón y `remitos_vistos` son los de Zomatik en ese momento, no los que manda la
+   pantalla. Si la NP tiene un remito que la pantalla no vio (alguien remitió entre que se abrió y se confirmó), 409
+   «volvé a abrir» y no se crea nada. Confirmar tarda unos segundos más (o responde «Zomatik está ocupado»).
+2. **«Volvé a confirmar».** El índice «nunca dos en curso» incluye `revisar`/`error`; para que la persona pueda volver a
+   confirmar después de un «En Zomatik queda X…», `zomatik_servicio_remito_crear` pasa a `no_va` («Reemplazado») una fila
+   `revisar`/`error` **del mismo día y NP que frenó antes de grabar**. Si es de otro día, o está en duda (número guardado
+   en un paso de Grabar), o está `pendiente`/`generando`, rechaza.
+3. **Marca:** `<n>` es el número de la NP en Zomatik («NP 0001-00004101»), como en áridos: «Sistema Rebucret - bombeo
+   <pedido8> - <día> [- 2] - NP 0001-00004101».
+4. **Propuesta del superfluidificante (P2):** m³ del día con descarga por bomba, sin importar quién pone la bomba (D5 dice
+   «cliente → todo 0», escrito antes de P2); con descarga directa, 0 como todo lo demás.
+5. **Lugar de entrega:** por campo, el de la obra del pedido (`entregaRemito`), si falta el del alta de la NP y si falta el
+   del cliente (y su razón social como lote). Áridos no cambia (no manda obra).
+6. **Estado para Despacho:** `estadoServicios` vive en `remito-servicios-servidor.ts` y lo suma la ruta
+   `GET /api/zomatik/remito` (`servicios`, `serviciosActivo`), no `estadoRemitos`. Hace falta en la fase 1 porque el ítem
+   del ⋮ depende de la llave de la planta y de si el pedido ya tiene un remito del bombeo. **Sin chip** (fase 2) y sin
+   `chipServicio`.
+7. **Acciones en el mismo diálogo:** abajo, «Remitos del bombeo de este pedido» con su estado, «Reintentar» (cualquiera con
+   permiso; solo `revisar` antes de Grabar o `error` sin Grabar) y, para un gerencial, «Ya está remitido a mano» y
+   «Anular» (solo `revisar`/`error`; en duda exige tildar «Ya revisé en Zomatik: el remito … no existe»).
+8. **NP de la planta:** la NP tiene que ser de la planta del pedido (la del mismo hormigón de otra planta no se ofrece: su
+   depósito es otro).
+9. **Turno de la lectura:** copiado de `saldoDelCliente` (15 s de espera, latido, tope 40 s) en vez de refactorizar
+   `saldo-cliente-servidor.ts`. La lectura no escribe nada (ni Actividad si el reporte no se entiende: lo dice en pantalla).
+10. **Pruebas:** las de Z1 de la sección 10 están en `zomatik-servicios.test.mjs` (prueban `remitosNuestros` exportado con
+    una base simulada), no dentro de `zomatik-z1.test.mjs`; el archivo nuevo se sumó al script `test:zomatik-z1`. Las de
+    seguridad son controles del SQL (sin base). Fixture armado (`lib/__fixtures__/remito-servicios`), no capturado.
+11. **Sin la migración:** el ítem no aparece (sin `remitir_servicios_activo` la llave queda apagada), la lectura responde
+    «Falta la migración», Z1/«Traer NP»/áridos como hoy (pruebas en verde). Migración sin aplicar.
+
+Pendiente fuera de esta fase: fase 2 (chip, abrir al finalizar), las comprobaciones en Zomatik de la sección 5 y sacar el
+6.6 de `feat/bombeo-np` (D4).
