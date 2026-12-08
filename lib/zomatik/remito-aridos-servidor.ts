@@ -215,7 +215,7 @@ export async function procesarRemitosAridos(o: { usuario: string; inicio: number
 
         if (rm.aMano?.length) {
           const m = MSJ_REMITO_ARIDOS.a_mano(rm.aMano)
-          if (!(await guardarSi(sb, s.id, { remito_estado: "a_mano", en_curso_desde: null, mensaje: m, paso: "remito_a_mano", proximo_intento: null })))
+          if (!(await guardarSi(sb, s.id, { remito_estado: "a_mano", remito_numero: null, en_curso_desde: null, mensaje: m, paso: "remito_a_mano", proximo_intento: null })))
             throw new Cambio("La salida cambió mientras se remitía")
           await act({ "Qué pasó": "Remito de áridos: la NP tiene remitos a mano", Mensaje: m })
           await dep.avisar(sb, `Remito de áridos a mano · ${ref}`, lineas(m))
