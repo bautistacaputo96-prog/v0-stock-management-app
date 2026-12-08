@@ -154,7 +154,7 @@ export async function crearSinProgramar(o: {
   const conSaldo = (await npsConSaldo({ sb, clientId: d.client_id, formulaId: d.formula_id, plantId: d.plant_id }))
     .filter((x) => x.libre > 0.001 && (!x.remito || x.remito === d.remito_tipo) && (d.tipo !== "proyecto" || x.proyecto_codigo === d.proyecto_codigo))
   // …y las NP sin programar del mismo hormigón que todavía se están generando (pendiente o generando)
-  const { data: enCurso, error: eEc } = await sb.from("zomatik_np").select("id, m3, marca, tipo, proyecto_codigo").like("marca", `${PREFIJO_SIN_PROGRAMAR}%`).is("scheduled_dispatch_id", null)
+  const { data: enCurso, error: eEc } = await sb.from("zomatik_np").select("id, m3, marca, tipo, proyecto_codigo").like("marca", `${PREFIJO_SIN_PROGRAMAR}%`).is("scheduled_dispatch_id", null).neq("id", o.id)
     .eq("client_id", d.client_id).eq("formula_id", d.formula_id).eq("plant_id", d.plant_id).in("estado", ["pendiente", "generando"])
   if (eEc) throw eEc
   const ec0 = ((enCurso as { id: string; m3: number; marca: string; tipo: string; proyecto_codigo: number | null }[] | null) || []).filter((x) => esNpSinProgramar(x.marca))
