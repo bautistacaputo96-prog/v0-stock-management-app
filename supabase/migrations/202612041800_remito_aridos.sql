@@ -20,6 +20,12 @@
 --                         Zomatik. Pendiente / error / revisar → 'no_va' (sale de la cola).
 --   zomatik_np_arido_registrar: guarda `remitos_previos`.
 --   zomatik_arido_remito_tomar: toma una salida para el robot (atómica), solo el servidor.
+--   Salida en duda (revisión del 04/12): una salida 'error' / 'revisar' con el número guardado en un paso de Grabar puede
+--                         tener el remito en Zomatik. Solo un GERENCIAL la destraba, después de mirar Zomatik:
+--                         · anular_salida_arido con `confirmado_sin_remito` («Ya revisé en Zomatik: ese remito no existe»)
+--                           y motivo (va a Actividad);
+--                         · remito_arido_a_mano («Ya está remitido a mano», con el número y motivo): la salida queda
+--                           'a_mano' con ese número, SIN anular (el stock no se toca).
 --
 -- Qué pasa con los datos ya cargados:
 --   zomatik_np_arido_salida: TODAS las salidas que existen quedan 'no_va' (el DEFAULT de la columna nueva): nunca se
@@ -224,6 +230,21 @@ $$;
 REVOKE EXECUTE ON FUNCTION public.registrar_salida_arido(jsonb) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.registrar_salida_arido(jsonb) TO authenticated, service_role;
 
+-- ── ¿La sesión es de un gerencial? (sin token o con la clave de servicio: sí, como rebucret_exigir) ─────────────
+CREATE OR REPLACE FUNCTION public._arido_es_gerencial()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+  SELECT CASE
+    WHEN nullif(auth.jwt() ->> 'role', '') IS NULL OR auth.jwt() ->> 'role' = 'service_role' THEN true
+    ELSE EXISTS (SELECT 1 FROM public._rebucret_usuario_sesion() s WHERE s.tipo = 'gerencial')
+  END
+$$;
+REVOKE ALL ON FUNCTION public._arido_es_gerencial() FROM PUBLIC, anon, authenticated;
+
 -- ── Anular una salida: la de la fase 1 (con el recuento) + el remito (sección 6.2 y 9.5) ───────────────────────
 CREATE OR REPLACE FUNCTION public.anular_salida_arido(p jsonb)
 RETURNS jsonb
@@ -244,6 +265,8 @@ DECLARE
   v_sin      text[] := ARRAY[]::text[];
   v_ancla    timestamptz;
   v_nota     text;
+  v_sin_rm   boolean := coalesce(nullif(p->>'confirmado_sin_remito', '')::boolean, false);
+  v_en_duda  boolean := false;
   r          record;
 BEGIN
   IF length(regexp_replace(coalesce(v_motivo, ''), '\s', '', 'g')) < 5 THEN
@@ -260,8 +283,20 @@ BEGIN
   IF v_s.remito_estado IN ('ok', 'generando') THEN
     RAISE EXCEPTION 'Ya está remitida en Zomatik%: anulá el remito en Zomatik y avisale a un gerencial.', coalesce(' (' || v_s.remito_numero || ')', '');
   END IF;
+  -- Marcada «Ya está remitido a mano» con el número: tampoco (el remito existe)
+  IF v_s.remito_estado = 'a_mano' AND v_s.remito_numero IS NOT NULL THEN
+    RAISE EXCEPTION 'Está remitida a mano en Zomatik (%): anulá ese remito en Zomatik y avisale a un gerencial.', v_s.remito_numero;
+  END IF;
   IF v_s.remito_numero IS NOT NULL AND v_s.paso IN ('grabar_remito', 'verificar_remito', 'buscar_remito') THEN
-    RAISE EXCEPTION 'Puede estar remitida en Zomatik (%): se cortó al grabar el remito. Revisala en Zomatik antes de anular.', v_s.remito_numero;
+    -- En duda: el remito pudo quedar en Zomatik. Solo un gerencial, confirmando que lo revisó y que NO existe
+    -- ('pendiente' no: el robot la está por buscar)
+    IF NOT v_sin_rm OR v_s.remito_estado NOT IN ('error', 'revisar') THEN
+      RAISE EXCEPTION 'Puede estar remitida en Zomatik (%): se cortó o falló al grabar el remito. Revisala en Zomatik: si el remito no existe, un gerencial la puede anular confirmándolo; si está hecho a mano, marcala «Ya está remitido a mano».', v_s.remito_numero;
+    END IF;
+    IF NOT public._arido_es_gerencial() THEN
+      RAISE EXCEPTION 'Solo un gerencial puede anular una salida con el remito en duda.' USING ERRCODE = '42501';
+    END IF;
+    v_en_duda := true;
   END IF;
   SELECT numero INTO v_numero FROM zomatik_np_arido WHERE id = v_s.np_id;
   FOR r IN
@@ -300,12 +335,69 @@ BEGIN
   VALUES (v_usuario, 'borrar', 'despacho', v_s.withdrawal_id::text, v_numero, v_s.plant_id,
           jsonb_strip_nulls(jsonb_build_object('Qué pasó', 'Salida de áridos anulada', 'NP', v_numero, 'Materiales', array_to_string(v_detalle, ' · '), 'Motivo', v_motivo,
             'No se devuelve stock (recuento posterior)', CASE WHEN cardinality(v_sin) > 0 THEN array_to_string(v_sin, ', ') END,
-            'Remito', CASE WHEN v_s.remito_estado IN ('pendiente', 'error', 'revisar') THEN 'No se remite (sale de la cola)' END)));
+            'Remito', CASE WHEN v_en_duda THEN 'Confirmado por un gerencial: el remito ' || v_s.remito_numero || ' no existe en Zomatik'
+                           WHEN v_s.remito_estado IN ('pendiente', 'error', 'revisar') THEN 'No se remite (sale de la cola)' END)));
   RETURN jsonb_build_object('salida_id', v_s.id, 'withdrawal_id', v_s.withdrawal_id, 'sin_devolver', to_jsonb(v_sin));
 END;
 $$;
 REVOKE EXECUTE ON FUNCTION public.anular_salida_arido(jsonb) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.anular_salida_arido(jsonb) TO authenticated, service_role;
+
+-- ── «Ya está remitido a mano» (revisión del 04/12): la salida queda 'a_mano' con el número, SIN anular ──────────
+-- Entrada: salida_id, numero ("RM2 0099-00002761"), motivo (al menos 5 letras), usuario. Solo un gerencial y solo una
+-- salida que el robot no está trabajando ('error' o 'revisar'; también 'pendiente' sin Grabar en curso). El número
+-- cuenta como remito conocido de la NP para las otras salidas. El stock no se toca.
+CREATE OR REPLACE FUNCTION public.remito_arido_a_mano(p jsonb)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_permiso_0c2 boolean := public.rebucret_exigir('despacho.cargar'); -- fase 0c-2: permiso de la sesión (no sacar)
+  v_usuario  text := coalesce(public.rebucret_usuario(p->>'usuario'), '');
+  v_id       uuid := nullif(p->>'salida_id', '')::uuid;
+  v_numero   text := upper(regexp_replace(btrim(coalesce(p->>'numero', '')), '\s+', ' ', 'g'));
+  v_motivo   text := nullif(btrim(coalesce(p->>'motivo', '')), '');
+  v_s        public.zomatik_np_arido_salida;
+  v_np       text;
+BEGIN
+  IF NOT public._arido_es_gerencial() THEN
+    RAISE EXCEPTION 'Solo un gerencial puede marcar un remito hecho a mano.' USING ERRCODE = '42501';
+  END IF;
+  IF v_numero !~ '^RM2? [0-9]{4}-[0-9]{8}$' THEN
+    RAISE EXCEPTION 'Escribí el número del remito de Zomatik (ej.: RM2 0099-00002761).';
+  END IF;
+  IF length(regexp_replace(coalesce(v_motivo, ''), '\s', '', 'g')) < 5 THEN
+    RAISE EXCEPTION 'Escribí el motivo (al menos 5 letras).';
+  END IF;
+  SELECT * INTO v_s FROM zomatik_np_arido_salida WHERE id = v_id FOR UPDATE;
+  IF NOT FOUND OR v_s.anulada_at IS NOT NULL THEN
+    RAISE EXCEPTION 'La salida no existe o está anulada. Actualizá la pantalla.';
+  END IF;
+  IF v_s.remito_estado NOT IN ('error', 'revisar', 'pendiente') THEN
+    RAISE EXCEPTION 'El remito de esta salida no está para revisar (está %).', v_s.remito_estado;
+  END IF;
+  IF v_s.remito_estado = 'pendiente' AND v_s.paso IN ('grabar_remito', 'verificar_remito', 'buscar_remito') THEN
+    RAISE EXCEPTION 'El robot la está por buscar en Zomatik (se cortó al grabar): esperá a que termine.';
+  END IF;
+  IF (v_numero LIKE 'RM2 %') <> (v_s.comprobante = '19') THEN
+    RAISE EXCEPTION 'La NP es % y el remito tiene que ser %.', CASE WHEN v_s.comprobante = '19' THEN 'NP2' ELSE 'NP' END, CASE WHEN v_s.comprobante = '19' THEN 'RM2' ELSE 'RM' END;
+  END IF;
+  SELECT numero INTO v_np FROM zomatik_np_arido WHERE id = v_s.np_id;
+  UPDATE zomatik_np_arido_salida
+     SET remito_estado = 'a_mano', remito_numero = v_numero, remito_codigo = NULL, paso = 'remito_a_mano', en_curso_desde = NULL, proximo_intento = NULL,
+         mensaje = 'Remitido a mano en Zomatik (' || v_numero || '): lo confirmó ' || v_usuario || '. ' || v_motivo, updated_at = now()
+   WHERE id = v_s.id;
+  INSERT INTO activity_log (user_name, action, entity, entity_id, reference, plant_id, details)
+  VALUES (v_usuario, 'editar', 'despacho', v_s.withdrawal_id::text, v_np, v_s.plant_id,
+          jsonb_strip_nulls(jsonb_build_object('Qué pasó', 'Salida de áridos: ya está remitida a mano en Zomatik', 'NP', v_np, 'Remito', v_numero,
+            'Antes', v_s.remito_estado || coalesce(' (' || v_s.remito_numero || ')', ''), 'Motivo', v_motivo)));
+  RETURN jsonb_build_object('salida_id', v_s.id, 'remito', v_numero);
+END;
+$$;
+REVOKE EXECUTE ON FUNCTION public.remito_arido_a_mano(jsonb) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.remito_arido_a_mano(jsonb) TO authenticated, service_role;
 
 -- ── Tomar una salida para el robot (atómica): desde los estados pedidos, o 'generando' colgada hace más de 3 min ──
 CREATE OR REPLACE FUNCTION public.zomatik_arido_remito_tomar(p_id uuid, p_desde text[])

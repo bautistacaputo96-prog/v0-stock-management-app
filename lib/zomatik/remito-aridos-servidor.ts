@@ -79,9 +79,10 @@ async function remitosNuestros(sb: SB, npId: string, salidaId: string, previos: 
   const { data, error } = await sb.from("zomatik_np_arido_salida").select("id, remito_estado, remito_numero, remito_codigo, comprobante, paso").eq("np_id", npId)
   if (error) throw error
   const filas = ((data as { id: string; remito_estado: string; remito_numero: string | null; remito_codigo: number | null; comprobante: "7" | "19" | null; paso: string | null }[]) || [])
-    .filter((x) => x.id !== salidaId && x.remito_numero && (x.remito_estado === "ok" || PASOS_REMITO_GRABADO.includes(x.paso || "")))
+    .filter((x) => x.id !== salidaId && x.remito_numero && (x.remito_estado === "ok" || x.remito_estado === "a_mano" || PASOS_REMITO_GRABADO.includes(x.paso || "")))
   return [
-    ...filas.map((x) => ({ numero: x.remito_numero, codigo: x.remito_codigo, comprobante: x.comprobante })),
+    // Los «a mano» confirmados por un gerencial (`remito_arido_a_mano`) también son conocidos (pueden ser varios, con coma)
+    ...filas.flatMap((x) => String(x.remito_numero).split(",").map((n) => n.trim()).filter(Boolean).map((numero) => ({ numero, codigo: x.remito_estado === "a_mano" ? null : x.remito_codigo, comprobante: x.comprobante }))),
     ...(previos || []).map((numero) => ({ numero, codigo: null })),
   ]
 }
@@ -227,7 +228,16 @@ export async function procesarRemitosAridos(o: { usuario: string; inicio: number
         }
         // Control de precio (9.4 paso 3): el remito ya salió; si difiere, aviso a los gerenciales (sin montos)
         const control: ControlPrecio = rm.costos ? controlPrecio(renglones.map((x) => ({ precio_t: x.precio_t, costo: rm.costos![x.articuloCodigo] ?? null }))) : "sin_control"
-        await guardarSi(sb, s.id, { remito_estado: "ok", remito_numero: rm.numero, remito_codigo: rm.codigo, en_curso_desde: null, mensaje: null, paso: "ok", ok_at: new Date().toISOString(), proximo_intento: null, sin_stock: 0, precio_control: control })
+        const guardoOk = await guardarSi(sb, s.id, { remito_estado: "ok", remito_numero: rm.numero, remito_codigo: rm.codigo, en_curso_desde: null, mensaje: null, paso: "ok", ok_at: new Date().toISOString(), proximo_intento: null, sin_stock: 0, precio_control: control })
+        if (!guardoOk) {
+          // El remito YA está en Zomatik pero la salida cambió mientras tanto (anulada, tomada por otro): no se pierde
+          // el número. Queda en Actividad y en el log para revisarla a mano.
+          const m = MSJ_REMITO_ARIDOS.ok_sin_guardar(rm.numero || "?")
+          console.error("[zomatik-np-aridos] remito hecho sin poder guardarlo", s.id, rm.numero)
+          await act({ "Qué pasó": "Remito de áridos hecho en Zomatik, pero la salida cambió: revisala", Remito: rm.numero, Mensaje: m })
+          hechas.push({ id: s.id, estado: "cambió", mensaje: m })
+          continue
+        }
         await act({ "Qué pasó": `Remito de áridos en Zomatik: ${rm.numero}`, NP: ref, ...(s.patente ? { Patente: s.patente } : {}), "Control de precio": control === "ok" ? "Igual a la NP" : control === "distinto" ? "Distinto (aviso a gerenciales)" : "Sin control" }, "crear")
         if (control === "distinto") {
           const distintos = renglones.filter((x) => x.precio_t !== null && rm.costos![x.articuloCodigo] !== null && Math.abs(Number(x.precio_t) - Number(rm.costos![x.articuloCodigo])) > 0.01).map((x) => x.articuloNombre)

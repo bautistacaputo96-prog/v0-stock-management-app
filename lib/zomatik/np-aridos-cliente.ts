@@ -119,7 +119,7 @@ export async function registrarSalidaArido(p: {
 }
 
 /** `sinDevolver`: los materiales que no devolvieron stock porque hubo un recuento después de la salida. */
-export async function anularSalidaArido(p: { salida_id: string; motivo: string; usuario: string }): Promise<{ ok: boolean; error?: string; sinDevolver?: string[] }> {
+export async function anularSalidaArido(p: { salida_id: string; motivo: string; usuario: string; confirmado_sin_remito?: boolean }): Promise<{ ok: boolean; error?: string; sinDevolver?: string[] }> {
   const { data, error } = await createClient().rpc("anular_salida_arido" as never, { p } as never)
   if (error) return { ok: false, error: String((error as { message?: string }).message || "No se pudo anular") }
   const sin = (data as { sin_devolver?: unknown } | null)?.sin_devolver
@@ -134,4 +134,10 @@ export async function remitirSalidaArido(salidaId: string): Promise<{ ok: boolea
   } catch {
     return { ok: false, error: MSJ_TRAER.sin_conexion }
   }
+}
+
+/** «Ya está remitido a mano» (solo gerencial): la salida queda 'a_mano' con ese número, sin anular. */
+export async function remitoAridoAMano(p: { salida_id: string; numero: string; motivo: string; usuario: string }): Promise<{ ok: boolean; error?: string }> {
+  const { error } = await createClient().rpc("remito_arido_a_mano" as never, { p } as never)
+  return error ? { ok: false, error: String((error as { message?: string }).message || "No se pudo guardar") } : { ok: true }
 }

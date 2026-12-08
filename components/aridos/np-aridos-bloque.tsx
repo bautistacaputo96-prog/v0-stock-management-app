@@ -20,9 +20,9 @@ import { CampoMotivo, motivoValido } from "@/components/motivo"
 import { usePermisos, currentUserName } from "@/lib/current-user"
 import { MSJ_TRAER } from "@/lib/zomatik/np"
 import { MSJ_ARIDOS, materialRepetido, superaQueda, tTxt, toneladasTipeadas, type SinVincular } from "@/lib/zomatik/np-aridos"
-import { MSJ_REMITO_ARIDOS, PASOS_ANTES_DE_GRABAR } from "@/lib/zomatik/remito-aridos"
+import { MSJ_REMITO_ARIDOS, PASOS_ANTES_DE_GRABAR, numeroRemitoTipeado, remitoEnDuda } from "@/lib/zomatik/remito-aridos"
 import {
-  anularSalidaArido, cargarNpsArido, cerrarNpArido, remitirSalidaArido, traerNpArido, vincularMaterialArido, type MaterialElegible, type NpAridoVista,
+  anularSalidaArido, cargarNpsArido, cerrarNpArido, remitirSalidaArido, remitoAridoAMano, traerNpArido, vincularMaterialArido, type MaterialElegible, type NpAridoVista,
 } from "@/lib/zomatik/np-aridos-cliente"
 
 const fechaCorta = (iso: string | null) =>
@@ -51,7 +51,7 @@ export function NpAridosBloque({
   /** Avisa si el bloque se muestra (llave prendida y migración aplicada). */
   onActivo?: (activo: boolean) => void
 }) {
-  const { puede } = usePermisos()
+  const { puede, esGerencial } = usePermisos()
   const [activo, setActivo] = useState(false)
   const [abiertas, setAbiertas] = useState<NpAridoVista[]>([])
   const [numero, setNumero] = useState("")
@@ -62,7 +62,10 @@ export function NpAridosBloque({
   const [confirmar, setConfirmar] = useState<{ articulo: number; texto: string; tipo: "reemplaza" | "en_otro"; motivo: string; flags: { reemplazar: boolean; mover: boolean } } | null>(null)
   const [eleccion, setEleccion] = useState<Record<number, string>>({})
   const [vinculando, setVinculando] = useState(false)
-  const [anulando, setAnulando] = useState<{ id: string; motivo: string; enviando: boolean } | null>(null)
+  /** `sinRemito`: la salida tiene el remito en duda y un gerencial confirma que NO existe en Zomatik (`confirmo`). */
+  const [anulando, setAnulando] = useState<{ id: string; motivo: string; enviando: boolean; sinRemito?: string | null; confirmo?: boolean } | null>(null)
+  /** «Ya está remitido a mano» (gerencial): el número del remito y el motivo. */
+  const [aMano, setAMano] = useState<{ id: string; numero: string; motivo: string; enviando: boolean } | null>(null)
   const [cerrando, setCerrando] = useState<{ motivo: string; enviando: boolean } | null>(null)
   const [remitiendo, setRemitiendo] = useState<string | null>(null)
 
@@ -142,9 +145,9 @@ export function NpAridosBloque({
   }
 
   async function anular() {
-    if (!anulando || !motivoValido(anulando.motivo) || !np) return
+    if (!anulando || !motivoValido(anulando.motivo) || !np || (anulando.sinRemito && !anulando.confirmo)) return
     setAnulando({ ...anulando, enviando: true })
-    const r = await anularSalidaArido({ salida_id: anulando.id, motivo: anulando.motivo.trim(), usuario: currentUserName() })
+    const r = await anularSalidaArido({ salida_id: anulando.id, motivo: anulando.motivo.trim(), usuario: currentUserName(), ...(anulando.sinRemito ? { confirmado_sin_remito: true } : {}) })
     if (!r.ok) {
       setAnulando({ ...anulando, enviando: false })
       setEstado({ tono: "ambar", texto: r.error || "No se pudo anular." })
@@ -152,6 +155,22 @@ export function NpAridosBloque({
     }
     setAnulando(null)
     setEstado({ tono: r.sinDevolver?.length ? "ambar" : "gris", texto: MSJ_ARIDOS.anulada(r.sinDevolver || []) })
+    recargar(np.id)
+  }
+
+  /** «Ya está remitido a mano» (gerencial): la salida queda con ese remito, sin anular. */
+  async function marcarAMano() {
+    const numero = aMano ? numeroRemitoTipeado(aMano.numero) : null
+    if (!aMano || !numero || !motivoValido(aMano.motivo) || !np) return
+    setAMano({ ...aMano, enviando: true })
+    const r = await remitoAridoAMano({ salida_id: aMano.id, numero, motivo: aMano.motivo.trim(), usuario: currentUserName() })
+    if (!r.ok) {
+      setAMano({ ...aMano, enviando: false })
+      setEstado({ tono: "ambar", texto: r.error || "No se pudo guardar." })
+      return
+    }
+    setAMano(null)
+    setEstado({ tono: "gris", texto: `Salida marcada remitida a mano (${numero}).` })
     recargar(np.id)
   }
 
@@ -332,7 +351,7 @@ export function NpAridosBloque({
                     </span>
                     {s.anulada_at ? (
                       <span>Anulada{s.anulada_motivo ? `: ${s.anulada_motivo}` : ""}</span>
-                    ) : puede("historial", "borrar") && anulando?.id !== s.id ? (
+                    ) : puede("historial", "borrar") && anulando?.id !== s.id && !remitoEnDuda(s) && !["ok", "generando"].includes(String(s.remito_estado)) && !(s.remito_estado === "a_mano" && s.remito_numero) ? (
                       <Button type="button" size="sm" variant="ghost" className="h-6 px-2 text-xs text-destructive" onClick={() => setAnulando({ id: s.id, motivo: "", enviando: false })}>Anular</Button>
                     ) : null}
                   </div>
@@ -348,11 +367,48 @@ export function NpAridosBloque({
                       )}
                     </div>
                   )}
+                  {remitoEnDuda(s) && (
+                    <div className="mt-1 grid gap-1 rounded border border-amber-300 bg-amber-50 p-2 text-amber-900">
+                      <p>El remito {s.remito_numero} pudo quedar en Zomatik (falló o se cortó al grabar). {esGerencial ? "Revisalo en Zomatik:" : "Que lo revise un gerencial en Zomatik."}</p>
+                      {esGerencial && anulando?.id !== s.id && aMano?.id !== s.id && (
+                        <div className="flex flex-wrap gap-2">
+                          <Button type="button" size="sm" variant="outline" className="h-7" onClick={() => { setAMano(null); setAnulando({ id: s.id, motivo: "", enviando: false, sinRemito: s.remito_numero, confirmo: false }) }}>
+                            No existe: anular la salida
+                          </Button>
+                          <Button type="button" size="sm" variant="outline" className="h-7" onClick={() => { setAnulando(null); setAMano({ id: s.id, numero: s.remito_numero || "", motivo: "", enviando: false }) }}>
+                            Ya está remitido a mano
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {aMano?.id === s.id && (
+                    <div className="mt-1 grid gap-1">
+                      <div className="flex items-center gap-2">
+                        <Label htmlFor={`rm-${s.id}`} className="text-xs">Remito en Zomatik</Label>
+                        <Input id={`rm-${s.id}`} className="h-8 w-44" placeholder="RM2 0099-00002761" value={aMano.numero} onChange={(e) => setAMano({ ...aMano, numero: e.target.value })} />
+                      </div>
+                      {aMano.numero.trim() && !numeroRemitoTipeado(aMano.numero) && <p className="text-destructive">Ej.: RM2 0099-00002761 o RM 0001-00002261</p>}
+                      <CampoMotivo id={`motivo-am-${s.id}`} value={aMano.motivo} onChange={(v) => setAMano({ ...aMano, motivo: v })} ejemplo="Ej: lo remitió administración a mano" />
+                      <div className="flex gap-2">
+                        <Button type="button" size="sm" className="h-7" disabled={!numeroRemitoTipeado(aMano.numero) || !motivoValido(aMano.motivo) || aMano.enviando} onClick={marcarAMano}>
+                          {aMano.enviando ? <Loader2 className="h-4 w-4 animate-spin" /> : "Guardar (no se anula)"}
+                        </Button>
+                        <Button type="button" size="sm" variant="outline" className="h-7" onClick={() => setAMano(null)}>No</Button>
+                      </div>
+                    </div>
+                  )}
                   {anulando?.id === s.id && (
                     <div className="mt-1 grid gap-1">
+                      {anulando.sinRemito && (
+                        <label className="flex items-center gap-2 font-medium text-amber-900">
+                          <input type="checkbox" checked={!!anulando.confirmo} onChange={(e) => setAnulando({ ...anulando, confirmo: e.target.checked })} />
+                          {MSJ_REMITO_ARIDOS.confirmar_sin_remito(anulando.sinRemito)}
+                        </label>
+                      )}
                       <CampoMotivo id={`motivo-${s.id}`} value={anulando.motivo} onChange={(v) => setAnulando({ ...anulando, motivo: v })} ejemplo="Ej: se cargó dos veces" />
                       <div className="flex gap-2">
-                        <Button type="button" size="sm" variant="destructive" className="h-7" disabled={!motivoValido(anulando.motivo) || anulando.enviando} onClick={anular}>
+                        <Button type="button" size="sm" variant="destructive" className="h-7" disabled={!motivoValido(anulando.motivo) || anulando.enviando || (!!anulando.sinRemito && !anulando.confirmo)} onClick={anular}>
                           {anulando.enviando ? <Loader2 className="h-4 w-4 animate-spin" /> : "Anular salida"}
                         </Button>
                         <Button type="button" size="sm" variant="outline" className="h-7" onClick={() => setAnulando(null)}>No</Button>

@@ -69,6 +69,9 @@ export const MSJ_REMITO_ARIDOS = {
   sin_pendientes_np: "Zomatik no trajo los pendientes de la NP (¿está sin autorizar o ya remitida?): revisala y tocá «Remitir ahora». No se grabó nada.",
   sin_entrega: (falta: string) => `Falta ${falta} de entrega para el remito (la NP no lo trae y el cliente no lo tiene en Zomatik): completalo en el cliente de Zomatik y tocá «Remitir ahora», o remitilo a mano. No se grabó nada.`,
   a_mano: (numeros: string[]) => `La NP tiene remitos que no hizo el sistema (${numeros.join(", ")}): el robot no remite esta salida. Si no está remitida, remitila a mano en Zomatik.`,
+  ok_sin_guardar: (numero: string) => `Se hizo el remito ${numero} en Zomatik, pero la salida cambió mientras tanto (¿la anularon?): revisala y, si hace falta, anulá el remito en Zomatik.`,
+  /** El remito pudo quedar en Zomatik (se cortó o falló al grabar): solo un gerencial, después de revisar Zomatik. */
+  confirmar_sin_remito: (numero: string) => `Ya revisé en Zomatik: el remito ${numero} no existe.`,
   precio_distinto: (articulos: string[]) => `El precio de ${articulos.join(", ")} en Zomatik no es el que tenía la NP al traerla: el remito salió igual; revisá la NP en Zomatik.`,
   /** Estado del remito, para la lista de salidas (sin montos). */
   estado: (e: { remito_estado?: string | null; remito_numero?: string | null; mensaje?: string | null }): string | null => {
@@ -83,3 +86,20 @@ export const MSJ_REMITO_ARIDOS = {
     }
   },
 } as const
+
+/** ¿La salida pudo quedar remitida en Zomatik (un Grabar cortado o rechazado con el número guardado)? Así no se anula ni
+ *  se reintenta sola: un gerencial confirma que el remito no existe (y la anula) o que está hecho a mano (con el número). */
+export function remitoEnDuda(s: { remito_estado?: string | null; remito_numero?: string | null; paso?: string | null; anulada_at?: string | null }): boolean {
+  return !s.anulada_at && !!s.remito_numero && ["error", "revisar"].includes(String(s.remito_estado)) && PASOS_REMITO_GRABADO.includes(s.paso || "")
+}
+
+/** "RM2 0099-00002761" / "0099-2761" → "RM2 0099-00002761" (el prefijo, del punto de venta si no vino). null si no se entiende. */
+export function numeroRemitoTipeado(s: unknown): string | null {
+  const t = String(s ?? "").trim().toUpperCase().replace(/\s+/g, " ")
+  const m = t.match(/^(RM2?\s+)?(\d{1,4})\s*-\s*(\d{1,8})$/)
+  if (!m) return null
+  const punto = m[2].padStart(4, "0")
+  const pref = m[1] ? m[1].trim() : punto === "0099" ? "RM2" : punto === "0001" ? "RM" : null
+  if (!pref || (pref === "RM2" && punto !== "0099") || (pref === "RM" && punto !== "0001")) return null
+  return `${pref} ${punto}-${m[3].padStart(8, "0")}`
+}
