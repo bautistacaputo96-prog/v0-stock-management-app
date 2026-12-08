@@ -74,7 +74,7 @@ export type OpcionesZ1 = {
   boundary?: string
 }
 
-class Freno extends Error {
+export class Freno extends Error {
   estado: ResultadoZ1["estado"]
   reintentar: boolean
   recorte?: string
@@ -88,8 +88,8 @@ class Freno extends Error {
     if (html) this.recorte = recorte(html)
   }
 }
-const formato = (que: string, m: string, html?: string) => new Freno("error", `Zomatik cambió el formulario de ${que} (${m}). No se mandó nada.`, false, html)
-const dato = (m: string) => new Freno("error", m, false)
+export const formato = (que: string, m: string, html?: string) => new Freno("error", `Zomatik cambió el formulario de ${que} (${m}). No se mandó nada.`, false, html)
+export const dato = (m: string) => new Freno("error", m, false)
 const esDeRed = (e: unknown) => ["sin_respuesta", "sesion_caida", "login_bloqueado", "sin_credenciales"].includes(String((e as { codigo?: string })?.codigo || ""))
 /**
  * Una excepción que no es de Zomatik (ZomatikError trae `codigo`) es un error nuestro: no se tapa. Va "Error interno:
@@ -102,26 +102,26 @@ export function errorInterno(e: unknown): string | null {
   return `Error interno: ${x?.message || String(e)}`
 }
 const mensajeDe = (e: unknown) => errorInterno(e) ?? (e instanceof Error ? e.message : String(e || "Error de Zomatik"))
-const ascii = (s: string) => {
+export const ascii = (s: string) => {
   const out = new Uint8Array(s.length)
   for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i) & 255
   return out
 }
 
-async function aRebucret(nav: NavegadorNp) {
+export async function aRebucret(nav: NavegadorNp) {
   if (!(await nav.sucursal(SUCURSAL_REBUCRET))) throw Object.assign(new Error("La sesión de Zomatik se cerró al elegir la sucursal"), { codigo: "sesion_caida" })
 }
 
 /** La sucursal que muestra una página (selector frm_selsuc); null si no lo trae. */
 const sucursalDe = (html: string) => camposFormulario(html, /frm_selsuc/i)?.campos.selsuc ?? null
 
-function rechazo(r: RespuestaNav): string | null {
+export function rechazo(r: RespuestaNav): string | null {
   if (r.status >= 300 && r.status < 400) return null
   const a = alertasDe(r.html)
   return a.length ? a.join(" · ") : null
 }
 
-async function ejecutar(o: OpcionesZ1, cuerpo: (marcar: (p: string, extra?: Record<string, unknown>) => Promise<void>, estado: { grabado: boolean; paso: string }) => Promise<ResultadoZ1>): Promise<ResultadoZ1> {
+export async function ejecutar(o: OpcionesZ1, cuerpo: (marcar: (p: string, extra?: Record<string, unknown>) => Promise<void>, estado: { grabado: boolean; paso: string }) => Promise<ResultadoZ1>): Promise<ResultadoZ1> {
   const estado = { grabado: false, paso: "inicio" }
   const marcar = async (p: string, extra?: Record<string, unknown>) => {
     estado.paso = p
@@ -562,7 +562,7 @@ async function filasRemitos(nav: NavegadorNp, filtros: Record<string, string>, a
  *   "otro"     se leyó y no la tiene (lo cargó otro);
  *   "ilegible" no se pudo leer (sin formulario u observaciones): no se sabe de quién es.
  */
-async function remitoPorNumero(nav: NavegadorNp, numero: string, marca: string, desde: string, hoy: string, azar: () => number): Promise<{ codigo: number; numero: string; de: "nuestro" | "otro" | "ilegible" } | null> {
+export async function remitoPorNumero(nav: NavegadorNp, numero: string, marca: string, desde: string, hoy: string, azar: () => number): Promise<{ codigo: number; numero: string; de: "nuestro" | "otro" | "ilegible" } | null> {
   const filas = await filasRemitos(nav, { bus_fechad: desde, bus_fechah: diaSiguiente(hoy) }, azar)
   const fila = filas.find((x) => numeroNormalizado(x.numero) === numeroNormalizado(numero))
   if (!fila) return null
@@ -620,7 +620,7 @@ export async function remitoAManoEnNp(nav: NavegadorNp, d: { npCodigo: number; n
   return otros.length ? { estado: "a_mano", numeros: otros.map((x) => x.numero), propio: propios[0]?.numero ?? null } : { estado: "libre" }
 }
 
-const siguiente = (numero: string) => `${numero.slice(0, 5)}${String(Number(numero.slice(5)) + 1).padStart(8, "0")}`
+export const siguiente = (numero: string) => `${numero.slice(0, 5)}${String(Number(numero.slice(5)) + 1).padStart(8, "0")}`
 
 export async function generarRemito(nav: NavegadorNp, d: DatosRemito, o: OpcionesZ1): Promise<ResultadoZ1> {
   const azar = o.azar || (() => Math.floor(Math.random() * 345343))

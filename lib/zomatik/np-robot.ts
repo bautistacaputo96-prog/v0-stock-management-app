@@ -1205,7 +1205,7 @@ export async function buscarNpPorNumero(nav: NavegadorNp, d: { numero: string; c
  * (`manage_pedidos.php` con pedidos=N y su pedidos_unico) y los comprobantes. No sigue ningún link de acción, no
  * escribe nada y no cambia de sucursal salvo a la 18. Sin costo ni total. Lo que no se entiende tira "formato".
  */
-export async function leerNpParaTraer(nav: NavegadorNp, d: { codigo: number; numero: string; comprobante: "15" | "16" | null }, o: { azar?: () => number } = {}): Promise<Omit<NpLeidaTraer, "fila">> {
+export async function leerNpParaTraer(nav: NavegadorNp, d: { codigo: number; numero: string; comprobante: "15" | "16" | null }, o: { azar?: () => number; conPrecio?: boolean } = {}): Promise<Omit<NpLeidaTraer, "fila">> {
   const azar = o.azar || (() => Math.floor(Math.random() * 345343))
   if (!Number.isInteger(d.codigo) || d.codigo <= 0) throw noSeEntiende("listado", "la fila no trae el código de la NP")
   await aRebucret(nav)
@@ -1239,7 +1239,8 @@ export async function leerNpParaTraer(nav: NavegadorNp, d: { codigo: number; num
       // Una NP del sistema (con su marca en las observaciones) no se trae
       marcaSistema: tieneMarcaDelSistema(c.observaciones),
     },
-    renglones: det.renglones.map((r) => ({ codigoArticulo: r.codigoArticulo, nombreArticulo: r.nombreArticulo, cantidad: numeroZomatik(r.cantidad) })),
+    // Con `conPrecio` (NP de áridos, docs/specs/2026-12-03-np-aridos.md): el `costo` del renglón, neto por unidad
+    renglones: det.renglones.map((r) => ({ codigoArticulo: r.codigoArticulo, nombreArticulo: r.nombreArticulo, cantidad: numeroZomatik(r.cantidad), ...(o.conPrecio ? { precio: numeroZomatik(r.costo) } : {}) })),
     comprobantes: comprobantes ? { remitos: comprobantes.remitos.map((x) => ({ numero: x.numero })), facturas: comprobantes.facturas.map((x) => ({ numero: x.numero })) } : null,
   }
 }

@@ -1314,7 +1314,7 @@ export type MotivoTraer =
   | "formula_sin_vinculo" | "otro_articulo" | "sin_formula" | "elegir_formula" | "renglon_doble" | "anulada" | "inactiva" | "sin_autorizar"
   | "otro_deposito" | "otro_remito" | "con_remitos" | "sin_m3" | "usada" | "otra_planta" | "cerrada" | "revisar" | "anulada_sistema"
   | "ajustandose" | "ocupado" | "zomatik" | "no_se_entiende" | "comprobantes_ilegibles" | "apagada" | "sin_conexion"
-  | "deposito_sin_planta" | "otra_formula"
+  | "deposito_sin_planta" | "otra_formula" | "es_de_aridos"
 
 const m3Txt = (n: number) => String(Math.round(Number(n) * 1000) / 1000).replace(".", ",")
 
