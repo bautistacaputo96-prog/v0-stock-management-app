@@ -4,7 +4,6 @@
  * /api/zomatik/np-aridos (servidor). La salida y su anulación van directo a la base, con el permiso de la sesión
  * (registrar_salida_arido / anular_salida_arido).
  */
-import { createClient } from "@/lib/supabase/client"
 import { MSJ_TRAER } from "@/lib/zomatik/np"
 import type { MotivoArido, SinVincular } from "@/lib/zomatik/np-aridos"
 import type { MaterialElegible, NpAridoVista, ResultadoVincular, VinculoMaterial } from "@/lib/zomatik/np-aridos-servidor"
@@ -104,29 +103,33 @@ export async function cerrarNpArido(npId: string, motivo: string): Promise<{ ok:
   }
 }
 
-/** La salida contra la NP (una transacción de la base). `supera`: la base pide confirmación (error SUPERA_NP). */
+/** La salida contra la NP (una transacción de la base, por /api/zomatik/np-aridos). `supera`: la base pide confirmación.
+ *  Con el remito automático de la planta, el servidor lanza el robot solo. */
 export async function registrarSalidaArido(p: {
-  np_id: string; plant_id: string; fecha: string; patente: string; notes: string; created_by: string; usuario: string
+  np_id: string; plant_id: string; fecha: string; patente: string; notes: string; created_by: string
   supera_confirmado: boolean; renglones: { renglon_id: string; toneladas: number }[]
 }): Promise<{ ok: true; salidaId: string | null; remitir: boolean } | { ok: false; supera: boolean; error: string }> {
-  const { data, error } = await createClient().rpc("registrar_salida_arido" as never, { p } as never)
-  if (!error) {
-    const d = (data ?? {}) as { salida_id?: string; remitir?: boolean }
-    return { ok: true, salidaId: d.salida_id ?? null, remitir: d.remitir === true }
+  try {
+    const { status, j } = await post({ accion: "salida", ...p }, 30_000)
+    if (status === 200 && j?.ok) return { ok: true, salidaId: (j.salida_id as string) ?? null, remitir: j.remitir === true }
+    return { ok: false, supera: j?.supera === true, error: (j?.error as string) || `Error ${status}` }
+  } catch {
+    return { ok: false, supera: false, error: MSJ_TRAER.sin_conexion }
   }
-  const m = String((error as { message?: string }).message || "")
-  return { ok: false, supera: m.includes("SUPERA_NP"), error: m || "No se pudo registrar la salida" }
 }
 
 /** `sinDevolver`: los materiales que no devolvieron stock porque hubo un recuento después de la salida. */
-export async function anularSalidaArido(p: { salida_id: string; motivo: string; usuario: string; confirmado_sin_remito?: boolean }): Promise<{ ok: boolean; error?: string; sinDevolver?: string[] }> {
-  const { data, error } = await createClient().rpc("anular_salida_arido" as never, { p } as never)
-  if (error) return { ok: false, error: String((error as { message?: string }).message || "No se pudo anular") }
-  const sin = (data as { sin_devolver?: unknown } | null)?.sin_devolver
-  return { ok: true, sinDevolver: Array.isArray(sin) ? sin.map(String) : [] }
+export async function anularSalidaArido(p: { salida_id: string; motivo: string; confirmado_sin_remito?: boolean }): Promise<{ ok: boolean; error?: string; sinDevolver?: string[] }> {
+  try {
+    const { status, j } = await post({ accion: "anular", ...p }, 20_000)
+    if (status === 200 && j?.ok) return { ok: true, sinDevolver: Array.isArray(j.sin_devolver) ? (j.sin_devolver as unknown[]).map(String) : [] }
+    return { ok: false, error: (j?.error as string) || `Error ${status}` }
+  } catch {
+    return { ok: false, error: MSJ_TRAER.sin_conexion }
+  }
 }
 
-/** «Remitir ahora» (fase 2): el robot remite la salida después de responder. También se llama al registrarla. */
+/** «Remitir ahora» (fase 2): el robot remite la salida después de responder. */
 export async function remitirSalidaArido(salidaId: string): Promise<{ ok: boolean; error?: string }> {
   try {
     const { status, j } = await post({ accion: "remitir", salida_id: salidaId }, 20_000)
@@ -137,7 +140,11 @@ export async function remitirSalidaArido(salidaId: string): Promise<{ ok: boolea
 }
 
 /** «Ya está remitido a mano» (solo gerencial): la salida queda 'a_mano' con ese número, sin anular. */
-export async function remitoAridoAMano(p: { salida_id: string; numero: string; motivo: string; usuario: string }): Promise<{ ok: boolean; error?: string }> {
-  const { error } = await createClient().rpc("remito_arido_a_mano" as never, { p } as never)
-  return error ? { ok: false, error: String((error as { message?: string }).message || "No se pudo guardar") } : { ok: true }
+export async function remitoAridoAMano(p: { salida_id: string; numero: string; motivo: string }): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const { status, j } = await post({ accion: "a_mano", ...p }, 20_000)
+    return status === 200 && j?.ok ? { ok: true } : { ok: false, error: (j?.error as string) || `Error ${status}` }
+  } catch {
+    return { ok: false, error: MSJ_TRAER.sin_conexion }
+  }
 }

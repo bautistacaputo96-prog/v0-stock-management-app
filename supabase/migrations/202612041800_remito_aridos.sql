@@ -20,6 +20,12 @@
 --                         Zomatik. Pendiente / error / revisar → 'no_va' (sale de la cola).
 --   zomatik_np_arido_registrar: guarda `remitos_previos`.
 --   zomatik_arido_remito_tomar: toma una salida para el robot (atómica), solo el servidor.
+--   PERMISOS (corregido el 08/12): en producción NO existen las funciones rebucret_* (la migración 202611241900 de
+--   seguridad no está aplicada). Ninguna función de áridos las usa: todas son SOLO del servidor (clave de servicio,
+--   REVOKE a anon y authenticated) y la ruta /api/zomatik/np-aridos controla el permiso (exigirSesion + puedeCon), manda
+--   el usuario de la sesión (`usuario`) y si es gerencial (`gerencial`). Esta migración REEMPLAZA también
+--   registrar_salida_arido y anular_salida_arido de la fase 1 (ya aplicada con llamadas a rebucret_*, que fallan al
+--   ejecutarse) y les saca el permiso a authenticated.
 --   Salida en duda (revisión del 04/12): una salida 'error' / 'revisar' con el número guardado en un paso de Grabar puede
 --                         tener el remito en Zomatik. Solo un GERENCIAL la destraba, después de mirar Zomatik:
 --                         · anular_salida_arido con `confirmado_sin_remito` («Ya revisé en Zomatik: ese remito no existe»)
@@ -115,8 +121,7 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
-  v_permiso_0c2 boolean := public.rebucret_exigir('despacho.cargar'); -- fase 0c-2: permiso de la sesión (no sacar)
-  v_usuario    text := coalesce(public.rebucret_usuario(p->>'usuario'), '');
+  v_usuario    text := coalesce(nullif(btrim(coalesce(p->>'usuario', '')), ''), 'sistema'); -- lo pone el servidor (sesión)
   v_np_id      uuid := nullif(p->>'np_id', '')::uuid;
   v_plant_id   uuid := nullif(p->>'plant_id', '')::uuid;
   v_fecha      date := coalesce(nullif(p->>'fecha', '')::date, (now() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date);
@@ -227,23 +232,11 @@ BEGIN
   RETURN jsonb_build_object('salida_id', v_salida, 'withdrawal_id', v_id, 'supera', v_supera, 'remitir', v_remitir);
 END;
 $$;
-REVOKE EXECUTE ON FUNCTION public.registrar_salida_arido(jsonb) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.registrar_salida_arido(jsonb) TO authenticated, service_role;
+REVOKE EXECUTE ON FUNCTION public.registrar_salida_arido(jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.registrar_salida_arido(jsonb) TO service_role;
 
--- ── ¿La sesión es de un gerencial? (sin token o con la clave de servicio: sí, como rebucret_exigir) ─────────────
-CREATE OR REPLACE FUNCTION public._arido_es_gerencial()
-RETURNS boolean
-LANGUAGE sql
-STABLE
-SECURITY DEFINER
-SET search_path = public, pg_temp
-AS $$
-  SELECT CASE
-    WHEN nullif(auth.jwt() ->> 'role', '') IS NULL OR auth.jwt() ->> 'role' = 'service_role' THEN true
-    ELSE EXISTS (SELECT 1 FROM public._rebucret_usuario_sesion() s WHERE s.tipo = 'gerencial')
-  END
-$$;
-REVOKE ALL ON FUNCTION public._arido_es_gerencial() FROM PUBLIC, anon, authenticated;
+-- Una versión anterior de este archivo creaba _arido_es_gerencial() (con funciones que en producción no existen): no va.
+DROP FUNCTION IF EXISTS public._arido_es_gerencial();
 
 -- ── Anular una salida: la de la fase 1 (con el recuento) + el remito (sección 6.2 y 9.5) ───────────────────────
 CREATE OR REPLACE FUNCTION public.anular_salida_arido(p jsonb)
@@ -253,8 +246,7 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
-  v_permiso_0c2 boolean := public.rebucret_exigir('historial.borrar'); -- fase 0c-2: permiso de la sesión (no sacar)
-  v_usuario  text := coalesce(public.rebucret_usuario(p->>'usuario'), '');
+  v_usuario  text := coalesce(nullif(btrim(coalesce(p->>'usuario', '')), ''), 'sistema'); -- lo pone el servidor (sesión)
   v_id       uuid := nullif(p->>'salida_id', '')::uuid;
   v_motivo   text := nullif(btrim(coalesce(p->>'motivo', '')), '');
   v_s        public.zomatik_np_arido_salida;
@@ -266,6 +258,7 @@ DECLARE
   v_ancla    timestamptz;
   v_nota     text;
   v_sin_rm   boolean := coalesce(nullif(p->>'confirmado_sin_remito', '')::boolean, false);
+  v_gerencial boolean := coalesce(nullif(p->>'gerencial', '')::boolean, false); -- lo dice el servidor (tipo de la sesión)
   v_en_duda  boolean := false;
   r          record;
 BEGIN
@@ -293,7 +286,7 @@ BEGIN
     IF NOT v_sin_rm OR v_s.remito_estado NOT IN ('error', 'revisar') THEN
       RAISE EXCEPTION 'Puede estar remitida en Zomatik (%): se cortó o falló al grabar el remito. Revisala en Zomatik: si el remito no existe, un gerencial la puede anular confirmándolo; si está hecho a mano, marcala «Ya está remitido a mano».', v_s.remito_numero;
     END IF;
-    IF NOT public._arido_es_gerencial() THEN
+    IF NOT v_gerencial THEN
       RAISE EXCEPTION 'Solo un gerencial puede anular una salida con el remito en duda.' USING ERRCODE = '42501';
     END IF;
     v_en_duda := true;
@@ -340,8 +333,8 @@ BEGIN
   RETURN jsonb_build_object('salida_id', v_s.id, 'withdrawal_id', v_s.withdrawal_id, 'sin_devolver', to_jsonb(v_sin));
 END;
 $$;
-REVOKE EXECUTE ON FUNCTION public.anular_salida_arido(jsonb) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.anular_salida_arido(jsonb) TO authenticated, service_role;
+REVOKE EXECUTE ON FUNCTION public.anular_salida_arido(jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.anular_salida_arido(jsonb) TO service_role;
 
 -- ── «Ya está remitido a mano» (revisión del 04/12): la salida queda 'a_mano' con el número, SIN anular ──────────
 -- Entrada: salida_id, numero ("RM2 0099-00002761"), motivo (al menos 5 letras), usuario. Solo un gerencial y solo una
@@ -354,15 +347,15 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
-  v_permiso_0c2 boolean := public.rebucret_exigir('despacho.cargar'); -- fase 0c-2: permiso de la sesión (no sacar)
-  v_usuario  text := coalesce(public.rebucret_usuario(p->>'usuario'), '');
+  v_usuario  text := coalesce(nullif(btrim(coalesce(p->>'usuario', '')), ''), 'sistema'); -- lo pone el servidor (sesión)
   v_id       uuid := nullif(p->>'salida_id', '')::uuid;
   v_numero   text := upper(regexp_replace(btrim(coalesce(p->>'numero', '')), '\s+', ' ', 'g'));
   v_motivo   text := nullif(btrim(coalesce(p->>'motivo', '')), '');
+  v_gerencial boolean := coalesce(nullif(p->>'gerencial', '')::boolean, false); -- lo dice el servidor (tipo de la sesión)
   v_s        public.zomatik_np_arido_salida;
   v_np       text;
 BEGIN
-  IF NOT public._arido_es_gerencial() THEN
+  IF NOT v_gerencial THEN
     RAISE EXCEPTION 'Solo un gerencial puede marcar un remito hecho a mano.' USING ERRCODE = '42501';
   END IF;
   IF v_numero !~ '^RM2? [0-9]{4}-[0-9]{8}$' THEN
@@ -396,8 +389,8 @@ BEGIN
   RETURN jsonb_build_object('salida_id', v_s.id, 'remito', v_numero);
 END;
 $$;
-REVOKE EXECUTE ON FUNCTION public.remito_arido_a_mano(jsonb) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.remito_arido_a_mano(jsonb) TO authenticated, service_role;
+REVOKE EXECUTE ON FUNCTION public.remito_arido_a_mano(jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.remito_arido_a_mano(jsonb) TO service_role;
 
 -- ── Tomar una salida para el robot (atómica): desde los estados pedidos, o 'generando' colgada hace más de 3 min ──
 CREATE OR REPLACE FUNCTION public.zomatik_arido_remito_tomar(p_id uuid, p_desde text[])

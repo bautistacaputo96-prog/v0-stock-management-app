@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { CampoMotivo, motivoValido } from "@/components/motivo"
-import { usePermisos, currentUserName } from "@/lib/current-user"
+import { usePermisos } from "@/lib/current-user"
 import { MSJ_TRAER } from "@/lib/zomatik/np"
 import { MSJ_ARIDOS, materialRepetido, superaQueda, tTxt, toneladasTipeadas, type SinVincular } from "@/lib/zomatik/np-aridos"
 import { MSJ_REMITO_ARIDOS, PASOS_ANTES_DE_GRABAR, numeroRemitoTipeado, remitoEnDuda } from "@/lib/zomatik/remito-aridos"
@@ -147,7 +147,7 @@ export function NpAridosBloque({
   async function anular() {
     if (!anulando || !motivoValido(anulando.motivo) || !np || (anulando.sinRemito && !anulando.confirmo)) return
     setAnulando({ ...anulando, enviando: true })
-    const r = await anularSalidaArido({ salida_id: anulando.id, motivo: anulando.motivo.trim(), usuario: currentUserName(), ...(anulando.sinRemito ? { confirmado_sin_remito: true } : {}) })
+    const r = await anularSalidaArido({ salida_id: anulando.id, motivo: anulando.motivo.trim(), ...(anulando.sinRemito ? { confirmado_sin_remito: true } : {}) })
     if (!r.ok) {
       setAnulando({ ...anulando, enviando: false })
       setEstado({ tono: "ambar", texto: r.error || "No se pudo anular." })
@@ -163,7 +163,7 @@ export function NpAridosBloque({
     const numero = aMano ? numeroRemitoTipeado(aMano.numero) : null
     if (!aMano || !numero || !motivoValido(aMano.motivo) || !np) return
     setAMano({ ...aMano, enviando: true })
-    const r = await remitoAridoAMano({ salida_id: aMano.id, numero, motivo: aMano.motivo.trim(), usuario: currentUserName() })
+    const r = await remitoAridoAMano({ salida_id: aMano.id, numero, motivo: aMano.motivo.trim() })
     if (!r.ok) {
       setAMano({ ...aMano, enviando: false })
       setEstado({ tono: "ambar", texto: r.error || "No se pudo guardar." })

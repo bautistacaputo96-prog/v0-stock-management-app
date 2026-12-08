@@ -14,8 +14,10 @@
 --   zomatik_np_arido / zomatik_np_arido_renglon   la NP traída y sus renglones (material, t y precio NETO por t).
 --   zomatik_np_arido_salida / _salida_renglon     cada salida contra la NP (kg y precio copiado).
 --   manual_material_withdrawals.anulada_at/por/motivo   para anular una salida.
---   Funciones: zomatik_np_arido_registrar (solo el servidor), registrar_salida_arido y anular_salida_arido (navegador,
---   SECURITY DEFINER con el permiso de la sesión).
+--   Funciones: zomatik_np_arido_registrar, registrar_salida_arido y anular_salida_arido, SOLO el servidor (clave de
+--   servicio): el permiso lo controla la ruta /api/zomatik/np-aridos (exigirSesion + puedeCon) y el usuario lo manda ella.
+--   (Corregido el 08/12: esta migración ya estaba aplicada con un control `rebucret_exigir` que en producción no existe; la
+--   202612041800 reemplaza estas funciones con esta forma. Ver la spec, sección 17.1, desvío 12.)
 --
 -- Qué pasa con los datos ya cargados:
 --   materials: la columna queda vacía en todos; nada cambia hasta vincular. El índice único no choca (todo NULL).
@@ -174,8 +176,7 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
-  v_permiso_0c2 boolean := public.rebucret_exigir('despacho.cargar'); -- fase 0c-2: permiso de la sesión (no sacar)
-  v_usuario    text := coalesce(public.rebucret_usuario(p->>'usuario'), '');
+  v_usuario    text := coalesce(nullif(btrim(coalesce(p->>'usuario', '')), ''), 'sistema'); -- lo pone el servidor (sesión)
   v_np_id      uuid := nullif(p->>'np_id', '')::uuid;
   v_plant_id   uuid := nullif(p->>'plant_id', '')::uuid;
   v_fecha      date := coalesce(nullif(p->>'fecha', '')::date, (now() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date);
@@ -278,8 +279,8 @@ BEGIN
   RETURN jsonb_build_object('salida_id', v_salida, 'withdrawal_id', v_id, 'supera', v_supera);
 END;
 $$;
-REVOKE EXECUTE ON FUNCTION public.registrar_salida_arido(jsonb) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.registrar_salida_arido(jsonb) TO authenticated, service_role;
+REVOKE EXECUTE ON FUNCTION public.registrar_salida_arido(jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.registrar_salida_arido(jsonb) TO service_role;
 
 -- ── Anular una salida de áridos (sección 6.2) ───────────────────────────────────────────────────────────────────
 -- Entrada: salida_id, motivo (al menos 5 letras), usuario. Devuelve el stock con un movimiento 'consumo' de kg
@@ -294,8 +295,7 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
-  v_permiso_0c2 boolean := public.rebucret_exigir('historial.borrar'); -- fase 0c-2: permiso de la sesión (no sacar)
-  v_usuario  text := coalesce(public.rebucret_usuario(p->>'usuario'), '');
+  v_usuario  text := coalesce(nullif(btrim(coalesce(p->>'usuario', '')), ''), 'sistema'); -- lo pone el servidor (sesión)
   v_id       uuid := nullif(p->>'salida_id', '')::uuid;
   v_motivo   text := nullif(btrim(coalesce(p->>'motivo', '')), '');
   v_s        public.zomatik_np_arido_salida;
@@ -354,7 +354,7 @@ BEGIN
   RETURN jsonb_build_object('salida_id', v_s.id, 'withdrawal_id', v_s.withdrawal_id, 'sin_devolver', to_jsonb(v_sin));
 END;
 $$;
-REVOKE EXECUTE ON FUNCTION public.anular_salida_arido(jsonb) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.anular_salida_arido(jsonb) TO authenticated, service_role;
+REVOKE EXECUTE ON FUNCTION public.anular_salida_arido(jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.anular_salida_arido(jsonb) TO service_role;
 
 COMMIT;

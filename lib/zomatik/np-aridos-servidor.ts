@@ -541,3 +541,70 @@ export async function cerrarNpArido(o: { npId: string; motivo: string; usuario: 
   })
   return { ok: true }
 }
+
+// ---------------------------------------------------------------------------
+// La salida, su anulación y «Ya está remitido a mano» (08/12): por el servidor, nunca desde el navegador
+// ---------------------------------------------------------------------------
+//
+// En producción no existen las funciones rebucret_* (la migración de seguridad 202611241900 no está aplicada): las
+// funciones de la base son SOLO de la clave de servicio y el permiso lo controla la ruta (exigirSesion + puedeCon). El
+// usuario y si es gerencial los pone el servidor con la sesión, nunca los manda el navegador.
+
+export type ResultadoRpcArido<T> = { ok: true; data: T } | { ok: false; error: string; status: number; supera?: boolean }
+
+/** Un RAISE EXCEPTION de la función (P0001: el texto es para la persona) → 422 con ese texto; 42501 → 403; falta la
+ *  migración → 409. Lo demás es nuestro: se tira (500). */
+function errorRpc(e: { code?: string; message?: string }): { ok: false; error: string; status: number; supera?: boolean } {
+  const m = String(e.message || "")
+  if (faltaMigracionAridos(e) || e.code === "PGRST202" || e.code === "42883") return { ok: false, error: MSJ_ARIDOS.falta_migracion, status: 409 }
+  if (e.code === "42501") return { ok: false, error: m, status: 403 }
+  if (e.code === "P0001") return m.includes("SUPERA_NP") ? { ok: false, error: m, status: 409, supera: true } : { ok: false, error: m, status: 422 }
+  throw Object.assign(new Error(m || "Falló la base"), { code: e.code })
+}
+
+export type EntradaSalidaArido = {
+  np_id: string; plant_id: string; fecha: string; patente: string; notes: string; created_by: string
+  supera_confirmado: boolean; renglones: { renglon_id: string; toneladas: number }[]
+}
+
+const UUID_RE = /^[0-9a-f-]{36}$/i
+
+/** Lo que manda la pantalla para registrar una salida: controlado y recortado (null si no sirve). */
+export function entradaSalidaArido(body: unknown): EntradaSalidaArido | null {
+  const b = (body ?? {}) as Record<string, unknown>
+  const txt = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "")
+  const rs = Array.isArray(b.renglones) ? b.renglones : null
+  if (!UUID_RE.test(String(b.np_id ?? "")) || !UUID_RE.test(String(b.plant_id ?? "")) || !/^\d{4}-\d{2}-\d{2}$/.test(String(b.fecha ?? ""))) return null
+  if (!rs || !rs.length || rs.length > 10) return null
+  const renglones = rs.map((x) => ({ renglon_id: String((x as Record<string, unknown>)?.renglon_id ?? ""), toneladas: Number((x as Record<string, unknown>)?.toneladas) }))
+  if (renglones.some((x) => !UUID_RE.test(x.renglon_id) || !Number.isFinite(x.toneladas))) return null
+  return {
+    np_id: String(b.np_id), plant_id: String(b.plant_id), fecha: String(b.fecha), patente: txt(b.patente, 20), notes: txt(b.notes, 1000),
+    created_by: txt(b.created_by, 100), supera_confirmado: b.supera_confirmado === true, renglones,
+  }
+}
+
+export async function registrarSalidaArido(o: { entrada: EntradaSalidaArido; usuario: string; sb?: SB }): Promise<ResultadoRpcArido<{ salida_id: string | null; withdrawal_id: string | null; supera: boolean; remitir: boolean }>> {
+  const sb = o.sb ?? sbServicio()
+  const { data, error } = await sb.rpc("registrar_salida_arido" as never, { p: { ...o.entrada, usuario: o.usuario } } as never)
+  if (error) return errorRpc(error as { code?: string; message?: string })
+  const d = (data ?? {}) as { salida_id?: string; withdrawal_id?: string; supera?: boolean; remitir?: boolean }
+  return { ok: true, data: { salida_id: d.salida_id ?? null, withdrawal_id: d.withdrawal_id ?? null, supera: d.supera === true, remitir: d.remitir === true } }
+}
+
+export async function anularSalidaAridoServidor(o: { salidaId: string; motivo: string; confirmadoSinRemito: boolean; usuario: string; gerencial: boolean; sb?: SB }): Promise<ResultadoRpcArido<{ sin_devolver: string[] }>> {
+  const sb = o.sb ?? sbServicio()
+  const { data, error } = await sb.rpc("anular_salida_arido" as never, {
+    p: { salida_id: o.salidaId, motivo: o.motivo, usuario: o.usuario, ...(o.confirmadoSinRemito ? { confirmado_sin_remito: true } : {}), gerencial: o.gerencial },
+  } as never)
+  if (error) return errorRpc(error as { code?: string; message?: string })
+  const sin = (data as { sin_devolver?: unknown } | null)?.sin_devolver
+  return { ok: true, data: { sin_devolver: Array.isArray(sin) ? sin.map(String) : [] } }
+}
+
+export async function remitoAridoAManoServidor(o: { salidaId: string; numero: string; motivo: string; usuario: string; gerencial: boolean; sb?: SB }): Promise<ResultadoRpcArido<{ remito: string | null }>> {
+  const sb = o.sb ?? sbServicio()
+  const { data, error } = await sb.rpc("remito_arido_a_mano" as never, { p: { salida_id: o.salidaId, numero: o.numero, motivo: o.motivo, usuario: o.usuario, gerencial: o.gerencial } } as never)
+  if (error) return errorRpc(error as { code?: string; message?: string })
+  return { ok: true, data: { remito: (data as { remito?: string } | null)?.remito ?? null } }
+}

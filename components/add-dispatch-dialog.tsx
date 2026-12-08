@@ -38,7 +38,7 @@ import { hoyLocal } from "@/lib/despacho"
 import { errorFibraKgM3, fibraKgM3, textoFibraCamion } from "@/lib/fibra"
 import { NpAridosBloque } from "@/components/aridos/np-aridos-bloque"
 import { MAX_T_SALIDA, MSJ_ARIDOS, superaQueda, tTxt, toneladasTipeadas } from "@/lib/zomatik/np-aridos"
-import { registrarSalidaArido, remitirSalidaArido, type NpAridoVista } from "@/lib/zomatik/np-aridos-cliente"
+import { registrarSalidaArido, type NpAridoVista } from "@/lib/zomatik/np-aridos-cliente"
 
 type Formula = {
   id: string
@@ -330,14 +330,13 @@ export function AddDispatchDialog({
         if (supera && !window.confirm(MSJ_ARIDOS.confirmar_supera)) { setLoading(false); return }
         const datos = {
           np_id: npArido.id, plant_id: dispatchPlantId, fecha: formData.dispatch_date, patente: patenteArido.trim(), notes: formData.notes,
-          created_by: formData.created_by || currentUserName(), usuario: currentUserName(), renglones,
+          // El usuario lo pone el servidor con la sesión
+          created_by: formData.created_by || currentUserName(), renglones,
         }
         let r = await registrarSalidaArido({ ...datos, supera_confirmado: supera })
         // La base vio que supera (otra salida en el medio): se pide la confirmación y se reintenta
         if (!r.ok && r.supera && window.confirm(MSJ_ARIDOS.confirmar_supera)) r = await registrarSalidaArido({ ...datos, supera_confirmado: true })
         if (!r.ok) { if (!r.supera) toast.error(r.error); setLoading(false); return }
-        // Con el remito automático de la planta (fase 2): el robot lo hace ya (si no puede, la próxima pasada)
-        if (r.remitir && r.salidaId) void remitirSalidaArido(r.salidaId)
         const detalle = renglones.map((x) => `${tTxt(x.toneladas)} t de ${npArido.renglones.find((y) => y.id === x.renglon_id)?.material || ""}`).join(", ")
         toast.success(MSJ_ARIDOS.salida_ok(detalle, npArido.numero))
         setOpen(false)

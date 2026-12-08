@@ -12,6 +12,12 @@
  *   POST { accion: "vincular", material_id, plant_id, articulo_codigo (null = quitar), reemplazar?, mover?, motivo? }
  *        (materia_prima.editar) Nunca pisa sin aviso: 409 { motivo: "reemplaza" | "en_otro" } pide confirmación.
  *   POST { accion: "cerrar", np_id, motivo }                          (despacho.cargar) «No se entrega más».
+ *   POST { accion: "salida", np_id, plant_id, fecha, patente, notes, created_by, supera_confirmado, renglones }
+ *        (despacho.cargar) La salida contra la NP (registrar_salida_arido, con la clave de servicio y el usuario de la
+ *        sesión). 409 { supera: true }: pedir la confirmación y repetir. Con el remito automático, el robot corre después.
+ *   POST { accion: "anular", salida_id, motivo, confirmado_sin_remito? } (historial.borrar; con confirmado_sin_remito,
+ *        además gerencial). POST { accion: "a_mano", salida_id, numero, motivo } (despacho.cargar y gerencial).
+ *        Las funciones de la base son SOLO del servidor (08/12: en producción no hay rebucret_*).
  *   POST { accion: "remitir", salida_id }                             (despacho.cargar) «Remitir ahora» (fase 2): la salida
  *        frenada antes de grabar (o recién registrada) vuelve a 'pendiente' y el robot la remite después de responder.
  *
@@ -19,10 +25,11 @@
  */
 import { NextResponse, after } from "next/server"
 import { esErrorDeConfiguracion, exigirSesion, respuestaError, respuestaModoLocal } from "@/lib/auth/servidor"
-import { puedeCon } from "@/lib/permisos"
+import { puedeCon, tipoDe } from "@/lib/permisos"
 import { avisarFallaInesperada } from "@/lib/zomatik/np-servidor"
 import { MSJ_ARIDOS } from "@/lib/zomatik/np-aridos"
 import { procesarRemitosAridos, remitirAhora } from "@/lib/zomatik/remito-aridos-servidor"
+import { anularSalidaAridoServidor, entradaSalidaArido, registrarSalidaArido, remitoAridoAManoServidor } from "@/lib/zomatik/np-aridos-servidor"
 import { cerrarNpArido, faltaMigracionAridos, npsAridoAbiertas, traerNpArido, vincularMaterial, vinculosDePlanta } from "@/lib/zomatik/np-aridos-servidor"
 
 export const dynamic = "force-dynamic"
@@ -100,6 +107,44 @@ export async function POST(req: Request) {
         if (faltaMigracionAridos(e)) return NextResponse.json({ ok: false, error: MSJ_ARIDOS.falta_migracion }, { status: 409 })
         throw e
       }
+    }
+
+    const gerencial = tipoDe(u) === "gerencial"
+    const motivoDe = (v: unknown) => (typeof v === "string" ? v.trim().slice(0, 500) : "")
+    const salidaIdDe = (v: unknown) => (typeof v === "string" && UUID.test(v) ? v : null)
+
+    if (accion === "salida") {
+      if (!puedeCon(u, "despacho", "cargar")) return NextResponse.json({ ok: false, error: "Es de Despacho." }, { status: 403 })
+      const entrada = entradaSalidaArido(body)
+      if (!entrada) return NextResponse.json({ ok: false, error: "Faltan datos" }, { status: 400 })
+      const out = await registrarSalidaArido({ entrada, usuario: u.name })
+      if (!out.ok) return NextResponse.json(out, { status: out.status })
+      const salidaId = out.data.salida_id
+      if (out.data.remitir && salidaId) {
+        const inicio = Date.now()
+        // Con el remito automático de la planta: el robot lo hace ya (si está ocupado, la próxima pasada)
+        after(() => procesarRemitosAridos({ usuario: u.name, inicio, salidaId }).then(() => {}, (e) => console.error("[zomatik-np-aridos] remito al registrar", salidaId, (e as Error)?.message)))
+      }
+      return NextResponse.json({ ok: true, ...out.data })
+    }
+
+    if (accion === "anular") {
+      if (!puedeCon(u, "historial", "borrar")) return NextResponse.json({ ok: false, error: "Hace falta el permiso de eliminar o anular despachos." }, { status: 403 })
+      const salidaId = salidaIdDe(body?.salida_id)
+      const confirmado = body?.confirmado_sin_remito === true
+      if (!salidaId) return NextResponse.json({ ok: false, error: "Faltan datos" }, { status: 400 })
+      if (confirmado && !gerencial) return NextResponse.json({ ok: false, error: "Solo un gerencial puede anular una salida con el remito en duda." }, { status: 403 })
+      const out = await anularSalidaAridoServidor({ salidaId, motivo: motivoDe(body?.motivo), confirmadoSinRemito: confirmado, usuario: u.name, gerencial })
+      return out.ok ? NextResponse.json({ ok: true, ...out.data }) : NextResponse.json(out, { status: out.status })
+    }
+
+    if (accion === "a_mano") {
+      if (!puedeCon(u, "despacho", "cargar") || !gerencial) return NextResponse.json({ ok: false, error: "Solo un gerencial puede marcar un remito hecho a mano." }, { status: 403 })
+      const salidaId = salidaIdDe(body?.salida_id)
+      const numero = typeof body?.numero === "string" ? body.numero.trim().slice(0, 30) : ""
+      if (!salidaId || !numero) return NextResponse.json({ ok: false, error: "Faltan datos" }, { status: 400 })
+      const out = await remitoAridoAManoServidor({ salidaId, numero, motivo: motivoDe(body?.motivo), usuario: u.name, gerencial })
+      return out.ok ? NextResponse.json({ ok: true, ...out.data }) : NextResponse.json(out, { status: out.status })
     }
 
     if (accion === "remitir") {
