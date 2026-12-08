@@ -596,9 +596,13 @@ export function armarPayloadDespacho(opts: {
   usuario: string
   ahora: number
   aviso?: AvisoRemito | null
+  /** «Cambiar solo en este remito» a otro tipo, aceptado con motivo: «remito X y el pedido dice R · Motivo: …» (03/12/2026) */
+  avisoTipo?: string | null
 }): Record<string, unknown> {
   const f = opts.form
   const fibra = num(f.fibraKgM3)
+  // Los avisos aceptados van juntos en `aviso_remito` (Actividad: «Aviso de remito aceptado: …»)
+  const avisoRemito = [opts.aviso ? TEXTO_AVISO[opts.aviso.clave] : null, opts.avisoTipo?.trim() || null].filter(Boolean).join(" · ")
   return {
     plant_id: opts.plantId,
     scheduled_dispatch_id: opts.pedido.id,
@@ -621,7 +625,7 @@ export function armarPayloadDespacho(opts: {
     ...(f.salioTocado ? { dispatch_date: new Date(salidaMs(f.salio, opts.ahora)).toISOString() } : {}),
     remito_tipo: f.tipo,
     remito_tipo_origen: f.origenTipo,
-    ...(opts.aviso ? { aviso_remito: TEXTO_AVISO[opts.aviso.clave] } : {}),
+    ...(avisoRemito ? { aviso_remito: avisoRemito } : {}),
     // En Actividad, para medir cuándo se deja de usar la pantalla de siempre
     pantalla: "Despacho en tres columnas",
   }
