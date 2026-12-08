@@ -971,8 +971,9 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
   const npsUso = await npsPorId(sb, usos.map((u) => u.np_id))
   const saldoElegida0 = el.tipo === "saldo" && el.np_id && !usos.some((u) => u.np_id === el.np_id) ? await validarSaldo(sb, ped, el.np_id) : null
   // NP reservada por un pedido viejo que no se despachó (08/12, D5): la elegida suma lo que le reservan esos pedidos (sin
-  // este). Al usarla, la base suelta esos usos (`zomatik_np_pasar_de_pedido_viejo`)
-  const reservaElegida = saldoElegida0 && "libre" in saldoElegida0 && el.np_id ? (await reservasViejas(sb, [el.np_id], ped.id)).get(el.np_id) ?? null : null
+  // este). Al usarla, la base suelta esos usos (`zomatik_np_pasar_de_pedido_viejo`). Solo con la función en la base: sin
+  // ella la elegida vale lo libre de verdad y el resto se reparte como siempre (si no, saldrían NP de más)
+  const reservaElegida = saldoElegida0 && "libre" in saldoElegida0 && el.np_id && (await hayPasarVieja(sb)) ? (await reservasViejas(sb, [el.np_id], ped.id)).get(el.np_id) ?? null : null
   const saldoElegida = saldoElegida0 && "libre" in saldoElegida0 && reservaElegida ? { ...saldoElegida0, libre: disponibleCon(saldoElegida0.libre, reservaElegida) } : saldoElegida0
   // NP con saldo de un proyecto (02/12, docs/specs/2026-12-02-aviso-np-proyecto.md): lo que no alcance va contra el mismo
   // proyecto, si sigue abierto y es del cliente; si no, como antes (NP nueva)
@@ -1291,7 +1292,7 @@ async function frenoPorSaldo(sb: SB, ped: PedidoDB, el: EleccionDB, o: { propias
   const nps = await npsConSaldo({ sb, clientId: ped.client_id, formulaId: ped.formula_id, plantId: ped.plant_id, conReservadaVieja: pasarVieja, excluirPedido: ped.id })
   const enActividad = (d: DescarteSaldo, extra: Record<string, unknown> = {}) => {
     const de = nps.filter((x) => d.np_ids.includes(x.id))
-    return log({ "Qué pasó": "NP nueva aunque había NP con saldo", NP: de.map((x) => x.numero || "NP").join(", ") || "-", Libres: de.map((x) => m3Libre(x.libre)).join(", ") || "-", Motivo: d.motivo, ...extra })
+    return log({ "Qué pasó": "NP nueva aunque había NP con saldo", NP: de.map((x) => x.numero || "NP").join(", ") || "-", Libres: de.map((x) => m3Libre(disponibleCon(x.libre, x.reservada_vieja))).join(", ") || "-", Motivo: d.motivo, ...extra })
   }
   const g = await guardarDescarte(sb, ped, el, { descarte: o.descarte, usuario: o.usuario, enActividad })
   if (g === "sin_migracion") return null

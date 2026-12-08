@@ -227,7 +227,8 @@ export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, re
   }
 
   const elegir = eligiendo ? todas.find((x) => x.numero === eligiendo) : null
-  const sirven = marcadas.reduce((t, x, i) => t + (i === 0 ? m3De(x) : m3SinReserva(x)), 0)
+  // (como el reparto: lo reservado por pedidos viejos solo lo suma la primera del orden)
+  const sirven = marcadas.reduce((t, x) => t + (x.numero === orden[0]?.numero ? m3De(x) : m3SinReserva(x)), 0)
   return (
     <div className={caja}>
       <div className="flex items-baseline gap-2">

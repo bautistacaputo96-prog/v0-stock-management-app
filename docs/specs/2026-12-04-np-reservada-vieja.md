@@ -147,7 +147,8 @@ FUNCTION` (el código vuelve al modo informativo, D9).
 - **Freno del servidor (D7):** cambiar la condición de las propias toca a todos los pedidos. Probar que un pedido con su NP
   propia viva no se frene.
 - **Candados:** la función bloquea la NP y después el pedido viejo. Un despacho de ese pedido en el mismo instante espera
-  (`lock_timeout` 3 s). Es improbable (es de un día pasado).
+  lo que diga la sesión (el `lock_timeout` 3 s de la migración solo vale mientras se corre el script). Es improbable (es de
+  un día pasado).
 - **D4:** el pedido viejo pierde toda la reserva aunque el nuevo use una parte. El sobrante queda como saldo libre de la NP
   (y en «NP con saldo» si nadie más la usa).
 
@@ -167,5 +168,13 @@ FUNCTION` (el código vuelve al modo informativo, D9).
   descubre que falta la función, la memoria pasa a false. `olvidarPasarVieja()` exportada para las pruebas.
 - Función SQL: también pone `updated_by`/`updated_at` en la elección del viejo (D8); candado `FOR UPDATE OF sd`.
 - Actividad del viejo suma los campos `NP`, `Pedido nuevo` y `m³`.
+- Revisión (08/12): `sincronizarPedido` suma lo reservado a la elegida **solo si `hayPasarVieja`**; sin la función, la
+  elegida vale su libre de verdad y el resto se reparte entre las demás NP con saldo como siempre. Si la memoria dice que
+  está pero la llamada falla (PGRST202), va `zomatik_np_reservar` y el aviso «No se pudo pasar…».
+- Caja del saldo: una NP **equivalente** (mismo hormigón de la otra planta) reservada por un pedido viejo también sale
+  usable con lo reservado (`clasificarSaldo` usa el mismo `enSis`). El servidor solo pasa la elegida: si la equivalente no
+  es la primera, toma solo su libre (como el reparto de la caja).
+- El pie «Sirven N m³» de la caja suma lo reservado solo a la primera del orden (`orden[0]`), igual que el reparto.
+- La Actividad de «No sirve» (`Libres`) muestra lo disponible (libre + reservado viejo) de cada NP.
 - `zomatik-np-reservada.test.mjs` se agregó al script `test:zomatik-np`. Las pruebas del servidor usan un simulacro de la
   función SQL (mismas reglas): la función real no se probó contra una base.
