@@ -12,15 +12,18 @@
  * Freno (03/12, docs/specs/2026-12-03-np-varios-articulos.md 3.7): con `frena` (alguna NP del sistema del mismo hormigón
  * con saldo) el aviso pasa a rojo claro y «No, hacer una nueva» pasa a «No sirve»: pide el motivo (5 a 200 caracteres) y
  * «Confirmar». Confirmado, queda una línea gris con el motivo y «Cambiar». Sin confirmar, el pedido no se guarda.
+ * NP reservada por un pedido viejo que no se despachó (08/12, docs/specs/2026-12-04-np-reservada-vieja.md): sale con su
+ * texto («reservada por el pedido del 21/11, que no se despachó. ¿Usarla?»). «Usar esta NP» solo si se puede pasar
+ * (`pasarVieja`); si no, la línea es informativa («Cancelá ese pedido para liberarla.»).
  */
 import { useEffect, useState } from "react"
 import { Input } from "@/components/ui/input"
-import { cargarNpPendientesZomatik, cargarNpSaldos, type NpSaldo } from "@/lib/zomatik/np-cliente"
+import { cargarNpPendientesZomatik, cargarNpSaldosConVieja, type NpSaldo } from "@/lib/zomatik/np-cliente"
 import {
   MOTIVO_DESCARTE_MAX, TITULO_FRENO_SALDO, candidatosAvisoNp, claveCandidato, motivoDescarteValido, msjOtraFormulaAviso, textoCandidato, textoDescarte, type CandidatoAvisoNp, type DescarteSaldoForm, type NpPendienteZomatik,
 } from "@/lib/zomatik/np-aviso-saldo"
 
-export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, saldos, deshabilitado, trayendo, onUsarSistema, onUsarZomatik, frena, numerosFreno, descarte, onDescartar, onCambiarDescarte, onVerTodo }: {
+export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, saldos, pasarVieja, pedidoId, deshabilitado, trayendo, onUsarSistema, onUsarZomatik, frena, numerosFreno, descarte, onDescartar, onCambiarDescarte, onVerTodo }: {
   clientId: string
   formulaId: string
   plantId?: string
@@ -28,6 +31,10 @@ export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, sal
   proyectoCodigo?: number | null
   /** Con fórmula: la lista "con saldo" del bloque (mismo cliente, artículo y planta). Sin fórmula, se pide acá. */
   saldos: NpSaldo[] | null
+  /** Con fórmula: si se puede pasar una NP reservada por un pedido viejo (lo dijo la lectura de `saldos`). */
+  pasarVieja?: boolean
+  /** Al editar: el pedido (sus propias reservas no son «de un pedido viejo»). */
+  pedidoId?: string | null
   deshabilitado?: boolean
   /** Número de la NP que se está trayendo de Zomatik (o null). */
   trayendo: string | null
@@ -46,6 +53,7 @@ export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, sal
   onVerTodo?: () => void
 }) {
   const [propios, setPropios] = useState<NpSaldo[] | null>(null)
+  const [pasarPropios, setPasarPropios] = useState(false)
   const [zomatik, setZomatik] = useState<NpPendienteZomatik[] | null>(null)
   const [descartado, setDescartado] = useState(false)
   const [errores, setErrores] = useState<Record<string, string>>({})
@@ -58,11 +66,15 @@ export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, sal
     setPropios(null)
     if (!clientId) return
     let vivo = true
-    cargarNpSaldos({ clientId, plantId: plantId || undefined }).then((x) => vivo && setPropios(x))
+    cargarNpSaldosConVieja({ clientId, plantId: plantId || undefined, pedidoId: pedidoId || null }).then((x) => {
+      if (!vivo) return
+      setPropios(x.nps)
+      setPasarPropios(x.pasarVieja)
+    })
     return () => {
       vivo = false
     }
-  }, [clientId, plantId])
+  }, [clientId, plantId, pedidoId])
 
   useEffect(() => {
     setZomatik(null)
@@ -100,7 +112,7 @@ export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, sal
   // Con proyecto no se usan las pendientes de Zomatik ni las de otro hormigón: no hace falta esperarlas. Si frena, se
   // muestra apenas están las del sistema (lo demás se suma cuando llega): el guardado ya está frenado
   if ((descartado && !frena) || sistema === null || (!frena && !proyectoCodigo && (propios === null || zomatik === null))) return null
-  const { lista, resto } = candidatosAvisoNp({ sistema, otras: propios ?? [], zomatik: zomatik ?? [], formulaId: formulaId || null, proyectoCodigo: proyectoCodigo ?? null })
+  const { lista, resto } = candidatosAvisoNp({ sistema, otras: propios ?? [], zomatik: zomatik ?? [], formulaId: formulaId || null, proyectoCodigo: proyectoCodigo ?? null, pasarVieja: formulaId ? !!pasarVieja : pasarPropios })
   if (!lista.length) return null
 
   async function usarZomatik(c: CandidatoAvisoNp) {
@@ -123,7 +135,7 @@ export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, sal
         return (
           <div key={k} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <span className="min-w-0 flex-1 tabular-nums">{textoCandidato(c)}</span>
-            {!otroHormigon && !otraFormula && <button
+            {!otroHormigon && !otraFormula && c.usable !== false && <button
               type="button"
               disabled={deshabilitado || ocupado || sinFormula}
               title={sinFormula ? "Elegí la fórmula del pedido para usarla" : undefined}

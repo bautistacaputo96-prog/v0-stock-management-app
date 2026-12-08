@@ -30,11 +30,15 @@
  * Zomatik (components/zomatik/np-saldo-cliente.tsx); con «Traer NP de Zomatik» el pedido usa TODAS las NP con saldo que
  * sirven (también las del mismo hormigón de la otra planta) y la línea dice cuánto toma de cada una. «No usar» de una NP
  * ya en el sistema va al descarte del pedido (por `onBloqueoSaldo`, como «No sirve»).
+ * NP reservada por un pedido viejo (08/12, docs/specs/2026-12-04-np-reservada-vieja.md): la lista de NP con saldo trae
+ * también las reservadas por pedidos de días pasados que no se despacharon (sin las de este pedido). Con la función de la
+ * base (`pasarVieja`) el aviso las ofrece y frenan; sin ella, solo se informan. El reparto automático no las toma: solo la
+ * elegida, con lo libre más lo reservado.
  */
 import { useEffect, useRef, useState } from "react"
 import { cn } from "@/lib/utils"
 import { Input } from "@/components/ui/input"
-import { actualizarCopiaZomatik, cargarNpSaldos, leerPrecioNp, traerNpDeZomatik, type EleccionNp, type EstadoPedidoNp, type NpSaldo, type PlantaNpResumen, type PrecioNp } from "@/lib/zomatik/np-cliente"
+import { actualizarCopiaZomatik, cargarNpSaldos, cargarNpSaldosConVieja, leerPrecioNp, traerNpDeZomatik, type EleccionNp, type EstadoPedidoNp, type NpSaldo, type PlantaNpResumen, type PrecioNp } from "@/lib/zomatik/np-cliente"
 import { NpChip } from "@/components/zomatik/np-chip"
 import { usePermisos } from "@/lib/current-user"
 import { puedeCon, puedeVincularDesdePedido } from "@/lib/permisos"
@@ -49,6 +53,7 @@ import { MSJ_SALDO } from "@/lib/zomatik/saldo-cliente"
 import { lineaRepartoSaldo, npsParaUsar } from "@/lib/zomatik/np"
 import { bloqueoDe, candidatosAvisoNp, debeAvisarNpConSaldo, descarteCubre, npsQueFrenan, type BloqueoSaldo, type CandidatoAvisoNp, type DescarteSaldoForm } from "@/lib/zomatik/np-aviso-saldo"
 import { avisoProyectoNp, propuestaDeProyecto } from "@/lib/zomatik/np-aviso-proyecto"
+import { disponibleCon, textoCajaReservada } from "@/lib/zomatik/np-reservada"
 
 type Proyecto = {
   codigo: number; numero: string; obra: string | null; saldo_m3: number | null; saldo_pct: number | null; estimado: boolean
@@ -148,6 +153,8 @@ export function NpBloque({
   proponerRef.current = proponer
   const propuesto = useRef<number | null>(null)
   const [saldos, setSaldos] = useState<NpSaldo[] | null>(null)
+  // Está la función de la base para pasar una NP reservada por un pedido viejo (si no, esas NP solo se informan)
+  const [pasarVieja, setPasarVieja] = useState(false)
   // Para qué cliente, fórmula, planta y vuelta se pidió la lista de NP con saldo (el aviso de NP que dejó de servir solo
   // mira una lista al día)
   const [saldosClave, setSaldosClave] = useState<string | null>(null)
@@ -240,7 +247,7 @@ export function NpBloque({
   }, [activo, clientId, siteId, lista]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // NP con saldo del mismo cliente, artículo y planta (para "Traer NP de Zomatik")
-  const claveSaldos = `${clientId}|${formulaId}|${plantId || ""}|${vueltaSaldos}`
+  const claveSaldos = `${clientId}|${formulaId}|${plantId || ""}|${pedidoId || ""}|${vueltaSaldos}`
   useEffect(() => {
     if (!activo || !clientId || !formulaId || !lista) {
       setSaldos(null)
@@ -249,15 +256,16 @@ export function NpBloque({
     }
     let vivo = true
     const clave = claveSaldos
-    cargarNpSaldos({ clientId, formulaId, plantId: plantId || undefined }).then((x) => {
+    cargarNpSaldosConVieja({ clientId, formulaId, plantId: plantId || undefined, pedidoId: pedidoId || null }).then((x) => {
       if (!vivo) return
-      setSaldos(x)
+      setSaldos(x.nps)
+      setPasarVieja(x.pasarVieja)
       setSaldosClave(clave)
     })
     return () => {
       vivo = false
     }
-  }, [activo, clientId, formulaId, plantId, lista, vueltaSaldos]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activo, clientId, formulaId, plantId, pedidoId, lista, vueltaSaldos]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Las NP con saldo del mismo hormigón de la otra planta (cuentan como saldo; su remito va a mano)
   useEffect(() => {
@@ -411,7 +419,7 @@ export function NpBloque({
     yaTieneNp: vivasAntes.length > 0, fueraDeNp: !!estado && !estado.entra,
   })
   const bloqueo = frenoPosible && !!formulaId && saldos !== null && saldosClave === claveSaldos
-    ? bloqueoDe(npsQueFrenan(candidatosAvisoNp({ sistema: saldos, zomatik: [], formulaId, proyectoCodigo: valor.tipo === "proyecto" ? valor.proyecto_codigo : null, max: 1000 }).lista))
+    ? bloqueoDe(npsQueFrenan(candidatosAvisoNp({ sistema: saldos, zomatik: [], formulaId, proyectoCodigo: valor.tipo === "proyecto" ? valor.proyecto_codigo : null, max: 1000, pasarVieja }).lista))
     : null
   const descarteVale = bloqueo && descarte && descarteCubre(bloqueo, descarte) ? descarte : null
   // «No usar» del saldo del cliente (con «Traer NP de Zomatik»): viaja como un descarte que se cubre solo, así quien llama
@@ -436,6 +444,11 @@ export function NpBloque({
   const excede = valor.tipo === "proyecto" && disp.m3 !== null && m3 > 0 && contra > disp.m3 + 0.001
   const yaTiene = (estado?.nps || []).filter((x) => ["pendiente", "generando", "ok", "revisar", "error"].includes(x.estado))
   const saldoElegido = saldos?.find((x) => x.id === valor.np_id) || null
+  // Lo que puede tomar de la elegida: con una reserva de pedidos viejos (y la función de la base), libre + reservado
+  const conReservaVieja = (x: NpSaldo) => (pasarVieja && x.reservada_vieja ? { ...x, libre: disponibleCon(x.libre, x.reservada_vieja) } : x)
+  const libreElegido = saldoElegido ? conReservaVieja(saldoElegido).libre : 0
+  // La lista de «Traer NP de Zomatik»: las que tienen algo libre (las reservadas viejas se ofrecen en el aviso) y la elegida
+  const saldosLista = saldos ? saldos.filter((x) => Number(x.libre) > 0.001 || x.id === valor.np_id) : null
   // Alta: la NP elegida ya no está entre las que sirven (cambiaron a mano cliente, fórmula o planta). Si se guarda así,
   // el servidor no la usa (npUsable)
   const npYaNoSirve = !pedidoId && valor.tipo === "saldo" && !!valor.np_id && saldos !== null && saldosClave === claveSaldos && !buscando && !saldoElegido
@@ -466,7 +479,8 @@ export function NpBloque({
   // Todas las NP con saldo que va a usar el pedido, en orden (la misma regla que el servidor): la línea «Toma … de N NP»
   const remitoPed = remito === "R" || remito === "X" ? remito : null
   // (solo con el pedido sin NP todavía: con NP propias, primero crecen esas y la cuenta la hace el servidor al guardar)
-  const ordenSaldo = valor.tipo === "saldo" && saldos && !yaTiene.length ? npsParaUsar({ saldos: [...saldos, ...equivs], elegida: valor.np_id, descartadas: descarteSaldo?.np_ids, remito: remitoPed }) : []
+  // (las reservadas por pedidos viejos: solo la elegida, con lo reservado; el servidor no reparte las demás)
+  const ordenSaldo = valor.tipo === "saldo" && saldos && !yaTiene.length ? npsParaUsar({ saldos: [...saldos.map((x) => (x.id === valor.np_id ? conReservaVieja(x) : x)), ...equivs], elegida: valor.np_id, descartadas: descarteSaldo?.np_ids, remito: remitoPed }) : []
   const lineaSaldo = ordenSaldo.length > 1 ? lineaRepartoSaldo(m3, ordenSaldo) : null
   // La caja del saldo del cliente (04/12, una sola): sale sola con «NP nueva» si el cliente tiene NP con saldo y con «Traer
   // NP de Zomatik» (pedido sin NP todavía); si no, con el botón. Reemplaza al aviso viejo, que queda solo si no se pudo leer
@@ -474,7 +488,7 @@ export function NpBloque({
   const mostrarCaja = !!clientId && !(estado && !estado.entra) && (verSaldo || autoCaja)
   const cajaLeida = mostrarCaja && (estadoCaja === "ok" || estadoCaja === "cargando")
   // Las NP del sistema que frenan «NP nueva» (mismo hormigón, con libre): «No, hacer NP nueva» pide el motivo por ellas
-  const idsFreno = formulaId && saldos ? npsQueFrenan(candidatosAvisoNp({ sistema: saldos, zomatik: [], formulaId, max: 1000 }).lista).map((c) => c.np_id!) : []
+  const idsFreno = formulaId && saldos ? npsQueFrenan(candidatosAvisoNp({ sistema: saldos, zomatik: [], formulaId, max: 1000, pasarVieja }).lista).map((c) => c.np_id!) : []
   const panelSaldo = mostrarCaja ? (
     <NpSaldoCliente
       clientId={clientId}
@@ -483,6 +497,7 @@ export function NpBloque({
       plantId={plantId}
       remito={remito}
       m3={m3}
+      pedidoId={pedidoId || null}
       deshabilitado={deshabilitado}
       pideMotivo={idsFreno.length > 0}
       elegida={valor.tipo === "saldo" ? valor.np_id ?? null : null}
@@ -546,6 +561,8 @@ export function NpBloque({
           plantId={plantId}
           proyectoCodigo={valor.tipo === "proyecto" ? valor.proyecto_codigo : null}
           saldos={saldos}
+          pasarVieja={pasarVieja}
+          pedidoId={pedidoId || null}
           deshabilitado={deshabilitado}
           trayendo={trayendoAviso}
           onUsarSistema={usarDelAviso}
@@ -568,7 +585,7 @@ export function NpBloque({
               onCambio(
                 k === "nueva" ? { tipo: "nueva", proyecto_codigo: null, tope_m3: null, np_id: null }
                 : k === "proyecto" ? { tipo: "proyecto", proyecto_codigo: valor.proyecto_codigo || proyectos?.[0]?.codigo || null, tope_m3: null, np_id: null }
-                : { tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: valor.np_id || saldos?.[0]?.id || null },
+                : { tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: valor.np_id || saldos?.find((x) => Number(x.libre) > 0.001)?.id || null },
               )
             }
             className={cn("h-8 rounded-md border-2 px-2 text-left text-xs leading-tight", valor.tipo === k ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50")}
@@ -669,10 +686,10 @@ export function NpBloque({
           )}
           {npYaNoSirve && <p className="text-xs text-amber-700">Esta NP no es de este cliente, hormigón o planta: buscala de nuevo o elegí «NP nueva».</p>}
           {clientId && formulaId && saldos === null && <p className="text-xs text-muted-foreground">Buscando NP con saldo…</p>}
-          {!cajaLeida && saldos && !saldos.length && !busqueda && <p className="text-xs text-muted-foreground">No hay NP con saldo de este cliente y hormigón.</p>}
-          {!cajaLeida && saldos && saldos.length > 0 && <p className="text-xs text-muted-foreground">Con saldo de este cliente:</p>}
+          {!cajaLeida && saldosLista && !saldosLista.length && !busqueda && <p className="text-xs text-muted-foreground">No hay NP con saldo de este cliente y hormigón.</p>}
+          {!cajaLeida && saldosLista && saldosLista.length > 0 && <p className="text-xs text-muted-foreground">Con saldo de este cliente:</p>}
           {/* Con la caja del saldo a la vista, la lista y las cuentas están ahí (una sola caja) */}
-          {(cajaLeida ? [] : [...(saldos || []), ...(saldos ? equivs : [])]).map((x) => (
+          {(cajaLeida ? [] : [...(saldosLista || []), ...(saldosLista ? equivs : [])]).map((x) => (
             <button
               key={x.id}
               type="button"
@@ -682,11 +699,11 @@ export function NpBloque({
             >
               <span className="font-medium tabular-nums">{x.numero || "NP"}</span>
               <span className="min-w-0 flex-1 truncate text-muted-foreground">{x.formula || ""}{x.traida ? " · de Zomatik" : x.obra ? ` · ${x.obra}` : ""} · del {fechaCorta(x.fecha)}{x.equivalente ? ` · Es de ${x.planta || "otra planta"} (mismo hormigón): su remito va a mano` : ""}</span>
-              <span className="shrink-0 tabular-nums">{m3t(x.libre)} m³ libres</span>
+              <span className="shrink-0 tabular-nums">{pasarVieja && x.reservada_vieja ? `${m3t(conReservaVieja(x).libre)} m³ · ${textoCajaReservada(x.reservada_vieja)}` : `${m3t(x.libre)} m³ libres`}</span>
             </button>
           ))}
           {!cajaLeida && lineaSaldo && <p className="text-xs">{lineaSaldo}</p>}
-          {!cajaLeida && !lineaSaldo && saldoElegido && m3 > saldoElegido.libre + 0.001 && <p className="text-xs">Toma {m3t(saldoElegido.libre)} m³ de esa NP y {m3t(m3 - saldoElegido.libre)} m³ van en {saldoElegido.proyecto_codigo && proyectos?.some((p) => p.codigo === saldoElegido.proyecto_codigo) ? "otra NP del mismo proyecto" : "una NP nueva"}.</p>}
+          {!cajaLeida && !lineaSaldo && saldoElegido && m3 > libreElegido + 0.001 && <p className="text-xs">Toma {m3t(libreElegido)} m³ de esa NP y {m3t(m3 - libreElegido)} m³ van en {saldoElegido.proyecto_codigo && proyectos?.some((p) => p.codigo === saldoElegido.proyecto_codigo) ? "otra NP del mismo proyecto" : "una NP nueva"}.</p>}
         </div>
       )}
 

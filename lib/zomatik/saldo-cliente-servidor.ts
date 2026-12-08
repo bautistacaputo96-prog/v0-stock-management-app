@@ -13,7 +13,7 @@ import { sbServicio } from "@/lib/auth/servidor"
 import { navegadorLectura, sucursalDePagina } from "@/lib/zomatik/cliente"
 import type { NavegadorNp } from "@/lib/zomatik/np-robot"
 import { SUCURSAL_REBUCRET, bytesLatin1, esSerieRebucret } from "@/lib/zomatik/np"
-import { actividadNp, esFallaDeAcceso, llaveDe, plantasNp, saldosDe, type FilaNpDB } from "@/lib/zomatik/np-servidor"
+import { actividadNp, esFallaDeAcceso, hayPasarVieja, llaveDe, plantasNp, reservasViejas, saldosDe, type FilaNpDB } from "@/lib/zomatik/np-servidor"
 import { REPORTE_PEND_DET_BUSCAR } from "@/lib/zomatik/web"
 import { MSJ_SALDO, clasificarSaldo, esSucursalRebucret, faltaPrevios, cuerpoPendDet, parsearPendDet, type FormulaEquiv, type NpPendDet, type NpSaldoCliente } from "@/lib/zomatik/saldo-cliente"
 
@@ -68,10 +68,10 @@ const no = (motivo: Extract<ResultadoSaldoCliente, { ok: false }>["motivo"], err
 
 /**
  * El saldo del cliente en Zomatik para el pedido (sin montos). `formulaId` / `plantId` / `remito`: los del pedido (sin
- * fórmula, solo se muestra).
+ * fórmula, solo se muestra). `pedidoId` (al editar): sus propias reservas no cuentan como «de un pedido viejo» (08/12).
  */
 export async function saldoDelCliente(o: {
-  clientId: string; plantId?: string | null; formulaId?: string | null; remito?: "R" | "X" | null; usuario: string; sb?: SB; dep?: DependenciasSaldo
+  clientId: string; plantId?: string | null; formulaId?: string | null; remito?: "R" | "X" | null; usuario: string; sb?: SB; dep?: DependenciasSaldo; pedidoId?: string | null
 }): Promise<ResultadoSaldoCliente> {
   const sb = o.sb ?? sbServicio()
   const dep = o.dep ?? DEPENDENCIAS_SALDO
@@ -146,13 +146,16 @@ export async function saldoDelCliente(o: {
   if (ey) throw ey
   const filas = ((ya as unknown as Pick<FilaNpDB, "id" | "numero" | "formula_id" | "plant_id" | "estado" | "m3" | "saldo_decision">[] | null) || [])
   const saldos = await saldosDe(sb, filas.filter((x) => x.estado === "ok").map((x) => ({ id: x.id, m3: Number(x.m3) })))
+  // NP reservada por un pedido viejo que no se despachó (08/12): lo reservado y si está la función para pasarla
+  const viejas = await reservasViejas(sb, filas.filter((x) => x.estado === "ok").map((x) => x.id), o.pedidoId ?? null)
+  const pasarVieja = viejas.size ? await hayPasarVieja(sb) : false
   const clasificadas = clasificarSaldo({
     nps,
     formulas: (fs as FormulaEquiv[] | null) || [],
     plantas: Object.fromEntries(Object.values(plantas).map((p) => [p.id, p.name])),
     servicios,
     pedido: { plantId, formulaId: o.formulaId ?? null, remito: o.remito ?? null },
-    enSistema: filas.map((x) => ({ numero: x.numero || "", np_id: x.id, libre: saldos.get(x.id)?.libre ?? 0, formula_id: x.formula_id ?? null, plant_id: x.plant_id ?? null, estado: x.estado, saldo_decision: x.saldo_decision ?? null })),
+    enSistema: filas.map((x) => ({ numero: x.numero || "", np_id: x.id, libre: saldos.get(x.id)?.libre ?? 0, formula_id: x.formula_id ?? null, plant_id: x.plant_id ?? null, estado: x.estado, saldo_decision: x.saldo_decision ?? null, reservada: viejas.get(x.id) ?? null, pasarVieja })),
     conPrevios,
   })
   return { ok: true, cliente: cliente.name, leido, nps: clasificadas, conPrevios }

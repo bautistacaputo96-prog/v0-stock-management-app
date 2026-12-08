@@ -8,6 +8,7 @@ import { MSJ_TRAER, type CandidataFormula, type ControlDespacho, type EstadoNp, 
 import type { EstadoCliente, EstadoFormula, HitArticuloVincular, HitClienteVincular } from "@/lib/zomatik/vincular-servidor"
 import type { NpPendienteZomatik } from "@/lib/zomatik/np-aviso-saldo"
 import type { NpSaldoCliente } from "@/lib/zomatik/saldo-cliente"
+import type { ReservaVieja } from "@/lib/zomatik/np-reservada"
 
 export type NpFila = {
   id: string; n: number; estado: EstadoNp; tipo: TipoNp; m3: number; numero: string | null; zomatik_codigo: number | null
@@ -61,23 +62,37 @@ export type NpSaldo = {
   /** Del mismo hormigón de la otra planta (04/12): cuenta como saldo; su remito va a mano. `planta`: el nombre de esa planta. */
   equivalente?: boolean
   planta?: string | null
+  /** Con cliente (08/12): lo reservado por pedidos de días pasados que no se despacharon (o null). `libre` es el de verdad. */
+  reservada_vieja?: ReservaVieja | null
 }
 
-export async function cargarNpSaldos(filtro: { clientId?: string; formulaId?: string; plantId?: string; equivalentes?: boolean } = {}): Promise<NpSaldo[]> {
+type FiltroSaldos = { clientId?: string; formulaId?: string; plantId?: string; equivalentes?: boolean; pedidoId?: string | null }
+
+export async function cargarNpSaldos(filtro: FiltroSaldos = {}): Promise<NpSaldo[]> {
+  return (await cargarNpSaldosConVieja(filtro)).nps
+}
+
+/**
+ * Las NP con saldo y si se puede pasar una NP reservada por un pedido viejo (`pasarVieja`, 08/12: está la función de la
+ * base). Con `pedidoId`, sus propias reservas no cuentan como «de un pedido viejo».
+ */
+export async function cargarNpSaldosConVieja(filtro: FiltroSaldos = {}): Promise<{ nps: NpSaldo[]; pasarVieja: boolean }> {
   try {
     const p = new URLSearchParams()
     if (filtro.clientId) {
       p.set("client_id", filtro.clientId)
       if (filtro.formulaId) p.set("formula_id", filtro.formulaId)
+      if (filtro.pedidoId) p.set("pedido_id", filtro.pedidoId)
     }
     if (filtro.plantId) p.set("plant_id", filtro.plantId)
     if (filtro.equivalentes) p.set("equivalentes", "1")
     const q = p.toString() ? `?${p}` : ""
     const r = await fetch(`/api/zomatik/np/saldos${q}`, { cache: "no-store" })
-    if (!r.ok) return []
-    return ((await json(r))?.nps as NpSaldo[]) || []
+    if (!r.ok) return { nps: [], pasarVieja: false }
+    const j = await json(r)
+    return { nps: (j?.nps as NpSaldo[]) || [], pasarVieja: j?.pasarVieja === true }
   } catch {
-    return []
+    return { nps: [], pasarVieja: false }
   }
 }
 
@@ -102,14 +117,14 @@ export type RespuestaSaldoCliente =
   | { ok: false; motivo: string; error: string }
 
 /** «Ver todo el saldo del cliente»: el reporte PEND ENT DET de Zomatik, clasificado para el pedido (60 s como mucho). */
-export async function cargarSaldoCliente(o: { clientId: string; plantId?: string | null; formulaId?: string | null; remito?: string | null }): Promise<RespuestaSaldoCliente> {
+export async function cargarSaldoCliente(o: { clientId: string; plantId?: string | null; formulaId?: string | null; remito?: string | null; pedidoId?: string | null }): Promise<RespuestaSaldoCliente> {
   const ctrl = new AbortController()
   const corte = setTimeout(() => ctrl.abort(), 60_000)
   try {
     const r = await fetch("/api/zomatik/np/saldo-cliente", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ client_id: o.clientId, plant_id: o.plantId || null, formula_id: o.formulaId || null, remito: o.remito === "R" || o.remito === "X" ? o.remito : null }),
+      body: JSON.stringify({ client_id: o.clientId, plant_id: o.plantId || null, formula_id: o.formulaId || null, remito: o.remito === "R" || o.remito === "X" ? o.remito : null, pedido_id: o.pedidoId || null }),
       signal: ctrl.signal,
     })
     const j = await json(r)

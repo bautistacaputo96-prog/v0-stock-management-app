@@ -17,10 +17,16 @@
  * Freno (03/12/2026, docs/specs/2026-12-03-np-varios-articulos.md 3.7): si alguna NP con saldo del sistema es del MISMO
  * hormigón (`npsQueFrenan`), el pedido no se guarda con «NP nueva» (o «de un proyecto») hasta tocar «Usar esta NP» o
  * «No sirve» con el motivo. Las pendientes de la copia nocturna no frenan (no se sabe el artículo ni los m³).
+ *
+ * NP reservada por un pedido viejo que no se despachó (08/12/2026, docs/specs/2026-12-04-np-reservada-vieja.md): también
+ * entra una NP sin libre si la tiene reservada un pedido de un día que ya pasó y no salió (`reservada_vieja`). Su `libre`
+ * es lo disponible (libre + reservado). Con la función de la base (`pasarVieja`) se puede usar y frena; sin ella, solo se
+ * informa («Cancelá ese pedido para liberarla»).
  */
 import { nombreNormalizado } from "@/lib/zomatik/parseo"
 import { comprobanteDeNumero, esSerieRebucret, numeroNormalizado } from "@/lib/zomatik/np"
 import type { NpSaldo } from "@/lib/zomatik/np-cliente"
+import { disponibleCon, textoAvisoReservada, textoFrenoReservada, type ReservaVieja } from "@/lib/zomatik/np-reservada"
 
 export const MAX_AVISO_NP = 3
 
@@ -46,6 +52,12 @@ export type CandidatoAvisoNp = {
    *  para usarla hay que cambiar la fórmula del pedido. null = se puede usar con la fórmula del pedido. */
   otraFormula?: string | null
   remito: "R" | "X" | null
+  /** La parte reservada por pedidos de días pasados que no se despacharon (08/12); `libre` ya la incluye. */
+  reservadaVieja?: ReservaVieja | null
+  /** Lo libre de verdad (sin lo reservado por pedidos viejos). Solo con `reservadaVieja`. */
+  libreReal?: number | null
+  /** Se puede usar con «Usar esta NP». false: una NP que solo tiene reserva vieja sin la función de la base (informativa). */
+  usable?: boolean
 }
 
 /** "NP2 0001-00001830" → "16|0001-00001830" (o null si no se entiende). Para comparar números de cualquier fuente. */
@@ -93,7 +105,7 @@ export const saldoFacturado = (mensaje: string | null | undefined) => /^con fact
  * que no están en `sistema` son de otro hormigón, van al final y solo se avisan. Una de Zomatik que ya está en el sistema
  * no se repite. Máximo `max`.
  */
-export function candidatosAvisoNp(o: { sistema: NpSaldo[]; otras?: NpSaldo[]; zomatik: NpPendienteZomatik[]; formulaId?: string | null; proyectoCodigo?: number | null; max?: number }): { lista: CandidatoAvisoNp[]; resto: number } {
+export function candidatosAvisoNp(o: { sistema: NpSaldo[]; otras?: NpSaldo[]; zomatik: NpPendienteZomatik[]; formulaId?: string | null; proyectoCodigo?: number | null; max?: number; pasarVieja?: boolean }): { lista: CandidatoAvisoNp[]; resto: number } {
   const todos: CandidatoAvisoNp[] = []
   const claves = new Set<string>()
   // Con proyecto: solo las de ese proyecto (del mismo hormigón), y nada de Zomatik (no se sabe de qué proyecto son)
@@ -101,14 +113,21 @@ export function candidatosAvisoNp(o: { sistema: NpSaldo[]; otras?: NpSaldo[]; zo
   const delArticulo = new Set(o.sistema.map((x) => x.id))
   const otras = o.formulaId && !conProyecto ? (o.otras ?? []).filter((x) => !delArticulo.has(x.id)) : []
   for (const x of [...o.sistema, ...otras]) {
-    if (!(Number(x.libre) > 0.001) || x.saldo_decision === "devolver" || x.saldo_decision === "cerrada") continue
+    // Reservada por pedidos viejos sin despachar (08/12): con la función de la base cuenta como disponible; sin ella, una
+    // NP con libre sigue como hoy (solo su libre) y una sin libre se muestra solo como información
+    const rv = x.reservada_vieja && x.reservada_vieja.m3 > 0.001 ? x.reservada_vieja : null
+    const libre = Number(x.libre) || 0
+    const conVieja = !!rv && (!!o.pasarVieja || !(libre > 0.001))
+    if ((!(libre > 0.001) && !rv) || x.saldo_decision === "devolver" || x.saldo_decision === "cerrada") continue
     if (conProyecto && x.proyecto_codigo !== o.proyectoCodigo) continue
     const clave = claveNp(x.numero)
     if (clave) claves.add(clave)
     todos.push({
       origen: "sistema", numero: x.numero || "NP", fecha: soloDia(x.fecha_zomatik) || soloDia(x.fecha), np_id: x.id, formula_id: x.formula_id, formula: x.formula,
-      libre: Number(x.libre), mismoArticulo: o.formulaId ? delArticulo.has(x.id) : null, remito: x.remito ?? null, facturada: saldoFacturado(x.saldo_mensaje),
+      libre: conVieja && o.pasarVieja ? disponibleCon(libre, rv) : libre, mismoArticulo: o.formulaId ? delArticulo.has(x.id) : null, remito: x.remito ?? null, facturada: saldoFacturado(x.saldo_mensaje),
       otraFormula: o.formulaId && delArticulo.has(x.id) && x.formula_fija && x.formula_id !== o.formulaId ? x.formula || "otra" : null,
+      ...(conVieja ? { reservadaVieja: rv, libreReal: libre } : {}),
+      usable: conVieja ? !!o.pasarVieja : true,
     })
   }
   for (const p of conProyecto ? [] : o.zomatik) {
@@ -144,9 +163,13 @@ export const diaMes = (s: string | null | undefined) => {
   return d ? `${d.slice(8, 10)}/${d.slice(5, 7)}` : ""
 }
 
-/** "NP2 0001-00001830 (10/02, H30-620-15 B (HUD), 46 m³ libres)" o "NP2 0001-00001830 del 10/02, pendiente en Zomatik". */
+/**
+ * "NP2 0001-00001830 (10/02, H30-620-15 B (HUD), 46 m³ libres)" o "NP2 0001-00001830 del 10/02, pendiente en Zomatik".
+ * Reservada por un pedido viejo: "NP2 0001-00001830 · 40 m³ · reservada por el pedido del 21/11, que no se despachó. ¿Usarla?".
+ */
 export function textoCandidato(c: CandidatoAvisoNp): string {
   if (c.origen === "zomatik") return `${c.numero}${c.fecha ? ` del ${diaMes(c.fecha)}` : ""}, pendiente en Zomatik`
+  if (c.reservadaVieja) return textoAvisoReservada({ numero: c.numero, libre: Number(c.libreReal) || 0, reserva: c.reservadaVieja, usable: c.usable !== false })
   const partes = [diaMes(c.fecha), c.formula, c.libre !== null ? `${m3t(c.libre)} m³ libres${c.facturada ? " ya facturados" : ""}` : ""].filter(Boolean)
   return `${c.numero}${partes.length ? ` (${partes.join(", ")})` : ""}`
 }
@@ -162,7 +185,7 @@ export function textoCandidato(c: CandidatoAvisoNp): string {
  */
 export function npsQueFrenan(lista: CandidatoAvisoNp[], o: { descartadas?: string[] | null } = {}): CandidatoAvisoNp[] {
   const fuera = new Set(o.descartadas ?? [])
-  return lista.filter((c) => c.origen === "sistema" && c.mismoArticulo === true && !c.otraFormula && !!c.np_id && Number(c.libre) > 0.001 && !fuera.has(c.np_id))
+  return lista.filter((c) => c.origen === "sistema" && c.mismoArticulo === true && !c.otraFormula && c.usable !== false && !!c.np_id && Number(c.libre) > 0.001 && !fuera.has(c.np_id))
 }
 
 /** La línea de una NP con saldo de otra fórmula del mismo artículo que ya se usa con la suya (no se puede usar así). */
@@ -171,8 +194,9 @@ export const msjOtraFormulaAviso = (formula: string) => `Es de otra fórmula (${
 /** Clave única de una candidata (las hermanas comparten el número): el id de la NP, o el número si es de Zomatik. */
 export const claveCandidato = (c: CandidatoAvisoNp) => c.np_id || `z:${c.numero}`
 
-/** Lo que frena el guardado: las NP (id, número y libres). */
-export type BloqueoSaldo = { np_ids: string[]; numeros: string[]; libres: number[] }
+/** Lo que frena el guardado: las NP (id, número y libres). `reservas`: la parte reservada por pedidos viejos (o null), y
+ *  entonces `libres` es lo disponible. */
+export type BloqueoSaldo = { np_ids: string[]; numeros: string[]; libres: number[]; reservas?: (ReservaVieja | null)[] }
 /** «No sirve» confirmado: el motivo y las NP que se descartaron. */
 export type DescarteSaldoForm = { motivo: string; np_ids: string[] }
 
@@ -194,13 +218,21 @@ export function descarteCubre(b: BloqueoSaldo | null, d: DescarteSaldoForm | nul
 /** El bloqueo a partir de las candidatas que frenan (null si ninguna). */
 export function bloqueoDe(frenan: CandidatoAvisoNp[]): BloqueoSaldo | null {
   if (!frenan.length) return null
-  return { np_ids: frenan.map((c) => c.np_id!), numeros: frenan.map((c) => c.numero), libres: frenan.map((c) => Number(c.libre) || 0) }
+  const b: BloqueoSaldo = { np_ids: frenan.map((c) => c.np_id!), numeros: frenan.map((c) => c.numero), libres: frenan.map((c) => Number(c.libre) || 0) }
+  if (frenan.some((c) => c.reservadaVieja)) b.reservas = frenan.map((c) => c.reservadaVieja ?? null)
+  return b
 }
 
 export const TITULO_FRENO_SALDO = "Este cliente tiene NP con saldo de este hormigón. Usala o decí por qué no sirve."
 
-/** «NP X, 21 m³ libres» (una o varias). */
-const conLibres = (b: BloqueoSaldo) => b.numeros.map((n, i) => `${n}, ${m3t(b.libres[i] ?? 0)} m³ libres`).join("; ")
+/** «NP X, 21 m³ libres» (una o varias); reservada por un pedido viejo: «NP X, 40 m³, reservada por el pedido del 21/11 que no salió». */
+const conLibres = (b: BloqueoSaldo) =>
+  b.numeros
+    .map((n, i) => {
+      const r = b.reservas?.[i]
+      return r ? textoFrenoReservada(n, Math.max(0, (b.libres[i] ?? 0) - r.m3), r) : `${n}, ${m3t(b.libres[i] ?? 0)} m³ libres`
+    })
+    .join("; ")
 
 /** El cartel al tocar Guardar con el freno sin resolver. */
 export const msjNoGuardaHaySaldo = (b: BloqueoSaldo) =>

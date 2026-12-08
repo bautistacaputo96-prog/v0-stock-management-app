@@ -37,6 +37,7 @@ import { puedeVerPrecioNp, type UsuarioPermisos } from "@/lib/permisos"
 import { congelarPrecio, faltaMigracionPrecio, filaPrecio, guardarPrecio, guardarPrecioProyecto, limpiarPrecioOtraFormula, nombreLista, precioDeNp, preciosFibra } from "@/lib/zomatik/precio-servidor"
 import { kgDeFibra, kgFibraDeMateriales, objetivoFibra, textoKg } from "@/lib/fibra"
 import { candidatosAvisoNp, motivoDescarteValido, npsQueFrenan } from "@/lib/zomatik/np-aviso-saldo"
+import { disponibleCon, msjActividadNuevo, msjActividadViejo, msjNoSePudoPasar, reservaViejaDe, type PedidoViejo, type ReservaVieja } from "@/lib/zomatik/np-reservada"
 
 type SB = ReturnType<typeof sbServicio>
 
@@ -968,7 +969,12 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
 
   // Lo que usa el pedido, con lo libre de cada NP
   const npsUso = await npsPorId(sb, usos.map((u) => u.np_id))
-  const saldoElegida = el.tipo === "saldo" && el.np_id && !usos.some((u) => u.np_id === el.np_id) ? await validarSaldo(sb, ped, el.np_id) : null
+  const saldoElegida0 = el.tipo === "saldo" && el.np_id && !usos.some((u) => u.np_id === el.np_id) ? await validarSaldo(sb, ped, el.np_id) : null
+  // NP reservada por un pedido viejo que no se despachó (08/12, D5): la elegida suma lo que le reservan esos pedidos (sin
+  // este). Al usarla, la base suelta esos usos (`zomatik_np_pasar_de_pedido_viejo`). Solo con la función en la base: sin
+  // ella la elegida vale lo libre de verdad y el resto se reparte como siempre (si no, saldrían NP de más)
+  const reservaElegida = saldoElegida0 && "libre" in saldoElegida0 && el.np_id && (await hayPasarVieja(sb)) ? (await reservasViejas(sb, [el.np_id], ped.id)).get(el.np_id) ?? null : null
+  const saldoElegida = saldoElegida0 && "libre" in saldoElegida0 && reservaElegida ? { ...saldoElegida0, libre: disponibleCon(saldoElegida0.libre, reservaElegida) } : saldoElegida0
   // NP con saldo de un proyecto (02/12, docs/specs/2026-12-02-aviso-np-proyecto.md): lo que no alcance va contra el mismo
   // proyecto, si sigue abierto y es del cliente; si no, como antes (NP nueva)
   let saldoProyecto: number | null = null
@@ -1092,6 +1098,8 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
   // Reservas (agrandar/achicar lo que usa de sus NP, y usar una NP con saldo): en la base, con la NP bloqueada. Si otro
   // tomó el saldo en el medio, se reserva menos y lo que falte va en una NP nueva.
   let falta = 0
+  /** Lo que falta porque no está la función para pasar la NP del pedido viejo (va en NP nueva con su aviso). */
+  let faltaSinFuncion = 0
   let usadas = 0
   /** Lo que se tomó de cada NP con saldo (para el resumen en Actividad si fueron varias). */
   const resumen: { numero: string; m3: number }[] = []
@@ -1104,8 +1112,12 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
     }
     if (plan.ajustar.length) await log({ "Qué pasó": "Cambió lo que el pedido usa de sus NP", Detalle: plan.ajustar.map((a) => `${a.m3} m³`).join(", ") })
     for (const u of plan.usar) {
-      const dado = Number(await rpc(sb, "zomatik_np_reservar", { p_np: u.np_id, p_pedido: ped.id, p_m3: u.m3, p_usuario: usuario })) || 0
+      // La NP elegida reservada por pedidos viejos: en la base, con la NP bloqueada, se sueltan sus usos y se reserva acá
+      const pasa = await usarNpConSaldo(sb, { np_id: u.np_id, m3: u.m3, pedidoId: ped.id, usuario, pasarVieja: !!reservaElegida && u.np_id === el.np_id })
+      const dado = pasa.dado
       falta += Math.max(0, u.m3 - dado)
+      if (pasa.sinFuncion) faltaSinFuncion += Math.max(0, u.m3 - dado)
+      if (pasa.liberados.length) await logPaso(sb, { ped, fecha, usuario, npId: u.np_id, dado, liberados: pasa.liberados, reserva: reservaElegida, log })
       if (dado > 0) {
         usadas++
         const [usada] = await npsPorId(sb, [u.np_id])
@@ -1121,7 +1133,8 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
         const equiv = !!usada && !!usada.plant_id && usada.plant_id !== ped.plant_id
         if (equiv) plan.avisos.push(msjUsaEquivalente(usada.numero, plantas[usada.plant_id!]?.name || "otra planta"))
         resumen.push({ numero: usada?.numero || "NP", m3: dado })
-        await log({ "Qué pasó": traida ? `El pedido usa ${dado} m³ de la NP traída de Zomatik${equiv ? ` (renglón de ${plantas[usada.plant_id!]?.name || "otra planta"}, mismo hormigón: el remito va a mano)` : ""}` : `El pedido usa ${dado} m³ de una NP con saldo (reprogramado)`, NP: usada?.numero || npsUso.find((x) => x.id === u.np_id)?.numero || u.np_id }, "crear")
+        // (pasada de pedidos viejos: la línea ya la dejó `logPaso`)
+        if (!pasa.liberados.length) await log({ "Qué pasó": traida ? `El pedido usa ${dado} m³ de la NP traída de Zomatik${equiv ? ` (renglón de ${plantas[usada.plant_id!]?.name || "otra planta"}, mismo hormigón: el remito va a mano)` : ""}` : `El pedido usa ${dado} m³ de una NP con saldo (reprogramado)`, NP: usada?.numero || npsUso.find((x) => x.id === u.np_id)?.numero || u.np_id }, "crear")
       }
     }
   }
@@ -1135,7 +1148,11 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
     const n = Math.max(0, ...crear.map((c) => c.n), ...propias.map((x) => x.n || 0))
     // NP con saldo de un proyecto: el resto, contra el mismo proyecto (02/12)
     crear.push({ n: n + 1, tipo: proyResto ? "proyecto" : "nueva", m3: Math.round(falta * 1000) / 1000, proyecto_codigo: proyResto, es_adicional: true })
-    plan.avisos.push(`Otro pedido tomó parte del saldo en el mismo momento: ${Math.round(falta * 1000) / 1000} m³ van en una NP ${proyResto ? `contra el proyecto ${proyResto}` : "nueva"}.`)
+    // Sin la función para pasar la NP del pedido viejo (08/12): ese pedazo con su aviso; el resto, la carrera de siempre
+    const sinFuncion = Math.round(Math.min(falta, faltaSinFuncion) * 1000) / 1000
+    const carrera = Math.round((falta - sinFuncion) * 1000) / 1000
+    if (sinFuncion > 0.001) plan.avisos.push(msjNoSePudoPasar(sinFuncion, proyResto))
+    if (carrera > 0.001) plan.avisos.push(`Otro pedido tomó parte del saldo en el mismo momento: ${carrera} m³ van en una NP ${proyResto ? `contra el proyecto ${proyResto}` : "nueva"}.`)
   }
   if (sigueSaldo(saldoProyectoCerrado) && crear.some((c) => c.tipo === "nueva"))
     plan.avisos.push(`La NP es del proyecto ${saldoProyectoCerrado}, que ya no está abierto (o es de otro cliente): lo que falta va en una NP nueva, a precio de lista.`)
@@ -1186,6 +1203,49 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
   return { activo: true, creadas, usadas, desvinculadas: plan.desvincular.length, anuladas, avisos: [...plan.avisos, ...avisosPrecio], nps, editadas, edicion }
 }
 
+/**
+ * Reserva una NP con saldo para el pedido. Con `pasarVieja` (la NP elegida, reservada por pedidos viejos sin despachar,
+ * 08/12): `zomatik_np_pasar_de_pedido_viejo` suelta esos usos y reserva, todo con la NP bloqueada (D6). Sin la función en la
+ * base: `zomatik_np_reservar` (solo lo libre) y `sinFuncion` (lo que falte va en NP nueva con su aviso).
+ */
+async function usarNpConSaldo(sb: SB, o: { np_id: string; m3: number; pedidoId: string; usuario: string; pasarVieja: boolean }): Promise<{ dado: number; liberados: LiberadoViejo[]; sinFuncion: boolean }> {
+  const args = { p_np: o.np_id, p_pedido: o.pedidoId, p_m3: o.m3, p_usuario: o.usuario }
+  if (o.pasarVieja) {
+    const { data, error } = await sb.rpc("zomatik_np_pasar_de_pedido_viejo", args)
+    if (!error) {
+      const r = (data ?? {}) as { m3?: number | string; liberados?: LiberadoViejo[] | null }
+      const liberados = (Array.isArray(r.liberados) ? r.liberados : []).filter((l) => l && typeof l.pedido_id === "string").map((l) => ({ pedido_id: l.pedido_id, m3: Number(l.m3) || 0, dia: String(l.dia ?? "").slice(0, 10) }))
+      return { dado: Number(r.m3) || 0, liberados, sinFuncion: false }
+    }
+    if (!faltaFuncion(error)) throw error
+    memoriaPasar = { valor: false, hasta: Date.now() + MEMORIA_PASAR_MS }
+    return { dado: Number(await rpc(sb, "zomatik_np_reservar", args)) || 0, liberados: [], sinFuncion: true }
+  }
+  return { dado: Number(await rpc(sb, "zomatik_np_reservar", args)) || 0, liberados: [], sinFuncion: false }
+}
+
+/** Un uso de un pedido viejo que la base soltó al pasar la NP (lo devuelve `zomatik_np_pasar_de_pedido_viejo`). */
+type LiberadoViejo = { pedido_id: string; m3: number; dia: string }
+
+/** Actividad de la NP que pasó de pedidos viejos al pedido nuevo: en el nuevo y en cada viejo (7 de la spec del 08/12). */
+async function logPaso(sb: SB, o: { ped: PedidoDB; fecha: string; usuario: string; npId: string; dado: number; liberados: LiberadoViejo[]; reserva: ReservaVieja | null; log: (d: Record<string, unknown>, action?: "crear" | "editar") => Promise<void> }): Promise<void> {
+  const [np] = await npsPorId(sb, [o.npId])
+  const numero = np?.numero || "la NP"
+  const r: ReservaVieja = {
+    m3: Math.round(o.liberados.reduce((t, l) => t + l.m3, 0) * 1000) / 1000,
+    pedidos: o.liberados.map((l) => ({ id: l.pedido_id, dia: l.dia, m3: l.m3, suspendido: !!o.reserva?.pedidos.find((p) => p.id === l.pedido_id)?.suspendido })),
+  }
+  if (o.dado > 0) await o.log({ "Qué pasó": msjActividadNuevo(o.dado, numero, r), NP: numero, "Pedido viejo": o.liberados.map((l) => l.pedido_id.slice(0, 8)).join(", ") }, "crear")
+  const { data: ps } = await sb.from("scheduled_dispatches").select("id, plant_id").in("id", o.liberados.map((l) => l.pedido_id))
+  const planta = new Map(((ps as { id: string; plant_id: string | null }[] | null) || []).map((p) => [p.id, p.plant_id]))
+  for (const l of o.liberados) {
+    await actividadNp(sb, {
+      usuario: o.usuario, pedidoId: l.pedido_id, plantId: planta.get(l.pedido_id) ?? o.ped.plant_id, referencia: `Pedido ${l.pedido_id.slice(0, 8)}`,
+      detalle: { "Qué pasó": msjActividadViejo(numero, o.ped.id, o.fecha), NP: numero, "Pedido nuevo": o.ped.id.slice(0, 8), "m³": l.m3 },
+    })
+  }
+}
+
 /** «No sirve» del aviso de NP con saldo (03/12, 3.7): por qué el pedido va con NP nueva y qué NP se descartaron. */
 export type DescarteSaldo = { motivo: string; np_ids: string[] }
 
@@ -1217,18 +1277,27 @@ const m3Libre = (n: number) => `${String(Math.round(Number(n) * 1000) / 1000).re
 async function frenoPorSaldo(sb: SB, ped: PedidoDB, el: EleccionDB, o: { propias: FilaNpDB[]; usos: UsoDB[]; usuario: string; descarte: DescarteSaldo | null }): Promise<string | null> {
   if (el.tipo !== "nueva" && el.tipo !== "proyecto") return null
   if (ped.status === "cancelled" || ped.status === "completed" || !ped.formula_id) return null
-  if (o.usos.length || o.propias.some((x) => VIGENTES.includes(x.estado))) return null
+  if (o.usos.length) return null
+  // Una NP propia vigente cuenta como «ya tiene NP» salvo que la use activa OTRO pedido (08/12, D7: la NP del pedido viejo
+  // que pasó a un pedido nuevo sigue siendo «propia» del viejo; al reprogramarlo, el freno tiene que correr)
+  const vigentes = o.propias.filter((x) => VIGENTES.includes(x.estado))
+  if (vigentes.length) {
+    const deOtros = new Set((await usosDe(sb, "np_id", vigentes.map((x) => x.id))).filter((u) => u.activo && u.scheduled_dispatch_id && u.scheduled_dispatch_id !== ped.id).map((u) => u.np_id))
+    if (vigentes.some((x) => !deOtros.has(x.id))) return null
+  }
   const ref = `Pedido ${ped.id.slice(0, 8)}`
   const log = (detalle: Record<string, unknown>) => actividadNp(sb, { usuario: o.usuario, pedidoId: ped.id, plantId: ped.plant_id, referencia: ref, detalle })
-  const nps = await npsConSaldo({ sb, clientId: ped.client_id, formulaId: ped.formula_id, plantId: ped.plant_id })
+  // NP reservada por un pedido viejo (08/12): solo frena con la función de la base (sin ella no se puede usar, D9)
+  const pasarVieja = await hayPasarVieja(sb)
+  const nps = await npsConSaldo({ sb, clientId: ped.client_id, formulaId: ped.formula_id, plantId: ped.plant_id, conReservadaVieja: pasarVieja, excluirPedido: ped.id })
   const enActividad = (d: DescarteSaldo, extra: Record<string, unknown> = {}) => {
     const de = nps.filter((x) => d.np_ids.includes(x.id))
-    return log({ "Qué pasó": "NP nueva aunque había NP con saldo", NP: de.map((x) => x.numero || "NP").join(", ") || "-", Libres: de.map((x) => m3Libre(x.libre)).join(", ") || "-", Motivo: d.motivo, ...extra })
+    return log({ "Qué pasó": "NP nueva aunque había NP con saldo", NP: de.map((x) => x.numero || "NP").join(", ") || "-", Libres: de.map((x) => m3Libre(disponibleCon(x.libre, x.reservada_vieja))).join(", ") || "-", Motivo: d.motivo, ...extra })
   }
   const g = await guardarDescarte(sb, ped, el, { descarte: o.descarte, usuario: o.usuario, enActividad })
   if (g === "sin_migracion") return null
   const descartadas = g
-  const { lista } = candidatosAvisoNp({ sistema: nps, zomatik: [], formulaId: ped.formula_id, proyectoCodigo: el.tipo === "proyecto" ? el.proyecto_codigo : null, max: 1000 })
+  const { lista } = candidatosAvisoNp({ sistema: nps, zomatik: [], formulaId: ped.formula_id, proyectoCodigo: el.tipo === "proyecto" ? el.proyecto_codigo : null, max: 1000, pasarVieja })
   const frenan = npsQueFrenan(lista, { descartadas })
   if (!frenan.length) return null
   const texto = msjHaySaldo(frenan.map((x) => x.numero))
@@ -1350,6 +1419,9 @@ export type NpSaldo = {
   remito: "R" | "X" | null
   /** Con `formulaId`: es de otra fórmula del mismo artículo y ya la usa otro pedido (o tiene remitos) con la suya. */
   formula_fija?: boolean
+  /** Con `conReservadaVieja` (08/12): lo que le tienen reservado pedidos de días pasados que no se despacharon (o null).
+   *  `libre` sigue siendo el libre de verdad. */
+  reservada_vieja?: ReservaVieja | null
 }
 
 /**
@@ -1357,7 +1429,7 @@ export type NpSaldo = {
  * Con `clientId` y `formulaId`: las que sirven para "Traer NP de Zomatik" (mismo cliente y artículo, con algo libre).
  * Con `plantId`: solo las de esa planta (o sin planta).
  */
-export async function npsConSaldo(o: { clientId?: string | null; formulaId?: string | null; plantId?: string | null; sb?: SB } = {}): Promise<NpSaldo[]> {
+export async function npsConSaldo(o: { clientId?: string | null; formulaId?: string | null; plantId?: string | null; sb?: SB; conReservadaVieja?: boolean; excluirPedido?: string | null } = {}): Promise<NpSaldo[]> {
   const sb = o.sb ?? sbServicio()
   let q = sb.from("zomatik_np").select(COLUMNAS_NP).eq("estado", "ok").order("fecha", { ascending: false }).limit(300)
   if (o.clientId) q = q.eq("client_id", o.clientId)
@@ -1370,10 +1442,13 @@ export async function npsConSaldo(o: { clientId?: string | null; formulaId?: str
   const ajustandose = await npsAjustandose(sb, vivas.map((x) => x.id), { soloEnMarcha: true })
   const nps = vivas.filter((x) => x.saldo_decision === "devolver" || !ajustandose.has(x.id))
   const saldos = await saldosDe(sb, nps)
+  // NP reservada por un pedido viejo que no se despachó (08/12): con cliente y la opción, también entran las que tienen
+  // algo reservado por esos pedidos (sin el pedido que se guarda)
+  const viejas = o.clientId && o.conReservadaVieja ? await reservasViejas(sb, nps.map((x) => x.id), o.excluirPedido ?? null) : new Map<string, ReservaVieja>()
   let elegidas = nps.filter((x) => {
     const sd = saldos.get(x.id)
     if (!sd) return false
-    return o.clientId ? sd.libre > 0.001 && x.saldo_decision !== "devolver" : npConSaldo(x, sd)
+    return o.clientId ? sd.libre + (viejas.get(x.id)?.m3 ?? 0) > 0.001 && x.saldo_decision !== "devolver" : npConSaldo(x, sd)
   })
   if (o.clientId && o.formulaId) {
     const art = await articuloDe(sb, [o.formulaId, ...elegidas.map((x) => x.formula_id || "")])
@@ -1409,8 +1484,53 @@ export async function npsConSaldo(o: { clientId?: string | null; formulaId?: str
       traida: esNpTraida(x.marca),
       remito: comprobanteDeNumero(x.numero) === "16" ? "X" : comprobanteDeNumero(x.numero) === "15" ? "R" : null,
       formula_fija: fija.has(x.id),
+      ...(o.conReservadaVieja ? { reservada_vieja: viejas.get(x.id) ?? null } : {}),
     }
   })
+}
+
+/**
+ * Lo que tienen reservado de cada NP los pedidos viejos sin despachar (`pedidoViejoSinDespachar`, el criterio de
+ * «Pendientes de días anteriores»), sin `excluirPedido`. Solo las NP con alguna reserva.
+ */
+export async function reservasViejas(sb: SB, npIds: string[], excluirPedido: string | null, ahora: number = Date.now()): Promise<Map<string, ReservaVieja>> {
+  const out = new Map<string, ReservaVieja>()
+  if (!npIds.length) return out
+  const usos = (await usosDe(sb, "np_id", npIds)).filter((u) => u.activo && u.scheduled_dispatch_id && u.scheduled_dispatch_id !== excluirPedido)
+  const ids = [...new Set(usos.map((u) => u.scheduled_dispatch_id!))]
+  if (!ids.length) return out
+  const { data, error } = await sb.from("scheduled_dispatches").select("id, status, dispatched_m3, scheduled_departure_time, suspendido_at, created_at").in("id", ids)
+  if (error) throw error
+  const peds = (data as unknown as PedidoViejo[]) || []
+  for (const id of npIds) {
+    const r = reservaViejaDe({ id }, usos, peds, { excluirPedido, ahora })
+    if (r) out.set(id, r)
+  }
+  return out
+}
+
+/** ¿Está la función `zomatik_np_pasar_de_pedido_viejo` (migración 202612081200)? Se prueba con argumentos nulos (no hace
+ *  nada) y se recuerda 5 min. Sin ella, la NP reservada vieja es solo información (D9). */
+const MEMORIA_PASAR_MS = 5 * 60_000
+let memoriaPasar: { valor: boolean; hasta: number } | null = null
+/** Para las pruebas: olvida lo que se sabía de la función. */
+export const olvidarPasarVieja = () => {
+  memoriaPasar = null
+}
+const faltaFuncion = (e: unknown) => {
+  const x = (e ?? {}) as { code?: string; message?: string }
+  return x.code === "PGRST202" || x.code === "42883" || /zomatik_np_pasar_de_pedido_viejo/i.test(String(x.message || ""))
+}
+export async function hayPasarVieja(sb: SB): Promise<boolean> {
+  if (memoriaPasar && memoriaPasar.hasta > Date.now()) return memoriaPasar.valor
+  const { error } = await sb.rpc("zomatik_np_pasar_de_pedido_viejo", { p_np: null, p_pedido: null, p_m3: null, p_usuario: null })
+  if (error && !faltaFuncion(error)) {
+    // Otro error (red, base): no se recuerda; por ahora, solo información
+    console.error("[zomatik-np] probar zomatik_np_pasar_de_pedido_viejo", (error as { message?: string })?.message)
+    return false
+  }
+  memoriaPasar = { valor: !error, hasta: Date.now() + MEMORIA_PASAR_MS }
+  return !error
 }
 
 /**

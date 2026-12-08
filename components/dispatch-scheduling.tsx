@@ -52,6 +52,7 @@ import { avisarNp, cargarNpSaldos, edicionesTrabadas, estadoNpDePedido, generarN
 import { VincularCartel } from "@/components/zomatik/vincular-cartel"
 import { PRECIO_NP_VACIO, VIGENTES, comprobanteDeNumero, completarConNpTraida, esFaltaDeVinculo, fechaDelPedidoPorNp, precioParaEnviar, type PrecioNpForm } from "@/lib/zomatik/np"
 import { descarteCubre, msjNoGuardaHaySaldo, type BloqueoSaldo, type DescarteSaldoForm } from "@/lib/zomatik/np-aviso-saldo"
+import { FILTRO_NO_PENDIENTES, rangoPendientesAnteriores } from "@/lib/zomatik/np-reservada"
 import { puedeVincularDesdePedido } from "@/lib/permisos"
 import { normalizarLocalidad } from "@/lib/geo-direccion"
 import { BOLSITA_FIBRA_KG, errorFibraKgM3, fibraKgM3, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
@@ -459,15 +460,15 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     }
 
     // Pendientes de días anteriores: salida antes de hoy (hora Argentina), de los últimos 30 días (lo de antes es
-    // basura de la carga inicial), sin cerrar ni cancelar y sin nada despachado
-    const hoyAr = new Date().toLocaleDateString("en-CA", { timeZone: "America/Argentina/Buenos_Aires" })
-    const inicioHoyAr = new Date(`${hoyAr}T00:00:00-03:00`)
+    // basura de la carga inicial), sin cerrar ni cancelar y sin nada despachado. El mismo criterio que la NP reservada por
+    // un pedido viejo (lib/zomatik/np-reservada.ts)
+    const rangoPend = rangoPendientesAnteriores()
     let pendientesQuery = supabase
       .from("scheduled_dispatches")
       .select("*, clients(id, name), construction_sites(*), formulas(id, name, code), mixers(id, license_plate, capacity_m3)")
-      .gte("scheduled_departure_time", addDays(inicioHoyAr, -30).toISOString())
-      .lt("scheduled_departure_time", inicioHoyAr.toISOString())
-      .not("status", "in", "(completed,cancelled,delivered)")
+      .gte("scheduled_departure_time", rangoPend.desde)
+      .lt("scheduled_departure_time", rangoPend.hasta)
+      .not("status", "in", FILTRO_NO_PENDIENTES)
       .or("dispatched_m3.is.null,dispatched_m3.eq.0")
       .order("scheduled_departure_time")
     if (selectedPlant !== "all") {

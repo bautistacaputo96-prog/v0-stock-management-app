@@ -14,6 +14,9 @@
  * siempre) y pasa el pedido a «Traer NP de Zomatik»; [No, hacer NP nueva] (con motivo si el freno lo pide).
  * Sin fórmula en el pedido: [Usar el saldo marcado] trae con la fórmula vinculada al artículo de la más vieja («¿Con qué
  * fórmula?» si hay más de una) y quien llama completa la planta y la fórmula del pedido. Sin montos.
+ * NP reservada por un pedido viejo que no se despachó (08/12, docs/specs/2026-12-04-np-reservada-vieja.md): «reservada por el
+ * pedido del 21/11 (no salió)». Con la función de la base se puede usar, pero solo como la elegida (la primera): el servidor
+ * no reparte lo reservado de las demás. Sin la función, en gris (no se usa).
  */
 import { useEffect, useRef, useState } from "react"
 import { Input } from "@/components/ui/input"
@@ -27,11 +30,13 @@ const diaMes = (f: string | null) => (f ? `${f.slice(8, 10)}/${f.slice(5, 7)}` :
 const corto = (n: string) => n.replace(/^(NP2?) 0001-0000/, "$1 …")
 const m3t = (n: number) => n.toLocaleString("es-AR", { maximumFractionDigits: 1 })
 const m3De = (x: NpSaldoCliente) => Number(x.libre ?? x.pendiente ?? 0)
+/** Lo libre de verdad (sin lo reservado por pedidos viejos): lo que toma si no es la elegida. */
+const m3SinReserva = (x: NpSaldoCliente) => Math.max(0, m3De(x) - (x.reservada?.m3 ?? 0))
 
 /** La NP elegida para el pedido: su id y la planta y la fórmula con que quedó (para completar el pedido sin fórmula). */
 export type NpUsada = { id: string; remito: "R" | "X"; plant_id: string | null; formula_id: string | null }
 
-export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, remito, m3, deshabilitado, pideMotivo, descarte, elegida, onUsar, onNoUsar, onCambiarDescarte, onEstado, onFuera }: {
+export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, remito, m3, pedidoId, deshabilitado, pideMotivo, descarte, elegida, onUsar, onNoUsar, onCambiarDescarte, onEstado, onFuera }: {
   clientId: string
   clienteNombre?: string | null
   formulaId: string
@@ -39,6 +44,8 @@ export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, re
   remito?: string | null
   /** m³ del pedido (para el pie) */
   m3: number
+  /** Al editar: el pedido (sus propias reservas no son «de un pedido viejo»). */
+  pedidoId?: string | null
   deshabilitado?: boolean
   /** «No, hacer NP nueva» pide motivo (hay NP del sistema con saldo del mismo hormigón). */
   pideMotivo?: boolean
@@ -90,7 +97,7 @@ export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, re
     setErrores({})
     setEligiendo(null)
     onEstadoRef.current?.("cargando")
-    cargarSaldoCliente({ clientId, plantId: formulaId ? plantId : null, formulaId: formulaId || null, remito: remitoRef.current || null }).then((r) => {
+    cargarSaldoCliente({ clientId, plantId: formulaId ? plantId : null, formulaId: formulaId || null, remito: remitoRef.current || null, pedidoId: pedidoId || null }).then((r) => {
       if (!vivo) return
       setResp(r)
       setCargando(false)
@@ -99,7 +106,7 @@ export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, re
     return () => {
       vivo = false
     }
-  }, [clientId, formulaId, plantId, vuelta])
+  }, [clientId, formulaId, plantId, pedidoId, vuelta])
 
   // Lo que se calcula con la respuesta (antes de los return: hay un efecto que lo usa)
   const todas: NpSaldoCliente[] = resp?.ok ? resp.nps : []
@@ -110,8 +117,9 @@ export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, re
   const marcadas = candidatas.filter((x) => !desmarcadas.has(x.numero))
   // El reparto que va a hacer el servidor al guardar: las marcadas del sistema, de la más vieja a la más nueva (mismo
   // hormigón primero); la primera es la elegida
-  const enSistema = marcadas.filter((x) => idDe(x)).map((x) => ({ id: idDe(x)!, numero: x.numero, libre: m3De(x), fecha: x.fecha || "", fecha_zomatik: x.fecha, saldo_decision: null, remito: x.remito, equivalente: x.equivalente }))
-  const orden = npsParaUsar({ saldos: enSistema, remito: remitoUsar })
+  const enSistema = marcadas.filter((x) => idDe(x)).map((x) => ({ id: idDe(x)!, numero: x.numero, libre: m3De(x), sinReserva: m3SinReserva(x), fecha: x.fecha || "", fecha_zomatik: x.fecha, saldo_decision: null, remito: x.remito, equivalente: x.equivalente }))
+  // Lo reservado por pedidos viejos solo lo toma la primera (la elegida); las demás, lo libre de verdad (como el servidor)
+  const orden = npsParaUsar({ saldos: enSistema, remito: remitoUsar }).map((x, i) => (i === 0 ? x : { ...x, libre: x.sinReserva })).filter((x, i) => i === 0 || x.libre > 0.001)
   const primera = orden[0] ?? null
   const conSaldo = !!elegida
   const reparto = repartoSaldo(m3, conSaldo ? orden : [])
@@ -219,7 +227,8 @@ export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, re
   }
 
   const elegir = eligiendo ? todas.find((x) => x.numero === eligiendo) : null
-  const sirven = marcadas.reduce((t, x) => t + m3De(x), 0)
+  // (como el reparto: lo reservado por pedidos viejos solo lo suma la primera del orden)
+  const sirven = marcadas.reduce((t, x) => t + (x.numero === orden[0]?.numero ? m3De(x) : m3SinReserva(x)), 0)
   return (
     <div className={caja}>
       <div className="flex items-baseline gap-2">
