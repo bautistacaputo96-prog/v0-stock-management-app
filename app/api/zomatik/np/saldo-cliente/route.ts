@@ -1,7 +1,7 @@
 /**
  * Zomatik · Saldo del cliente (docs/specs/2026-12-04-saldo-cliente.md, 3.2).
  *
- *   POST /api/zomatik/np/saldo-cliente { client_id, plant_id?, formula_id?, remito? }
+ *   POST /api/zomatik/np/saldo-cliente { client_id, plant_id?, formula_id?, remito?, pedido_id? }
  *        Lee en Zomatik (solo lectura, con el turno del robot) el reporte PEND ENT DET del cliente y devuelve cada NP con
  *        su estado para el pedido (sirve, ya en el sistema, equivalente de la otra planta, otro hormigón…). No registra
  *        nada: para usar una NP se trae como siempre (/api/zomatik/np/traer). Con programacion.cargar. Sin montos.
@@ -32,11 +32,13 @@ export async function POST(req: Request) {
     const clientId = uuidOpcional(body?.client_id)
     const plantId = uuidOpcional(body?.plant_id)
     const formulaId = uuidOpcional(body?.formula_id)
+    // Al editar (08/12): las reservas del mismo pedido no son «de un pedido viejo»
+    const pedidoId = uuidOpcional(body?.pedido_id)
     const remito = body?.remito === "R" || body?.remito === "X" ? body.remito : body?.remito === undefined || body?.remito === null || body?.remito === "" ? null : "mal"
-    if (!clientId || clientId === "mal" || plantId === "mal" || formulaId === "mal" || remito === "mal") return NextResponse.json({ ok: false, error: "Faltan datos" }, { status: 400 })
+    if (!clientId || clientId === "mal" || plantId === "mal" || formulaId === "mal" || remito === "mal" || pedidoId === "mal") return NextResponse.json({ ok: false, error: "Faltan datos" }, { status: 400 })
     let out
     try {
-      out = await saldoDelCliente({ clientId, plantId, formulaId, remito, usuario: u.name })
+      out = await saldoDelCliente({ clientId, plantId, formulaId, remito, usuario: u.name, pedidoId })
     } catch (e) {
       if (faltaMigracion(e)) return NextResponse.json({ ok: false, motivo: "apagada", error: "NP: se carga a mano en Zomatik." }, { status: 409 })
       throw e

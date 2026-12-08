@@ -150,3 +150,22 @@ FUNCTION` (el código vuelve al modo informativo, D9).
   (`lock_timeout` 3 s). Es improbable (es de un día pasado).
 - **D4:** el pedido viejo pierde toda la reserva aunque el nuevo use una parte. El sobrante queda como saldo libre de la NP
   (y en «NP con saldo» si nadie más la usa).
+
+## Desvíos de la implementación (obrero, 08/12)
+
+- `cargarNpSaldos` no cambia de firma (la usan seis pantallas): delega en la nueva `cargarNpSaldosConVieja`, que devuelve
+  `{ nps, pasarVieja }`. La ruta `/api/zomatik/np/saldos` con `client_id` siempre trae las reservadas viejas (no con
+  `equivalentes=1`). `cargarSaldoCliente` / `saldoDelCliente` / la ruta del saldo suman `pedido_id` opcional.
+- D9, caso NP con libre **y** reserva vieja sin la función: queda como hoy (entra por su libre, usable y frena por ese
+  libre), sin mencionar la reserva. Solo la NP sin libre pasa a línea informativa.
+- La lista de «Traer NP de Zomatik» del bloque muestra las que tienen libre y, si está elegida, la reservada vieja (con
+  «m³ · reservada por …»). El reparto en pantalla (bloque y caja) suma lo reservado solo a la elegida/primera, como el
+  servidor; las demás cuentan su libre de verdad.
+- `msjNoSePudoPasar` dice «contra el proyecto N» si el resto va contra el proyecto de la NP (mismo criterio que el aviso
+  de la carrera).
+- `hayPasarVieja`: un error que no sea PGRST202/42883 devuelve false sin guardarlo en la memoria. Si `sincronizarPedido`
+  descubre que falta la función, la memoria pasa a false. `olvidarPasarVieja()` exportada para las pruebas.
+- Función SQL: también pone `updated_by`/`updated_at` en la elección del viejo (D8); candado `FOR UPDATE OF sd`.
+- Actividad del viejo suma los campos `NP`, `Pedido nuevo` y `m³`.
+- `zomatik-np-reservada.test.mjs` se agregó al script `test:zomatik-np`. Las pruebas del servidor usan un simulacro de la
+  función SQL (mismas reglas): la función real no se probó contra una base.

@@ -8,11 +8,16 @@
  *   …&plant_id=…                                        solo las de esa planta (o sin planta)
  *   …&equivalentes=1 (con client_id, formula_id y plant_id) las del MISMO hormigón de la otra planta (04/12,
  *                                                       docs/specs/2026-12-04-saldo-cliente.md), con `equivalente` y `planta`
+ *   …&pedido_id=… (con client_id)                       NP reservada vieja (08/12, docs/specs/2026-12-04-np-reservada-vieja.md):
+ *                                                       con cliente también vienen las NP reservadas por pedidos de días
+ *                                                       pasados sin despachar (`reservada_vieja`), sin las de ese pedido.
+ *                                                       `pasarVieja`: está la función de la base para pasarlas (si no, solo
+ *                                                       se informan)
  */
 import { NextResponse } from "next/server"
-import { exigirSesion, respuestaError } from "@/lib/auth/servidor"
+import { exigirSesion, respuestaError, sbServicio } from "@/lib/auth/servidor"
 import { puedeCon } from "@/lib/permisos"
-import { faltaMigracion, npsConSaldo, saldosParaPedido } from "@/lib/zomatik/np-servidor"
+import { faltaMigracion, hayPasarVieja, npsConSaldo, saldosParaPedido } from "@/lib/zomatik/np-servidor"
 
 export const dynamic = "force-dynamic"
 
@@ -27,10 +32,14 @@ export async function GET(req: Request) {
     const clientId = uuid(q.get("client_id"))
     const formulaId = uuid(q.get("formula_id"))
     const plantId = uuid(q.get("plant_id"))
+    const pedidoId = uuid(q.get("pedido_id"))
     try {
       const equivalentes = q.get("equivalentes") === "1" && clientId && formulaId && plantId
-      const nps = equivalentes ? await saldosParaPedido(undefined, { clientId, formulaId, plantId, soloEquivalentes: true }) : await npsConSaldo({ clientId, formulaId, plantId })
-      const res = NextResponse.json({ nps })
+      const sb = sbServicio()
+      const conVieja = !equivalentes && !!clientId
+      const nps = equivalentes ? await saldosParaPedido(sb, { clientId, formulaId, plantId, soloEquivalentes: true }) : await npsConSaldo({ sb, clientId, formulaId, plantId, conReservadaVieja: conVieja, excluirPedido: pedidoId })
+      const pasarVieja = conVieja ? await hayPasarVieja(sb) : false
+      const res = NextResponse.json({ nps, pasarVieja })
       res.headers.set("Cache-Control", "no-store")
       return res
     } catch (e) {

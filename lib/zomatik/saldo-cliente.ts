@@ -8,12 +8,15 @@
  *                          cada una vinculada con su artículo de Zomatik, con el mismo código salvo «(CAN)» / «(HUD)».
  *   - `clasificarSaldo`    cada NP del reporte con su estado para el pedido (sirve, ya en el sistema, equivalente de la otra
  *                          planta, otro hormigón, solo bombeo, con remitos de antes…) y su texto, en el orden en que se usan.
+ *                          Una NP del sistema reservada por un pedido viejo que no se despachó (08/12): con la función de la
+ *                          base se puede usar (libre + reservado); sin ella, `reservada_vieja` (solo información).
  *
  * El reporte no trae precios (renglón: código, descripción, cantidad, entregados, diferencia): nada de montos acá.
  */
 import { numeroNormalizado, numeroZomatik, esSerieRebucret, queryLatin1 } from "@/lib/zomatik/np"
 import { sinComentarios, textoCelda } from "@/lib/zomatik/parseo"
 import { sinSufijoPlanta } from "@/lib/formulas-nombre"
+import { disponibleCon, textoCajaReservada, type ReservaVieja } from "@/lib/zomatik/np-reservada"
 
 // ---------------------------------------------------------------------------
 // El cuerpo del POST
@@ -187,7 +190,7 @@ export function equivalentesDe<F extends FormulaEquiv>(f: FormulaEquiv | null | 
 
 export type EstadoSaldo =
   | "sirve" | "en_sistema" | "equivalente" | "otro_hormigon" | "otra_planta" | "solo_bombeo" | "con_remitos" | "otro_remito" | "sin_pendiente" | "renglon_doble" | "sin_formula"
-  | "cerrada"
+  | "cerrada" | "reservada_vieja"
 
 /** Una NP del saldo del cliente, lista para la pantalla (sin montos). */
 export type NpSaldoCliente = {
@@ -222,9 +225,12 @@ export type NpSaldoCliente = {
   conRemitos: boolean
   remitos: string[]
   texto: string
+  /** Reservada por pedidos de días pasados que no se despacharon (08/12): `libre` ya la incluye (si se puede usar). */
+  reservada?: ReservaVieja | null
 }
 
-export type FilaEnSistema = { numero: string; np_id: string; libre: number; formula_id: string | null; plant_id: string | null; estado: string; saldo_decision?: string | null }
+/** `reservada`: lo que le tienen reservado pedidos viejos sin despachar; `pasarVieja`: está la función de la base para pasarla. */
+export type FilaEnSistema = { numero: string; np_id: string; libre: number; formula_id: string | null; plant_id: string | null; estado: string; saldo_decision?: string | null; reservada?: ReservaVieja | null; pasarVieja?: boolean }
 
 const m3t = (n: number) => String(Math.round(Number(n) * 1000) / 1000).replace(".", ",")
 
@@ -330,16 +336,28 @@ export function clasificarSaldo(o: {
       const libre = Math.max(0, Number(x.libre) || 0)
       const r = deRenglon(artDe(x.formula_id))
       const art = { articulo: r?.nombre || base.articulo, articuloCodigo: r?.codigo ?? base.articuloCodigo, formula: fPorId.get(x.formula_id || "")?.code ?? null, np_id: x.np_id, formula_id: x.formula_id, plant_id: x.plant_id }
-      if (libre > 0.001) fila("en_sistema", extra.equivalente ? `${MSJ_SALDO.equivalente(extra.planta || "otra planta")} · ${MSJ_SALDO.en_sistema}` : MSJ_SALDO.en_sistema, { usable: true, libre, ...art, ...extra }, rango)
+      const eqTxt = extra.equivalente ? `${MSJ_SALDO.equivalente(extra.planta || "otra planta")} · ` : ""
+      // Reservada por un pedido viejo que no salió (08/12): con la función de la base se usa con lo reservado (D5)
+      const rv = x.reservada && x.reservada.m3 > 0.001 ? x.reservada : null
+      if (rv && x.pasarVieja) fila("en_sistema", `${eqTxt}${textoCajaReservada(rv)}`, { usable: true, libre: disponibleCon(libre, rv), reservada: rv, ...art, ...extra }, rango)
+      else if (libre > 0.001) fila("en_sistema", `${eqTxt}${MSJ_SALDO.en_sistema}`, { usable: true, libre, ...art, ...extra }, rango)
+      else if (rv) fila("reservada_vieja", textoCajaReservada(rv), { reservada: rv, ...art })
       else fila("sin_pendiente", MSJ_SALDO.sin_pendiente, art)
     }
+    const conViejaUsable = (x: FilaEnSistema) => !!x.pasarVieja && (x.reservada?.m3 ?? 0) > 0.001
 
     // Sin fórmula en el pedido (04/12): la NP sirve si UN hormigón suyo está vinculado a una fórmula (de cualquier planta);
     // al usarla, el pedido toma la planta y la fórmula de esa NP
     if (!formula) {
-      const sis = filas.find((x) => Number(x.libre) > 0.001)
+      const sis = filas.find((x) => Number(x.libre) > 0.001 || conViejaUsable(x))
       if (sis) {
         enSis(sis, {}, 0)
+        continue
+      }
+      // Solo reservada por un pedido viejo, sin la función de la base: se informa
+      const res = filas.find((x) => (x.reservada?.m3 ?? 0) > 0.001)
+      if (res) {
+        enSis(res, {}, 3)
         continue
       }
       if (todasFilas.length) {
