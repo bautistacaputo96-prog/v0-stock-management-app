@@ -2262,3 +2262,17 @@ Spec: `docs/specs/2026-12-04-saldo-cliente.md`. Motivo: un pedido usó 1 m³ de 
   ella, «Tiene remitos de antes» y no se usan.
 - Aparte: despacho atrasado colgado de un pedido (fase 2).
 - Descartado: guardar la lista de NP del pedido; abrir cada NP para el saldo; tabla de grupos de hormigones equivalentes.
+
+## 37. NP sin programar (08/12/2026) — se suma a 22–25 y 33
+
+Spec: `docs/specs/2026-12-08-np-sin-programar.md`.
+
+- Botón «NP sin programar» en Programación (gerenciales y quien tiene «Precio en la NP»): genera la NP en Zomatik sin
+  pedido. Marca `Sistema Rebucret - NP sin programar <id8>`. Datos del pedido (obra, R/X, precio, fibra, descarga, bomba,
+  observaciones, fecha tentativa) en `zomatik_np_sin_programar` (solo servidor).
+- La genera el robot de siempre, sin pedido. La fecha de entrega en Zomatik es la tentativa (o la de hoy).
+- Sección «NP sin programar» en Programación hasta que se use o se devuelva (sin aviso de días: decisión del dueño del
+  08/12).
+- Programarla = usar NP con saldo, con todo precargado. Toma la fecha del pedido en el sistema.
+- Al terminar un pedido, su saldo NO se baja (salvo que quede menos de 1 m³): cambia la decisión 16 solo para estas NP.
+- Migración `202612081500_np_sin_programar.sql`; sin ella no hay botón ni sección y todo sigue igual.

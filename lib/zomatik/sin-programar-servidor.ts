@@ -1,0 +1,311 @@
+/**
+ * NP sin programar (08/12/2026, docs/specs/2026-12-08-np-sin-programar.md): el lado del servidor (SOLO rutas de app/api y
+ * np-servidor.ts). Sin Zomatik: la NP la genera el robot de siempre (`procesarNp`), sin pedido.
+ *
+ *   haySinProgramar         ¿está la migración 202612081500? (se prueba la tabla; 5 min de memoria). Sin ella nada cambia.
+ *   crearSinProgramar       valida, frena si el cliente ya tiene NP con saldo del mismo hormigón (D7) y crea la NP
+ *                           pendiente con su fila de datos (`zomatik_np_crear_sin_programar`, una transacción).
+ *   npsSinProgramar         la sección «NP sin programar» de Programación (D12). Sin precio.
+ *   datosSinProgramar       los datos para precargar (sin precio), por NP.
+ *   datosParaRobotSinProgramar  obra, fibra y R/X para el robot.
+ *   anularSinProgramar      «Anular» antes de que salga en Zomatik (D14).
+ *   rehacerSinProgramar     «Generar otra» de una NP para revisar (D15): otra NP con los mismos datos.
+ *
+ * El precio vive solo en `zomatik_np_sin_programar` (service_role) y en Actividad (gerenciales). Nunca sale en estas
+ * respuestas: lo lee el robot con `precioDeNp` (precio-servidor.ts).
+ */
+import { sbServicio } from "@/lib/auth/servidor"
+import { PASOS_GRABADA, PREFIJO_SIN_PROGRAMAR, comprobanteDeNumero, esNpSinProgramar, hoyAR, marcaSinProgramar, textoPrecio } from "@/lib/zomatik/np"
+import {
+  MSJ_SIN_PROGRAMAR, anulableSinProgramar, entraEnSinProgramar, fechaParaZomatik, ultimoMovimiento, validarSinProgramar,
+  type DatosSinProgramar, type DatosSinProgramarPublico,
+} from "@/lib/zomatik/sin-programar"
+import { motivoDescarteValido } from "@/lib/zomatik/np-aviso-saldo"
+import { precioSinProgramar } from "@/lib/zomatik/precio-servidor"
+import { COLUMNAS_NP, actividadNp, npsConSaldo, plantasNp, saldosDe, validarProyecto, type FilaNpDB, type NpSaldo } from "@/lib/zomatik/np-servidor"
+
+type SB = ReturnType<typeof sbServicio>
+
+const TABLA = "zomatik_np_sin_programar"
+const COLUMNAS_PUBLICAS =
+  "np_id, plant_id, client_id, construction_site_id, formula_id, m3, remito_tipo, tipo, proyecto_codigo, fiber_kg_per_m3, metodo_descarga, bomba_la_pone, bomba_empresa_id, observations, fecha_tentativa, descarte_motivo, created_by, created_at"
+
+/** ¿El error es que falta la tabla (la migración no se aplicó)? */
+export const faltaSinProgramar = (e: unknown) => {
+  const x = (e ?? {}) as { code?: string; message?: string }
+  return ["42P01", "PGRST205", "PGRST202", "42883"].includes(String(x.code || "")) || /zomatik_np_sin_programar|zomatik_np_crear_sin_programar/i.test(String(x.message || ""))
+}
+
+const MEMORIA_MS = 5 * 60_000
+let memoria: { valor: boolean; hasta: number } | null = null
+/** Para las pruebas: olvida lo que se sabía de la migración. */
+export const olvidarSinProgramar = () => {
+  memoria = null
+}
+
+/** ¿Está la migración de la NP sin programar? Se lee la tabla sin filas y se recuerda 5 min (D17). */
+export async function haySinProgramar(sb: SB): Promise<boolean> {
+  if (memoria && memoria.hasta > Date.now()) return memoria.valor
+  const { error } = await sb.from(TABLA).select("np_id").limit(0)
+  if (error && !faltaSinProgramar(error)) {
+    // Otro error (red, base): no se recuerda; por ahora, como si no estuviera
+    console.error("[zomatik-np] probar zomatik_np_sin_programar", (error as { message?: string })?.message)
+    return false
+  }
+  memoria = { valor: !error, hasta: Date.now() + MEMORIA_MS }
+  return !error
+}
+
+/** «NP sin programar abcd1234» (Actividad y mails). */
+export const refSinProgramar = (npId: string) => `NP sin programar ${String(npId).replace(/-/g, "").slice(0, 8)}`
+
+type FilaDatos = DatosSinProgramarPublico & { np_id: string }
+
+const num = (v: unknown) => (v === null || v === undefined || v === "" ? null : Number(v))
+function publico(f: Record<string, unknown>): FilaDatos {
+  return {
+    np_id: String(f.np_id), plant_id: String(f.plant_id), client_id: String(f.client_id), construction_site_id: (f.construction_site_id as string | null) ?? null,
+    formula_id: String(f.formula_id), m3: Number(f.m3), remito_tipo: f.remito_tipo === "X" ? "X" : "R", tipo: f.tipo === "proyecto" ? "proyecto" : "nueva",
+    proyecto_codigo: num(f.proyecto_codigo), fiber_kg_per_m3: num(f.fiber_kg_per_m3), metodo_descarga: (f.metodo_descarga as "bomba" | "directo" | null) ?? null,
+    bomba_la_pone: (f.bomba_la_pone as "rebucret" | "cliente" | null) ?? null, bomba_empresa_id: (f.bomba_empresa_id as string | null) ?? null,
+    observations: (f.observations as string | null) ?? null, fecha_tentativa: f.fecha_tentativa ? String(f.fecha_tentativa).slice(0, 10) : null,
+    created_by: String(f.created_by ?? ""), created_at: String(f.created_at ?? ""), descarte_motivo: (f.descarte_motivo as string | null) ?? null,
+  }
+}
+
+/** Los datos para precargar (sin precio) de esas NP. Sin la migración: vacío. */
+export async function datosSinProgramar(sb: SB, npIds: string[]): Promise<Map<string, DatosSinProgramarPublico>> {
+  const out = new Map<string, DatosSinProgramarPublico>()
+  const ids = [...new Set(npIds.filter(Boolean))]
+  if (!ids.length) return out
+  const { data, error } = await sb.from(TABLA).select(COLUMNAS_PUBLICAS).in("np_id", ids)
+  if (error) {
+    if (faltaSinProgramar(error)) return out
+    throw error
+  }
+  for (const f of (data as unknown as Record<string, unknown>[]) || []) {
+    const { np_id, ...resto } = publico(f)
+    out.set(np_id, resto)
+  }
+  return out
+}
+
+/** Obra, fibra y R/X de una NP sin programar para el robot (el precio lo lee `precioDeNp`). null si no hay fila. */
+export async function datosParaRobotSinProgramar(sb: SB, npId: string): Promise<{ datos: DatosSinProgramarPublico; obra: { name?: string; address?: string | null; localidad?: string | null } | null } | null> {
+  const d = (await datosSinProgramar(sb, [npId])).get(npId)
+  if (!d) return null
+  const { data: o } = d.construction_site_id ? await sb.from("construction_sites").select("name, address, localidad").eq("id", d.construction_site_id).maybeSingle() : { data: null }
+  return { datos: d, obra: (o as { name?: string; address?: string | null; localidad?: string | null } | null) ?? null }
+}
+
+export type ResultadoCrear =
+  | { estado: "ok"; np_id: string; yaEstaba: boolean }
+  | { estado: "sin_migracion" }
+  | { estado: "error"; error: string }
+  /** D7: el cliente ya tiene NP con saldo del mismo hormigón, planta y R/X (sin montos). */
+  | { estado: "freno"; error: string; saldo: { id: string; numero: string | null; libre: number }[] }
+
+const UUID = /^[0-9a-f-]{36}$/i
+const m3t = (n: number) => String(Math.round(Number(n) * 1000) / 1000).replace(".", ",")
+
+/**
+ * Genera una NP sin programar (pendiente; el robot la toma después). `id` lo manda la pantalla, uno por apertura del
+ * diálogo: un doble clic devuelve la misma NP. `precio`: solo cuenta con `puedePrecio` (si no, se ignora); null = lista.
+ * `descarte`: «Generar igual» con motivo cuando el cliente ya tiene NP con saldo del mismo hormigón (D7).
+ */
+export async function crearSinProgramar(o: {
+  sb?: SB; datos: unknown; id: string; usuario: string; usuarioId?: string | null; puedePrecio: boolean; precio?: number | null; descarte?: { motivo: string } | null
+}): Promise<ResultadoCrear> {
+  const sb = o.sb ?? sbServicio()
+  if (!(await haySinProgramar(sb))) return { estado: "sin_migracion" }
+  if (!UUID.test(o.id || "")) return { estado: "error", error: "Faltan datos" }
+  // Doble clic: la NP ya existe con ese id
+  const { data: ya, error: eYa } = await sb.from("zomatik_np").select("id, marca").eq("id", o.id).maybeSingle()
+  if (eYa) throw eYa
+  if (ya) return esNpSinProgramar((ya as { marca: string }).marca) ? { estado: "ok", np_id: o.id, yaEstaba: true } : { estado: "error", error: "Faltan datos" }
+
+  const b = (o.datos && typeof o.datos === "object" ? o.datos : {}) as Record<string, unknown>
+  const fid = typeof b.formula_id === "string" && UUID.test(b.formula_id) ? b.formula_id : null
+  const { data: f, error: ef } = fid ? await sb.from("formulas").select("id, code, plant_id, zomatik_articulo_codigo").eq("id", fid).maybeSingle() : { data: null, error: null }
+  if (ef) throw ef
+  const formula = f as { id: string; code: string; plant_id: string | null; zomatik_articulo_codigo: number | null } | null
+  const hoy = hoyAR()
+  const v = validarSinProgramar(o.datos, { hoy, formulaPlanta: formula?.plant_id ?? null })
+  if (!v.ok) return { estado: "error", error: v.error }
+  const d = v.datos
+
+  const planta = (await plantasNp(sb))[d.plant_id]
+  if (!planta?.zomatik_np_activo) return { estado: "error", error: MSJ_SIN_PROGRAMAR.apagada }
+  const { data: c, error: ec } = await sb.from("clients").select("id, name, zomatik_codigo").eq("id", d.client_id).maybeSingle()
+  if (ec) throw ec
+  const cliente = c as { id: string; name: string; zomatik_codigo: number | null } | null
+  if (!cliente) return { estado: "error", error: "Ese cliente no existe." }
+  const faltan = [!cliente.zomatik_codigo && `el cliente «${cliente.name}»`, !formula?.zomatik_articulo_codigo && `la fórmula «${formula?.code || ""}»`].filter(Boolean)
+  if (faltan.length) return { estado: "error", error: `Falta vincular con Zomatik ${faltan.join(" y ")}: sin eso la NP no sale.` }
+  if (d.construction_site_id) {
+    const { data: obra, error: eo } = await sb.from("construction_sites").select("id, client_id").eq("id", d.construction_site_id).maybeSingle()
+    if (eo) throw eo
+    if (!obra || (obra as { client_id: string }).client_id !== d.client_id) return { estado: "error", error: "Esa obra es de otro cliente." }
+  }
+  if (d.tipo === "proyecto" && d.proyecto_codigo) {
+    const mal = await validarProyecto(sb, d.client_id, d.proyecto_codigo)
+    if (mal) return { estado: "error", error: mal }
+  }
+
+  // D7: NP con saldo del mismo cliente, artículo, planta y R/X → «Generar igual» con motivo
+  const conSaldo = (await npsConSaldo({ sb, clientId: d.client_id, formulaId: d.formula_id, plantId: d.plant_id }))
+    .filter((x) => x.libre > 0.001 && (!x.remito || x.remito === d.remito_tipo) && (d.tipo !== "proyecto" || x.proyecto_codigo === d.proyecto_codigo))
+  const descarte = o.descarte && motivoDescarteValido(o.descarte.motivo) ? { motivo: String(o.descarte.motivo).trim(), np_ids: conSaldo.map((x) => x.id) } : null
+  if (conSaldo.length && !descarte) {
+    const lista = conSaldo.map((x) => `${x.numero || "NP"} (${m3t(x.libre)} m³)`).join(", ")
+    return { estado: "freno", error: MSJ_SIN_PROGRAMAR.freno(lista), saldo: conSaldo.map((x) => ({ id: x.id, numero: x.numero, libre: x.libre })) }
+  }
+
+  // Precio (D6): solo con «Precio en la NP» y en una NP nueva (la de proyecto sale con el precio del proyecto)
+  const precio = o.puedePrecio && o.precio !== undefined && d.tipo === "nueva"
+    ? await precioSinProgramar(sb, { precio: o.precio, formulaId: d.formula_id, remito: d.remito_tipo })
+    : { precio_m3: null, lista_codigo: null, precio_lista_m3: null }
+
+  const p = {
+    id: o.id, marca: marcaSinProgramar(o.id), fecha: fechaParaZomatik(d.fecha_tentativa, hoy), vendedor_usuario_id: o.usuarioId ?? null,
+    created_by: o.usuario, created_by_id: o.usuarioId ?? null,
+    ...d, ...precio,
+    descarte_motivo: descarte && conSaldo.length ? descarte.motivo : null,
+    descarte_np_ids: descarte && conSaldo.length ? descarte.np_ids : null,
+  }
+  const { data: id, error } = await sb.rpc("zomatik_np_crear_sin_programar", { p })
+  if (error) {
+    if (faltaSinProgramar(error)) return { estado: "sin_migracion" }
+    throw error
+  }
+  if (!id) return { estado: "error", error: "No se pudo generar la NP: probá de nuevo." }
+
+  const ref = refSinProgramar(o.id)
+  await actividadNp(sb, {
+    usuario: o.usuario, action: "crear", pedidoId: null, plantId: d.plant_id, referencia: ref,
+    detalle: {
+      "Qué pasó": MSJ_SIN_PROGRAMAR.act_creada(d.m3, formula?.code || "?"), Cliente: cliente.name, Remito: d.remito_tipo,
+      ...(d.tipo === "proyecto" ? { Tipo: `Proyecto ${d.proyecto_codigo}` } : {}),
+      ...(precio.precio_m3 !== null ? { Precio: `$ ${textoPrecio(precio.precio_m3)}/m³, puesto a mano` } : {}),
+      ...(d.fecha_tentativa ? { "Entrega tentativa": d.fecha_tentativa } : {}),
+      Marca: p.marca,
+    },
+  })
+  if (p.descarte_motivo) {
+    await actividadNp(sb, { usuario: o.usuario, pedidoId: null, plantId: d.plant_id, referencia: ref, detalle: { "Qué pasó": MSJ_SIN_PROGRAMAR.act_igual(p.descarte_motivo), NP: conSaldo.map((x) => x.numero || "NP").join(", ") } })
+  }
+  return { estado: "ok", np_id: String(id), yaEstaba: false }
+}
+
+/** Una fila de la sección «NP sin programar» (sin montos): una NpSaldo más el estado del robot. */
+export type NpSinProgramar = NpSaldo & {
+  estado: string; paso: string | null; mensaje: string | null
+  /** Desde cuándo espera: la creación o el último uso (lo más nuevo). */
+  desde: string
+  /** Se puede anular sin tocar Zomatik. */
+  anulable: boolean
+  sin_programar: DatosSinProgramarPublico | null
+}
+
+/** La sección «NP sin programar» (D12). Con `plantId`, solo las de esa planta. Sin la migración: vacío. */
+export async function npsSinProgramar(o: { sb?: SB; plantId?: string | null } = {}): Promise<NpSinProgramar[]> {
+  const sb = o.sb ?? sbServicio()
+  if (!(await haySinProgramar(sb))) return []
+  let q = sb.from("zomatik_np").select(COLUMNAS_NP).like("marca", `${PREFIJO_SIN_PROGRAMAR}%`).is("scheduled_dispatch_id", null).not("estado", "in", "(anulada,vaciada,vaciar,vaciando)").order("created_at").limit(300)
+  if (o.plantId) q = q.eq("plant_id", o.plantId)
+  const { data, error } = await q
+  if (error) throw error
+  const filas = ((data as unknown as FilaNpDB[]) || []).filter((x) => esNpSinProgramar(x.marca) && x.saldo_decision !== "cerrada")
+  if (!filas.length) return []
+  const saldos = await saldosDe(sb, filas)
+  const vivas = filas.filter((x) => entraEnSinProgramar(x, x.estado === "ok" ? saldos.get(x.id)?.libre ?? 0 : Number(x.m3)))
+  if (!vivas.length) return []
+  const ids = vivas.map((x) => x.id)
+  const [datos, { data: usos, error: eu }] = await Promise.all([datosSinProgramar(sb, ids), sb.from("zomatik_np_uso").select("np_id, created_at").in("np_id", ids)])
+  if (eu) throw eu
+  const obras = [...new Set([...datos.values()].map((x) => x.construction_site_id).filter(Boolean) as string[])]
+  const [{ data: cli }, { data: frm }, { data: obr }] = await Promise.all([
+    sb.from("clients").select("id, name").in("id", [...new Set(vivas.map((x) => x.client_id).filter(Boolean) as string[])]),
+    sb.from("formulas").select("id, code").in("id", [...new Set(vivas.map((x) => x.formula_id).filter(Boolean) as string[])]),
+    obras.length ? sb.from("construction_sites").select("id, name").in("id", obras) : Promise.resolve({ data: [] }),
+  ])
+  const nombre = new Map(((cli as { id: string; name: string }[]) || []).map((c) => [c.id, c.name]))
+  const codigo = new Map(((frm as { id: string; code: string }[]) || []).map((f) => [f.id, f.code]))
+  const obra = new Map(((obr as { id: string; name: string }[]) || []).map((x) => [x.id, x.name]))
+  const usosDe = (id: string) => ((usos as { np_id: string; created_at: string }[]) || []).filter((u) => u.np_id === id)
+  return vivas.map((x) => {
+    const sd = saldos.get(x.id)
+    const dt = datos.get(x.id) ?? null
+    const ok = x.estado === "ok"
+    const comp = comprobanteDeNumero(x.numero)
+    return {
+      id: x.id, numero: x.numero, zomatik_codigo: x.zomatik_codigo, m3: Number(x.m3), libre: ok ? sd?.libre ?? 0 : Number(x.m3), comprometido: ok ? sd?.comprometido ?? 0 : 0,
+      fecha: String(x.fecha), fecha_zomatik: x.fecha_zomatik ?? null, saldo_decision: x.saldo_decision ?? null, saldo_mensaje: x.saldo_mensaje ?? null,
+      pendiente_desde: x.saldo_desde ?? x.created_at ?? null, plant_id: x.plant_id ?? null, client_id: x.client_id ?? null, cliente: nombre.get(x.client_id || "") || null,
+      formula_id: x.formula_id ?? null, formula: codigo.get(x.formula_id || "") || null,
+      construction_site_id: dt?.construction_site_id ?? null, obra: dt?.construction_site_id ? obra.get(dt.construction_site_id) || null : null,
+      con_pedido_activo: sd?.conPedidoActivo ?? false, proyecto_codigo: x.proyecto_codigo ?? null, traida: false,
+      remito: comp === "16" ? "X" : comp === "15" ? "R" : dt?.remito_tipo ?? null,
+      estado: x.estado, paso: x.paso, mensaje: x.mensaje, desde: ultimoMovimiento(x.created_at, usosDe(x.id)),
+      anulable: anulableSinProgramar(x, PASOS_GRABADA), sin_programar: dt,
+    }
+  })
+}
+
+/** Lee una NP sin programar (sin pedido). null si no existe o no lo es. */
+async function leer(sb: SB, npId: string): Promise<FilaNpDB | null> {
+  const { data, error } = await sb.from("zomatik_np").select(COLUMNAS_NP).eq("id", npId).maybeSingle()
+  if (error) throw error
+  const np = data as unknown as FilaNpDB | null
+  return np && !np.scheduled_dispatch_id && esNpSinProgramar(np.marca) ? np : null
+}
+
+/** «Generar ahora»: ¿la NP sin programar está para generarse? (pendiente o con error). */
+export async function paraGenerar(sb: SB, npId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const np = await leer(sb, npId)
+  if (!np) return { ok: false, error: "No es una NP sin programar." }
+  if (np.estado === "generando") return { ok: false, error: MSJ_SIN_PROGRAMAR.se_genera_ya }
+  if (np.estado !== "pendiente" && np.estado !== "error") return { ok: false, error: "La NP ya no está para generar. Actualizá la pantalla." }
+  return { ok: true }
+}
+
+/** «Anular» (D14): solo pendiente o con error y sin un Grabar que pudo llegar a Zomatik. No toca Zomatik. */
+export async function anularSinProgramar(sb: SB, npId: string, usuario: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const np = await leer(sb, npId)
+  if (!np) return { ok: false, error: "No es una NP sin programar." }
+  if (np.estado === "generando") return { ok: false, error: MSJ_SIN_PROGRAMAR.se_genera_ya }
+  if (!anulableSinProgramar(np, PASOS_GRABADA)) return { ok: false, error: MSJ_SIN_PROGRAMAR.no_anulable }
+  const { data, error } = await sb.from("zomatik_np").update({ estado: "anulada", mensaje: `Anulada por ${usuario} antes de generarla`, proximo_intento: null, updated_at: new Date().toISOString() } as never)
+    .eq("id", np.id).in("estado", ["pendiente", "error"]).or(`paso.is.null,paso.not.in.(${PASOS_GRABADA.join(",")})`).select("id")
+  if (error) throw error
+  if (!((data as unknown[]) || []).length) return { ok: false, error: "La NP cambió. Actualizá la pantalla." }
+  await actividadNp(sb, { usuario, action: "borrar", pedidoId: null, plantId: np.plant_id, referencia: refSinProgramar(np.id), detalle: { "Qué pasó": "NP sin programar anulada (no llegó a Zomatik)", Marca: np.marca } })
+  return { ok: true }
+}
+
+/**
+ * «Generar otra» de una NP sin programar para revisar (D15): otra NP con los mismos datos (y el mismo precio), con un id
+ * nuevo. La anulación de la vieja la hace quien llama (`revisarNp`). Devuelve el id nuevo o null si no se pudo.
+ */
+export async function rehacerSinProgramar(sb: SB, np: { id: string; plant_id?: string | null; vendedor_usuario_id?: string | null }, usuario: string, usuarioId: string | null): Promise<string | null> {
+  const { data, error } = await sb.from(TABLA).select("*").eq("np_id", np.id).maybeSingle()
+  if (error) {
+    if (faltaSinProgramar(error)) return null
+    throw error
+  }
+  if (!data) return null
+  const f = data as Record<string, unknown>
+  const d: DatosSinProgramar = (({ created_by: _c, created_at: _a, descarte_motivo: _m, np_id: _n, ...resto }) => resto)(publico(f))
+  const id = crypto.randomUUID()
+  const p = {
+    id, marca: marcaSinProgramar(id), fecha: fechaParaZomatik(d.fecha_tentativa, hoyAR()), vendedor_usuario_id: np.vendedor_usuario_id ?? usuarioId ?? null,
+    created_by: usuario, created_by_id: usuarioId, ...d,
+    precio_m3: num(f.precio_m3), lista_codigo: num(f.lista_codigo), precio_lista_m3: num(f.precio_lista_m3),
+    descarte_motivo: (f.descarte_motivo as string | null) ?? null, descarte_np_ids: (f.descarte_np_ids as string[] | null) ?? null,
+  }
+  const { data: nuevo, error: e2 } = await sb.rpc("zomatik_np_crear_sin_programar", { p })
+  if (e2) throw e2
+  if (!nuevo) return null
+  await actividadNp(sb, { usuario, action: "crear", pedidoId: null, plantId: d.plant_id, referencia: refSinProgramar(id), detalle: { "Qué pasó": `NP sin programar: se genera otra con los mismos datos (la ${refSinProgramar(np.id)} se revisó)`, Marca: p.marca } })
+  return String(nuevo)
+}

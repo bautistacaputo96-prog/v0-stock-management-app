@@ -45,15 +45,17 @@ import { NpBloque } from "@/components/zomatik/np-bloque"
 import { coincideBusqueda } from "@/lib/buscar-texto"
 import { NpChip } from "@/components/zomatik/np-chip"
 import { NpSaldos } from "@/components/zomatik/np-saldos"
+import { NpSinProgramarDialogo } from "@/components/zomatik/np-sin-programar"
+import { MSJ_SIN_PROGRAMAR, precargaDeNp } from "@/lib/zomatik/sin-programar"
 import { NpPregunta, type ProyectoAlta } from "@/components/zomatik/np-pregunta"
 import { NpAlertaSaldo } from "@/components/zomatik/np-alerta-saldo"
 import { NpCancelarPregunta, npDespuesDeCancelar, npsEnZomatik, type DecisionNpCancelar } from "@/components/zomatik/np-cancelar"
-import { avisarNp, cargarNpSaldos, edicionesTrabadas, estadoNpDePedido, generarNpAhora, resolverEdicionNp, tieneEdicionPorHacer, useNp, usePasadaNp, type EdicionNp, type EleccionNp, type EstadoPedidoNp, type NpFila, type NpSaldo } from "@/lib/zomatik/np-cliente"
+import { avisarNp, cargarNpSaldos, cargarNpSinProgramar, edicionesTrabadas, estadoNpDePedido, generarNpAhora, resolverEdicionNp, tieneEdicionPorHacer, useNp, usePasadaNp, type EdicionNp, type EleccionNp, type EstadoPedidoNp, type NpFila, type NpSaldo, type NpSinProgramar } from "@/lib/zomatik/np-cliente"
 import { VincularCartel } from "@/components/zomatik/vincular-cartel"
 import { PRECIO_NP_VACIO, VIGENTES, comprobanteDeNumero, completarConNpTraida, esFaltaDeVinculo, fechaDelPedidoPorNp, precioParaEnviar, type PrecioNpForm } from "@/lib/zomatik/np"
 import { descarteCubre, msjNoGuardaHaySaldo, type BloqueoSaldo, type DescarteSaldoForm } from "@/lib/zomatik/np-aviso-saldo"
 import { FILTRO_NO_PENDIENTES, rangoPendientesAnteriores } from "@/lib/zomatik/np-reservada"
-import { puedeVincularDesdePedido } from "@/lib/permisos"
+import { puedeGenerarNpSinProgramar, puedeVincularDesdePedido } from "@/lib/permisos"
 import { normalizarLocalidad } from "@/lib/geo-direccion"
 import { BOLSITA_FIBRA_KG, errorFibraKgM3, fibraKgM3, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
 import { FIBRA_AVISO_ULTIMOS, avisoPedidoSinFibra, type AvisoSinFibra } from "@/lib/fibra-aviso"
@@ -330,6 +332,11 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   const [npVinculoHecho, setNpVinculoHecho] = useState(false)
   // Para volver a leer la lista "NP con saldo" después de guardar o cancelar
   const [npSaldosVersion, setNpSaldosVersion] = useState(0)
+  // NP sin programar (08/12/2026): la sección (null = falta la migración: ni sección ni botón), el diálogo y la línea
+  // «Datos de la NP sin programar: …» del pedido que la usa
+  const [npSinProg, setNpSinProg] = useState<NpSinProgramar[] | null>(null)
+  const [dlgSinProg, setDlgSinProg] = useState(false)
+  const [precargaNpTexto, setPrecargaNpTexto] = useState<string | null>(null)
   // Pedido sin fibra en una obra que siempre lleva (26/11/2026): la pregunta antes de guardar y para qué obra / cliente
   // + fórmula ya se contestó "Sí, va sin fibra" en este diálogo (ref: Guardar se vuelve a llamar en el mismo clic)
   const [avisoFibra, setAvisoFibra] = useState<AvisoSinFibra | null>(null)
@@ -368,6 +375,15 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   const np = useNp(idsSemana)
   const hayNpActiva = Object.values(np.plantas).some((p) => p.activo)
   usePasadaNp(puedeCrear && hayNpActiva, np.recargar)
+  // NP sin programar: se lee con la NP prendida en alguna planta y cada vez que cambia algo de las NP con saldo
+  useEffect(() => {
+    if (!hayNpActiva) { setNpSinProg(null); return }
+    let vivo = true
+    cargarNpSinProgramar().then((r) => { if (vivo) setNpSinProg(r ? r.nps : null) })
+    return () => { vivo = false }
+  }, [hayNpActiva, npSaldosVersion])
+  const plantasConNp = plants.filter((p) => np.plantas[p.id]?.activo)
+  const puedeSinProg = npSinProg !== null && plantasConNp.length > 0 && puedeGenerarNpSinProgramar(usuario)
   // Al abrir "Cancelar pedido": se lee la NP de ESE pedido (con la llave prendida) para preguntar qué hacer con ella
   useEffect(() => {
     setNpCancelarDecision(null)
@@ -698,15 +714,38 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   /** "Reprogramar" una NP con saldo: el formulario del pedido con esa NP, cliente, obra, fórmula y saldo precargados. */
   function reprogramarNp(x: NpSaldo) {
     const manana = addDays(new Date(), 1)
-    openNewDispatch(manana, 8, {
+    // NP sin programar (08/12, D9): todo lo que se cargó al generarla; la fecha, la tentativa si es futura (si no, mañana)
+    const sp = x.sin_programar
+    const tentativa = sp?.fecha_tentativa && sp.fecha_tentativa > format(new Date(), "yyyy-MM-dd") ? parseISO(`${sp.fecha_tentativa}T12:00:00`) : null
+    const pre = sp ? precargaDeNp({ datos: sp, libre: x.libre, actual: {}, desde: "programar" }) : null
+    openNewDispatch(tentativa || manana, 8, {
       ...(x.plant_id ? { plant_id: x.plant_id } : {}),
       client_id: x.client_id || "",
       construction_site_id: x.construction_site_id || "",
       formula_id: x.formula_id || "",
       quantity_m3: String(x.libre),
+      ...(pre ? pre.cambios : {}),
     })
     setNpEleccion({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: x.id })
     setNpPreguntada(true)
+    if (pre) {
+      // Lo precargado cuenta como tocado: lo habitual de la obra no lo pisa
+      tocar("metodo_descarga", "bomba_la_pone", "remito_tipo")
+      setPrecargaNpTexto(pre.campos.length ? MSJ_SIN_PROGRAMAR.precarga(pre.campos) : null)
+      if (pre.cambios.observations) setMasDatos(true)
+    }
+  }
+
+  /** Se usó una NP sin programar desde el aviso, la caja o «Traer NP» (D9): completa solo lo que nadie tocó. */
+  function precargarDeNp(x: NpSaldo) {
+    const sp = x.sin_programar
+    if (!sp) return
+    const pre = precargaDeNp({ datos: sp, libre: x.libre, actual: form, tocados: tocados.current, desde: "usar" })
+    if (!Object.keys(pre.cambios).length) return
+    tocar(...(Object.keys(pre.cambios).filter((k) => k === "metodo_descarga" || k === "bomba_la_pone" || k === "remito_tipo") as CampoPrecarga[]))
+    setForm((f) => ({ ...f, ...pre.cambios, ...(pre.cambios.metodo_descarga === "bomba" && !f.bomba_hora ? { bomba_hora: f.arrival_time } : {}) }))
+    setPrecargaNpTexto(MSJ_SIN_PROGRAMAR.precarga(pre.campos))
+    if (pre.cambios.observations) setMasDatos(true)
   }
 
   function openNewDispatch(date: Date, hour: number, precarga: Partial<typeof form> = {}) {
@@ -764,6 +803,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     precargaRx.current = ""
     tocados.current = {}
     setPrecargaTexto(null)
+    setPrecargaNpTexto(null)
     pedidoAbierto.current = null
     setIsDialogOpen(true)
   }
@@ -818,6 +858,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     precargaRx.current = ""
     tocados.current = {}
     setPrecargaTexto(null)
+    setPrecargaNpTexto(null)
     const deLaSemana = np.porPedido[dispatch.id] || null
     const aplicar = (est: EstadoPedidoNp) => {
       const el = est.eleccion
@@ -1667,6 +1708,9 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
               <RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />
               <span className="hidden sm:inline">Actualizar</span>
             </Button>
+            {puedeSinProg && (
+              <Button onClick={() => setDlgSinProg(true)} variant="outline" size="sm">{MSJ_SIN_PROGRAMAR.boton}</Button>
+            )}
           </div>
         </div>
         <p className="text-xs text-muted-foreground md:hidden">Desliza horizontalmente para ver toda la semana</p>
@@ -2347,7 +2391,9 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                 plantId={form.plant_id}
                 despachado={editingDispatch?.dispatched_m3 ?? null}
                 fibraKgM3={fibraKgM3(form.fiber_kg_per_m3)}
+                onPrecargaNp={editingDispatch ? undefined : precargarDeNp}
               />
+              {precargaNpTexto && !editingDispatch && <p className="text-[11px] text-muted-foreground">{precargaNpTexto}</p>}
             </SeccionPedido>
 
             {/* Lo menos usado, plegado */}
@@ -2637,7 +2683,33 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       )}
 
       {/* Zomatik Z2b: NP con saldo (pedidos cancelados o con sobrante): quedan pendientes hasta Reprogramar o Devolver */}
-      <NpSaldos visible={hayNpActiva} puedeCargar={puedeCrear} plantId={selectedPlant} onReprogramar={reprogramarNp} recargarCon={npSaldosVersion} />
+      <NpSaldos
+        visible={hayNpActiva} puedeCargar={puedeCrear} plantId={selectedPlant} onReprogramar={reprogramarNp} recargarCon={npSaldosVersion}
+        sinProgramar={npSinProg} onProgramar={reprogramarNp} onCambioSinProgramar={() => setNpSaldosVersion((v) => v + 1)}
+      />
+      {/* NP sin programar (08/12/2026): generar la NP antes del pedido */}
+      {puedeSinProg && (
+        <NpSinProgramarDialogo
+          open={dlgSinProg}
+          onCerrar={() => setDlgSinProg(false)}
+          plantas={plantasConNp}
+          plantaInicial={selectedPlant === "all" ? undefined : selectedPlant}
+          clients={clients}
+          formulas={formulas}
+          empresas={empresasBombeo}
+          Buscable={SearchableSelect}
+          onClienteNuevo={(c) => { if (!clients.some((x) => x.id === c.id)) setClients((cs) => [...cs, { ...c, construction_sites: [] }]) }}
+          onVinculado={(tipo, id, codigo) => {
+            if (tipo === "cliente") setClients((cs) => cs.map((c) => (c.id === id ? { ...c, zomatik_codigo: codigo } : c)))
+            else setFormulas((fs) => fs.map((f) => (f.id === id ? { ...f, zomatik_articulo_codigo: codigo, zomatik_vinculo: f.zomatik_vinculo && f.zomatik_vinculo !== "sin_par" ? f.zomatik_vinculo : "manual" } : f)))
+          }}
+          onListo={() => {
+            setDlgSinProg(false)
+            toast({ title: MSJ_SIN_PROGRAMAR.listo })
+            setNpSaldosVersion((v) => v + 1)
+          }}
+        />
+      )}
 
       {/* Fase 2: gerenciador de viajes */}
       <GerenciadorViajes pedido={gerenciar} open={!!gerenciar} onOpenChange={(v) => !v && setGerenciar(null)} onGuardado={() => loadData()} onEditarPedido={gerenciar ? () => openEditDispatch(gerenciar as unknown as ScheduledDispatch) : undefined} />

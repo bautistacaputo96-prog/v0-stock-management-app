@@ -23,7 +23,7 @@ import {
 } from "@/lib/zomatik/np-servidor"
 import { avisarFibraNp, fibraCambia, fibraParaAjuste, guardarFibraNp, type FibraAjuste } from "@/lib/zomatik/np-servidor"
 import { ajustarCantidadNp, totalesDeAjuste, type LlaveAjuste, type NavegadorNp } from "@/lib/zomatik/np-robot"
-import { comprobanteDeNumero, esNpTraida, hoyAR, quedaTiempo, trabajoPendiente, type UsoSaldo } from "@/lib/zomatik/np"
+import { comprobanteDeNumero, esNpSinProgramar, esNpTraida, hoyAR, quedaTiempo, trabajoPendiente, type UsoSaldo } from "@/lib/zomatik/np"
 import { errorInterno } from "@/lib/zomatik/z1-robot"
 import {
   EDICION_ABIERTA, MSJ_AJUSTE_ESPERA_EDICION, MSJ_EDICION_LO_DEJA_EL_AJUSTE, MSJ_ESPERANDO_AJUSTE, MSJ_NP_NO_AJUSTADA, ORIGEN_FINALIZAR, ORIGEN_PEDIDO, PASOS_GRABAR_AJUSTE, PASO_ADICIONAL_A_MANO, PASO_DEVOL_A_MANO, PASO_NP_SIN_USO,
@@ -149,6 +149,8 @@ export async function planDelPedido(sb: SB, pedidoId: string, cfgs?: Record<stri
     remitirDesde: cfg!.remitir_desde, usosDelPedido: usosPed.map((u) => ({ ...u, m3: Number(u.m3) })),
     nps: nps.map((x) => ({ id: x.id, n: x.n, m3: Number(x.m3), estado: x.estado, numero: x.numero, zomatik_codigo: x.zomatik_codigo, saldo_decision: x.saldo_decision ?? null, saldo_decision_por: x.saldo_decision_por ?? null })),
     usosSaldo, remitidoPorNp, sinRemitir,
+    // NP sin programar (D11, 08/12): su saldo se conserva para otro pedido
+    conservar: new Set(nps.filter((x) => esNpSinProgramar(x.marca)).map((x) => x.id)),
   })
   // Fase 1b (04/12, docs/specs/2026-12-04-saldo-cliente.md 9): una NP traída con remitos de antes no se ajusta sola (lo
   // que hay que dejar en Zomatik incluye lo entregado antes de traerla). Sin la migración, ninguna

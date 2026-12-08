@@ -373,3 +373,11 @@ export function puedeVerPrecioNp(usuario: UsuarioPermisos, pedido?: { created_by
   if (!puedeCon(usuario, "precios_np", "editar") || !puedeCon(usuario, "programacion", "ver")) return false
   return pedido ? puedeAjustarPedido(usuario, pedido) : true
 }
+
+/**
+ * NP sin programar (08/12/2026, docs/specs/2026-12-08-np-sin-programar.md, D16 y decisión del dueño): la generan los
+ * gerenciales y quien tiene «Precio en la NP» (precios_np.editar). Programarla es programacion.cargar, como siempre.
+ */
+export function puedeGenerarNpSinProgramar(usuario: UsuarioPermisos): boolean {
+  return tipoDe(usuario) === "gerencial" || puedeCon(usuario, "precios_np", "editar")
+}

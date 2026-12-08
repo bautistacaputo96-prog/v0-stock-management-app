@@ -301,3 +301,24 @@ Spec: `docs/specs/2026-12-08-np-sin-programar.md`.
 - Programarla = usar NP con saldo, con todo precargado. Toma la fecha del pedido en el sistema.
 - Al terminar un pedido, su saldo NO se baja (salvo que quede menos de 1 m³): cambia la decisión 16 solo para estas NP.
 ```
+
+## Desvíos (obrero, 08/12)
+
+1. **Sin aviso de 7 días** (decisión del dueño 3): no se hizo D13. No hay `aviso_at` en la tabla, ni `debeAvisar`,
+   `avisarSinProgramar` ni el llamado desde `pasadaNp`. La prueba 4 quedó para los días que muestra la lista
+   (`ultimoMovimiento`, `diasSinProgramar`). La fila no se pone roja.
+2. **Precio para el robot:** `datosParaRobotSinProgramar` no trae el precio; lo lee `precioDeNp` (precio-servidor.ts)
+   desde la misma tabla, solo si es de la fórmula de la NP. Para generarla, `precioSinProgramar` (nuevo en
+   precio-servidor.ts) lo compara con la lista de la copia como `guardarPrecio`. En una NP de proyecto el precio se ignora.
+3. **Vendedor:** el de quien la genera, en `zomatik_np.vendedor_usuario_id` (como las demás NP), no en la fila de datos.
+4. **Sección:** además de lo dibujado en 6.2, «Ya la devolví» (gerenciales) cuando queda para DEVOL a mano, y en una NP
+   «Revisar» los botones «Generar otra» / «Dejar esta» (gerenciales, la ruta `revisada` de siempre): sin ellos D15 no
+   tenía desde dónde tocarse. «Generar ahora» solo con error (como 6.2).
+5. **Precarga al usar:** también al elegirla de la lista de «Traer NP de Zomatik» del bloque (no solo aviso, caja y
+   traer por número). Los campos que precarga (descarga, bomba, R/X) quedan como tocados, así lo habitual no los pisa.
+6. **Prueba 9:** controla obra, fecha y marca en el Grabar simulado; el precio de la fila se prueba con `precioDeNp`
+   (prueba 8) y la fibra no (la llave de la fibra está apagada en las pruebas).
+7. **Para el revisor (no se tocó, es como las traídas):** si un segundo pedido de OTRO día usa la NP mientras el
+   primero sigue activo, la NP no toma su fecha (D10, «si nadie más la usa»). En ese pedido, `planificarNp` avisa «falta
+   decidir si se mueve la NP» y, si al editarlo alguien contesta «No» a mover la fecha, se desvincula. Con varias
+   entregas en días distintos puede aparecer esa pregunta.

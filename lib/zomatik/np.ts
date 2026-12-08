@@ -187,6 +187,19 @@ export function marcaNp(pedidoId: string, n: number): string {
   return `Sistema Rebucret - pedido ${String(pedidoId).replace(/-/g, "").slice(0, 8)} - NP ${n}`
 }
 
+/**
+ * NP sin programar (08/12/2026, docs/specs/2026-12-08-np-sin-programar.md, D3): «Sistema Rebucret - NP sin programar
+ * 1a2b3c4d» (los 8 primeros del id de la NP, ASCII). Única (la marca es UNIQUE) y el robot la busca como cualquier otra.
+ */
+export const PREFIJO_SIN_PROGRAMAR = "Sistema Rebucret - NP sin programar "
+export function marcaSinProgramar(npId: string): string {
+  return `${PREFIJO_SIN_PROGRAMAR}${String(npId).replace(/-/g, "").slice(0, 8)}`
+}
+/** ¿La NP se generó sin pedido desde «NP sin programar»? (por la marca). */
+export function esNpSinProgramar(marca: string | null | undefined): boolean {
+  return String(marca ?? "").startsWith(PREFIJO_SIN_PROGRAMAR)
+}
+
 const plano = (s: unknown) =>
   String(s ?? "")
     .replace(/\u00c2(?=\u00b7)/g, "") // "Â·": el "·" guardado en UTF-8 y leído en latin1
@@ -1545,9 +1558,10 @@ export function msjOtroDepositoPlanta(deLaNp: { id: string; name: string; activo
 }
 
 /** ¿Las observaciones de la NP traen la marca de una NP del sistema ("Sistema Rebucret - pedido …", también la vieja
- *  con "·")? Esa NP no se trae: es del sistema. */
+ *  con "·", o la de una NP sin programar, 08/12)? Esa NP no se trae: es del sistema. */
 export function tieneMarcaDelSistema(texto: unknown): boolean {
-  return ` ${plano(texto)} `.includes(" sistema rebucret pedido ")
+  const t = ` ${plano(texto)} `
+  return t.includes(" sistema rebucret pedido ") || t.includes(" sistema rebucret np sin programar ")
 }
 
 /** "Devolver el saldo" de una NP traída: el sistema no la vacía (no tiene su marca). */

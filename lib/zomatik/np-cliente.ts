@@ -9,6 +9,7 @@ import type { EstadoCliente, EstadoFormula, HitArticuloVincular, HitClienteVincu
 import type { NpPendienteZomatik } from "@/lib/zomatik/np-aviso-saldo"
 import type { NpSaldoCliente } from "@/lib/zomatik/saldo-cliente"
 import type { ReservaVieja } from "@/lib/zomatik/np-reservada"
+import type { DatosSinProgramarPublico } from "@/lib/zomatik/sin-programar"
 
 export type NpFila = {
   id: string; n: number; estado: EstadoNp; tipo: TipoNp; m3: number; numero: string | null; zomatik_codigo: number | null
@@ -64,6 +65,58 @@ export type NpSaldo = {
   planta?: string | null
   /** Con cliente (08/12): lo reservado por pedidos de días pasados que no se despacharon (o null). `libre` es el de verdad. */
   reservada_vieja?: ReservaVieja | null
+  /** NP sin programar (08/12): los datos para precargar el pedido (sin precio). */
+  sin_programar?: DatosSinProgramarPublico | null
+}
+
+/** Una fila de «NP sin programar» de Programación (sin montos). */
+export type NpSinProgramar = NpSaldo & {
+  estado: EstadoNp; paso: string | null; mensaje: string | null; desde: string; anulable: boolean; sin_programar: DatosSinProgramarPublico | null
+}
+
+/** La sección «NP sin programar» (null si falló o falta la migración: la sección no aparece). */
+export async function cargarNpSinProgramar(): Promise<{ nps: NpSinProgramar[]; puedeGenerar: boolean; activo: boolean } | null> {
+  try {
+    const r = await fetch("/api/zomatik/np/sin-programar", { cache: "no-store" })
+    if (!r.ok) return null
+    const j = await json(r)
+    if (j?.sinMigracion) return null
+    return { nps: (j?.nps as NpSinProgramar[]) || [], puedeGenerar: j?.puedeGenerar === true, activo: j?.activo === true }
+  } catch {
+    return null
+  }
+}
+
+/** Lo que contesta «Generar NP» del diálogo. `freno`: el cliente ya tiene NP con saldo de ese hormigón (D7). */
+export type RespuestaCrearSinProgramar =
+  | { ok: true; np_id: string }
+  | { ok: false; error: string; freno?: { id: string; numero: string | null; libre: number }[] }
+
+/** «Generar NP» del diálogo «NP sin programar». `precio`: undefined = no se manda (sin permiso o sin tocar). */
+export async function crearNpSinProgramar(o: { id: string; datos: Record<string, unknown>; precio?: number | null; motivo?: string | null }): Promise<RespuestaCrearSinProgramar> {
+  try {
+    const r = await fetch("/api/zomatik/np/sin-programar", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ accion: "crear", id: o.id, datos: o.datos, ...(o.precio !== undefined ? { precio_m3: o.precio } : {}), ...(o.motivo ? { descarte: { motivo: o.motivo } } : {}) }),
+    })
+    const j = await json(r)
+    if (r.ok && j?.ok) return { ok: true, np_id: String(j.np_id) }
+    return { ok: false, error: j?.error || `Error ${r.status}`, ...(j?.freno ? { freno: j.saldo || [] } : {}) }
+  } catch {
+    return { ok: false, error: "Sin conexión" }
+  }
+}
+
+/** «Generar ahora» o «Anular» de una NP sin programar. */
+export async function accionNpSinProgramar(npId: string, accion: "generar" | "anular"): Promise<{ ok: boolean; texto: string }> {
+  try {
+    const r = await fetch("/api/zomatik/np/sin-programar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accion, np_id: npId }) })
+    const j = await json(r)
+    return r.ok ? { ok: true, texto: accion === "anular" ? "Anulada" : "Se está generando en Zomatik…" } : { ok: false, texto: j?.error || `Error ${r.status}` }
+  } catch {
+    return { ok: false, texto: "Sin conexión" }
+  }
 }
 
 type FiltroSaldos = { clientId?: string; formulaId?: string; plantId?: string; equivalentes?: boolean; pedidoId?: string | null }

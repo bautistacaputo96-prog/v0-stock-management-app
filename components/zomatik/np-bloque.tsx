@@ -34,6 +34,8 @@
  * también las reservadas por pedidos de días pasados que no se despacharon (sin las de este pedido). Con la función de la
  * base (`pasarVieja`) el aviso las ofrece y frenan; sin ella, solo se informan. El reparto automático no las toma: solo la
  * elegida, con lo libre más lo reservado.
+ * NP sin programar (08/12, docs/specs/2026-12-08-np-sin-programar.md): al usar una (aviso, caja o «Traer NP»),
+ * `onPrecargaNp` le pasa a quien llama la NP con sus datos para completar los campos que nadie tocó.
  */
 import { useEffect, useRef, useState } from "react"
 import { cn } from "@/lib/utils"
@@ -82,6 +84,7 @@ type EstadoBusqueda = { color: "gris" | "ambar" | "verde"; texto: string; avisos
 export function NpBloque({
   planta, clientId, clienteNombre, siteId, formulaId, m3, valor, onCambio, onM3, soloLectura, estado, proponer, alta, lista, fallo, fechaCambiada, moverFecha, onMoverFecha, faltan, onVincular,
   precio, onPrecio, remito, onRemito, onFormula, pedidoId, plantId, despachado, fibraKgM3, onTraida, nombrePlanta, onCambiarFormula, onBloqueoSaldo, pedirVerSaldo,
+  onPrecargaNp,
 }: {
   planta: PlantaNpResumen | undefined
   clientId: string
@@ -140,6 +143,8 @@ export function NpBloque({
   onBloqueoSaldo?: (b: BloqueoSaldo | null, descarte: DescarteSaldoForm | null) => void
   /** Cada vez que cambia (y es > 0), abre «Ver todo el saldo del cliente» y lo muestra (botón de «¿Qué NP?», 04/12). */
   pedirVerSaldo?: number
+  /** NP sin programar (08/12): se eligió una (aviso, caja o «Traer NP») → quien llama completa lo que nadie tocó. */
+  onPrecargaNp?: (np: NpSaldo) => void
 }) {
   const { usuario } = usePermisos()
   const puedeVincular = puedeVincularDesdePedido(usuario) && !!onVincular
@@ -372,6 +377,7 @@ export function NpBloque({
       return r.error
     }
     onCambio({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: r.np.id })
+    if (r.np.sin_programar && onPrecargaNp) onPrecargaNp(r.np)
     // Sin R/X en el pedido, el de la NP (con R/X, el servidor ya controló que coincida: otro_remito)
     if (!remito && onRemito) onRemito(r.remito)
     // Sin fórmula en el pedido: la planta y la fórmula salen de la NP (solo en el alta; cliente, m³ y fecha no se tocan).
@@ -407,6 +413,8 @@ export function NpBloque({
   function usarDelAviso(c: CandidatoAvisoNp) {
     if (!c.np_id || deshabilitado) return
     onCambio({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: c.np_id })
+    const sp = saldos?.find((x) => x.id === c.np_id)
+    if (sp?.sin_programar && onPrecargaNp) onPrecargaNp(sp)
     if (!formulaId && c.formula_id && onFormula) onFormula(c.formula_id)
     if (!remito && c.remito && onRemito) onRemito(c.remito)
   }
@@ -513,6 +521,8 @@ export function NpBloque({
           else onCambiarFormula?.(u.formula_id)
         }
         onCambio({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: u.id })
+        const sp = saldos?.find((x) => x.id === u.id)
+        if (sp?.sin_programar && onPrecargaNp) onPrecargaNp(sp)
         if (!remito && onRemito) onRemito(u.remito)
         setVueltaSaldos((v) => v + 1)
       }}
@@ -694,7 +704,10 @@ export function NpBloque({
               key={x.id}
               type="button"
               disabled={deshabilitado}
-              onClick={() => onCambio({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: x.id })}
+              onClick={() => {
+                onCambio({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: x.id })
+                if (x.sin_programar && onPrecargaNp) onPrecargaNp(x)
+              }}
               className={cn("flex w-full items-center gap-2 rounded-md border px-2 py-1 text-left text-xs", valor.np_id === x.id ? "border-primary bg-primary/5" : "hover:bg-muted/50")}
             >
               <span className="font-medium tabular-nums">{x.numero || "NP"}</span>

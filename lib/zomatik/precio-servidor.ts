@@ -12,7 +12,7 @@
  * Sin imports de np-servidor.ts (la Actividad la deja quien llama, con `log`).
  */
 import { sbServicio } from "@/lib/auth/servidor"
-import { MSJ_LISTA_SIN_REMITO, comprobanteDe, listaActiva, precioBloqueado, precioValido, textoPrecio, type Lista } from "@/lib/zomatik/np"
+import { MSJ_LISTA_SIN_REMITO, comprobanteDe, esNpSinProgramar, listaActiva, precioBloqueado, precioValido, textoPrecio, type Lista } from "@/lib/zomatik/np"
 
 type SB = ReturnType<typeof sbServicio>
 
@@ -230,11 +230,27 @@ export async function guardarPrecioProyecto(sb: SB, pedidoId: string | null, pre
 }
 
 /**
+ * NP sin programar (08/12, D6): el precio puesto a mano al generarla, contra la lista de la copia de ahora (como
+ * `guardarPrecio`, sin pedido). Igual al de la lista = vacío (sale con la lista). Para guardarlo en su fila de datos.
+ */
+export async function precioSinProgramar(sb: SB, o: { precio: number | null; formulaId: string; remito: string | null }): Promise<{ precio_m3: number | null; lista_codigo: number | null; precio_lista_m3: number | null }> {
+  if (o.precio === null || !precioValido(o.precio)) return { precio_m3: null, lista_codigo: null, precio_lista_m3: null }
+  const art = await articuloDeFormula(sb, o.formulaId)
+  const l = await listaDeLaCopia(sb, o.remito)
+  const lista = "lista" in l ? l.lista : null
+  const precioLista = lista && art ? await precioDeLista(sb, lista.codigo, art) : null
+  const precio = precioLista !== null && Math.abs(o.precio - precioLista) < 0.005 ? null : o.precio
+  return { precio_m3: precio, lista_codigo: lista?.codigo ?? null, precio_lista_m3: precioLista }
+}
+
+/**
  * Lo que lee el robot DESPUÉS de tomar la NP (ya está "generando": guardar queda bloqueado). Solo para una NP nueva y si
  * el precio es de su fórmula; si no, null (sale con la lista). Sin la migración, null.
+ * NP sin programar (sin pedido, 08/12): el precio de su fila de datos si es de su fórmula (origen manual).
  */
-export async function precioDeNp(sb: SB, np: { tipo: string; scheduled_dispatch_id: string | null; formula_id?: string | null }): Promise<{ precio: number; origen: "manual" | "np" | null; lista_codigo: number | null } | null> {
-  if (np.tipo !== "nueva" || !np.scheduled_dispatch_id) return null
+export async function precioDeNp(sb: SB, np: { id?: string; marca?: string | null; tipo: string; scheduled_dispatch_id: string | null; formula_id?: string | null }): Promise<{ precio: number; origen: "manual" | "np" | null; lista_codigo: number | null } | null> {
+  if (np.tipo !== "nueva") return null
+  if (!np.scheduled_dispatch_id) return np.id && esNpSinProgramar(np.marca) ? precioDeSinProgramar(sb, np.id, np.formula_id ?? null) : null
   let f: FilaPrecio | null
   try {
     f = await filaPrecio(sb, np.scheduled_dispatch_id)
@@ -244,6 +260,19 @@ export async function precioDeNp(sb: SB, np: { tipo: string; scheduled_dispatch_
   }
   if (!f || f.formula_id !== (np.formula_id ?? null) || !precioValido(f.precio_m3)) return null
   return { precio: f.precio_m3, origen: f.origen, lista_codigo: f.lista_codigo }
+}
+
+/** El precio de la fila de datos de una NP sin programar (null = lista, o falta la migración). */
+async function precioDeSinProgramar(sb: SB, npId: string, formulaId: string | null): Promise<{ precio: number; origen: "manual"; lista_codigo: number | null } | null> {
+  const { data, error } = await sb.from("zomatik_np_sin_programar").select("formula_id, precio_m3, lista_codigo").eq("np_id", npId).maybeSingle()
+  if (error) {
+    if (/zomatik_np_sin_programar/i.test(String((error as { message?: string }).message || "")) || ["42P01", "PGRST205"].includes(String((error as { code?: string }).code || ""))) return null
+    throw error
+  }
+  const f = data as { formula_id: string | null; precio_m3: unknown; lista_codigo: unknown } | null
+  const precio = num(f?.precio_m3)
+  if (!f || f.formula_id !== formulaId || !precioValido(precio)) return null
+  return { precio: precio as number, origen: "manual", lista_codigo: num(f.lista_codigo) }
 }
 
 /** Nombre de una lista de la copia (para "lista NOVIEMBRE (antes OCTUBRE)"). */
