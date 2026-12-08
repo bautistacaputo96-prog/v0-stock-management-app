@@ -9,11 +9,14 @@
 --   zomatik_np_crear_sin_programar(p)   inserta la NP (pendiente, sin pedido) y su fila de datos en una sola transacción.
 --                                       El id lo manda la pantalla (uno por apertura del diálogo): un doble clic devuelve
 --                                       el mismo id sin crear otra. Si la marca choca con otra NP, devuelve NULL.
+--   zomatik_np_rehacer_sin_programar(…) «Revisar → Generar otra» (D15): en una sola transacción anula la NP para revisar
+--                                       y crea otra pendiente con lo que le quedaba libre y los mismos datos.
 --
 -- Qué pasa con los datos ya cargados: no cambia ninguna fila. La tabla nace vacía. Las NP existentes siguen igual
 -- (ninguna tiene la marca «Sistema Rebucret - NP sin programar …»).
 -- Sin esta migración el código anda igual que hoy: no aparece el botón ni la sección «NP sin programar».
 -- Deshacer:
+--   DROP FUNCTION IF EXISTS public.zomatik_np_rehacer_sin_programar(uuid, uuid, text, numeric, date, text, text);
 --   DROP FUNCTION IF EXISTS public.zomatik_np_crear_sin_programar(jsonb);
 --   DROP TABLE IF EXISTS public.zomatik_np_sin_programar;
 --   (las NP sin programar ya generadas quedan como NP con saldo comunes, sin datos para precargar, en «NP con saldo»)
@@ -96,6 +99,49 @@ $$;
 
 REVOKE ALL ON FUNCTION public.zomatik_np_crear_sin_programar(jsonb) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.zomatik_np_crear_sin_programar(jsonb) TO service_role;
+
+-- «Revisar → Generar otra» de una NP sin programar (D15). Con la NP vieja bloqueada: tiene que seguir en 'revisar', sin
+-- pedido y con su fila de datos. La anula y crea la nueva (pendiente, p_m3 = lo que le quedaba libre) con los mismos datos
+-- y el mismo precio, todo junto. Devuelve el id nuevo o NULL si no se pudo (la NP cambió). Los usos de la vieja los suelta
+-- el servidor después, como con cualquier NP anulada.
+CREATE OR REPLACE FUNCTION public.zomatik_np_rehacer_sin_programar(p_vieja uuid, p_nueva uuid, p_marca text, p_m3 numeric, p_fecha date, p_mensaje text, p_usuario text)
+RETURNS uuid
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+DECLARE
+  v_np zomatik_np;
+  v_id uuid;
+BEGIN
+  IF p_vieja IS NULL OR p_nueva IS NULL OR p_marca IS NULL OR p_m3 IS NULL OR p_m3 <= 0 OR p_fecha IS NULL THEN
+    RETURN NULL;
+  END IF;
+  SELECT * INTO v_np FROM zomatik_np WHERE id = p_vieja FOR UPDATE;
+  IF NOT FOUND OR v_np.estado <> 'revisar' OR v_np.scheduled_dispatch_id IS NOT NULL THEN
+    RETURN NULL;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM zomatik_np_sin_programar WHERE np_id = p_vieja) THEN
+    RETURN NULL;
+  END IF;
+  UPDATE zomatik_np SET estado = 'anulada', mensaje = p_mensaje, proximo_intento = NULL, updated_at = now() WHERE id = p_vieja;
+  INSERT INTO zomatik_np (id, scheduled_dispatch_id, n, marca, tipo, es_adicional, proyecto_codigo, plant_id, client_id, formula_id, fecha, m3,
+                          estado, proximo_intento, created_by, vendedor_usuario_id)
+  VALUES (p_nueva, NULL, 1, p_marca, v_np.tipo, false, v_np.proyecto_codigo, v_np.plant_id, v_np.client_id, v_np.formula_id, p_fecha, p_m3,
+          'pendiente', now(), p_usuario, v_np.vendedor_usuario_id)
+  RETURNING id INTO v_id;
+  INSERT INTO zomatik_np_sin_programar (np_id, plant_id, client_id, construction_site_id, formula_id, m3, remito_tipo, tipo, proyecto_codigo,
+                                        precio_m3, lista_codigo, precio_lista_m3, fiber_kg_per_m3, metodo_descarga, bomba_la_pone,
+                                        bomba_empresa_id, observations, fecha_tentativa, descarte_motivo, descarte_np_ids, created_by, created_by_id)
+  SELECT v_id, plant_id, client_id, construction_site_id, formula_id, p_m3, remito_tipo, tipo, proyecto_codigo,
+         precio_m3, lista_codigo, precio_lista_m3, fiber_kg_per_m3, metodo_descarga, bomba_la_pone,
+         bomba_empresa_id, observations, fecha_tentativa, descarte_motivo, descarte_np_ids, p_usuario, created_by_id
+    FROM zomatik_np_sin_programar WHERE np_id = p_vieja;
+  RETURN v_id;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.zomatik_np_rehacer_sin_programar(uuid, uuid, text, numeric, date, text, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.zomatik_np_rehacer_sin_programar(uuid, uuid, text, numeric, date, text, text) TO service_role;
 
 COMMIT;
 RESET lock_timeout;

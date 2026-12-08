@@ -335,6 +335,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   // NP sin programar (08/12/2026): la sección (null = falta la migración: ni sección ni botón), el diálogo y la línea
   // «Datos de la NP sin programar: …» del pedido que la usa
   const [npSinProg, setNpSinProg] = useState<NpSinProgramar[] | null>(null)
+  const [vueltaSinProg, setVueltaSinProg] = useState(0)
   const [dlgSinProg, setDlgSinProg] = useState(false)
   const [precargaNpTexto, setPrecargaNpTexto] = useState<string | null>(null)
   // Pedido sin fibra en una obra que siempre lleva (26/11/2026): la pregunta antes de guardar y para qué obra / cliente
@@ -381,7 +382,17 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     let vivo = true
     cargarNpSinProgramar().then((r) => { if (vivo) setNpSinProg(r ? r.nps : null) })
     return () => { vivo = false }
-  }, [hayNpActiva, npSaldosVersion])
+  }, [hayNpActiva, npSaldosVersion, vueltaSinProg])
+  // Mientras alguna se está generando, se vuelve a leer sola cada 12 s (como mucho 25 veces: 5 min), así aparece el
+  // número de Zomatik sin recargar. Un cambio de la lista (o «Actualizar») vuelve a dar las 25
+  const generandoSinProg = (npSinProg || []).some((x) => x.estado === "pendiente" || x.estado === "generando")
+  const vueltasSinProg = useRef(0)
+  useEffect(() => { vueltasSinProg.current = 0 }, [npSaldosVersion])
+  useEffect(() => {
+    if (!generandoSinProg || vueltasSinProg.current >= 25) return
+    const t = setTimeout(() => { vueltasSinProg.current++; setVueltaSinProg((v) => v + 1) }, 12_000)
+    return () => clearTimeout(t)
+  }, [generandoSinProg, vueltaSinProg])
   const plantasConNp = plants.filter((p) => np.plantas[p.id]?.activo)
   const puedeSinProg = npSinProg !== null && plantasConNp.length > 0 && puedeGenerarNpSinProgramar(usuario)
   // Al abrir "Cancelar pedido": se lee la NP de ESE pedido (con la llave prendida) para preguntar qué hacer con ella
@@ -729,8 +740,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     setNpEleccion({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: x.id })
     setNpPreguntada(true)
     if (pre) {
-      // Lo precargado cuenta como tocado: lo habitual de la obra no lo pisa
-      tocar("metodo_descarga", "bomba_la_pone", "remito_tipo")
+      // Lo que trae la NP cuenta como tocado: lo habitual de la obra no lo pisa (lo que no trae, sí se puede precargar)
+      tocar(...(["metodo_descarga", "bomba_la_pone", "remito_tipo"] as CampoPrecarga[]).filter((k) => !!pre.cambios[k]))
       setPrecargaNpTexto(pre.campos.length ? MSJ_SIN_PROGRAMAR.precarga(pre.campos) : null)
       if (pre.cambios.observations) setMasDatos(true)
     }
@@ -1704,7 +1715,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
             <Button onClick={() => setCurrentWeekStart(startOfWeek(new Date(), { weekStartsOn: 1 }))} variant="outline" size="sm" className="ml-2">
               Hoy
             </Button>
-            <Button onClick={() => loadData()} variant="outline" size="sm" className="gap-2" disabled={loading}>
+            <Button onClick={() => { loadData(); setNpSaldosVersion((v) => v + 1) }} variant="outline" size="sm" className="gap-2" disabled={loading}>
               <RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />
               <span className="hidden sm:inline">Actualizar</span>
             </Button>

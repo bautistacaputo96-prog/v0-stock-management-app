@@ -189,6 +189,30 @@ async function avisarTrabado(sb: SB, avisar: AvisarFn, a: { marca: string; sched
 // Preparar los ajustes de un pedido
 // ---------------------------------------------------------------------------
 
+/**
+ * NP sin programar (D11, 08/12): su ajuste sale «nada» (el saldo se conserva y Zomatik no se toca), pero el uso del pedido
+ * terminado pasa a lo despachado contra ella SOLO en la base (con la NP bloqueada, `zomatik_np_reservar`). Si no, el
+ * saldo del sistema contaría lo reservado y no lo despachado (25 reservados, 27 despachados: libre 15 en vez de 13).
+ */
+async function usoALoDespachado(sb: SB, o: { pl: PlanAjuste; np: NpDB | undefined; pedidoId: string; plantId: string; usuario: string }): Promise<void> {
+  if (!o.np || !esNpSinProgramar(o.np.marca) || o.pl.estado !== "nada") return
+  if (Math.abs(Number(o.pl.m3_uso) - Number(o.pl.m3_despachado)) <= 0.001) return
+  const { data, error } = await sb.rpc("zomatik_np_reservar", { p_np: o.np.id, p_pedido: o.pedidoId, p_m3: o.pl.m3_despachado, p_usuario: o.usuario })
+  if (error) throw error
+  await actividadNp(sb, {
+    usuario: o.usuario, pedidoId: o.pedidoId, plantId: o.plantId, referencia: refDe(o.pedidoId),
+    detalle: { "Qué pasó": `NP sin programar: el pedido queda con lo despachado (${m3Texto(Number(data))} m³ de ${m3Texto(o.pl.m3_uso)} reservados); el resto sigue libre`, NP: o.np.numero },
+  })
+  // Despachó de más: el despacho que había quedado afuera del remito ahora entra (como al agrandar la NP, 3.3)
+  if (Number(data) > Number(o.pl.m3_uso) + 0.001) {
+    try {
+      await prepararRemitos(o.pedidoId, null, o.usuario, sb)
+    } catch (e) {
+      console.error("[zomatik-ajuste] remitos después de pasar el uso a lo despachado", o.pedidoId, (e as Error)?.message) // la pasada de la noche lo vuelve a armar
+    }
+  }
+}
+
 export type ResultadoAjustes = { aplica: false; motivo: string } | { aplica: true; creados: number; pendientes: number; ajustes: { np_id: string; estado: string; mensaje: string | null }[] }
 
 /**
@@ -229,6 +253,7 @@ export async function prepararAjustes(pedidoId: string, usuario: string, sb: SB 
       if (error) throw error
     }
     creados++
+    await usoALoDespachado(sb, { pl, np, pedidoId: p.pedido.id, plantId: p.pedido.plant_id, usuario })
     const que = pl.estado === "nada" ? `Ajuste de la NP: nada que cambiar (${np.numero} ${m3Texto(pl.m3_np)} m³)` : pl.estado === "pendiente" ? `Ajuste de la NP pendiente: ${textoAjuste(pl)}` : "Ajuste de la NP para revisar"
     await actividadNp(sb, { usuario, action: "crear", pedidoId: p.pedido.id, plantId: p.pedido.plant_id, referencia: refDe(p.pedido.id), detalle: { "Qué pasó": que, ...(pl.mensaje ? { Mensaje: pl.mensaje } : {}), NP: np.numero, Marca: marcaAjuste(p.pedido.id, np) } })
     if (pl.estado === "revisar") await avisarTrabado(sb, avisar, { marca: marcaAjuste(p.pedido.id, np), scheduled_dispatch_id: p.pedido.id }, np.numero, "revisar", pl.mensaje)
@@ -526,7 +551,8 @@ export async function trabajarAjustes(sb: SB, ajustes: AjusteDB[], o: { usuario:
         fib = await fibraParaAjuste(sb, d.np, { pedidoId: a.scheduled_dispatch_id, m3Objetivo: pl.m3_objetivo, m3Despachado: pl.m3_despachado })
         // Los m³ ya están: solo si la fibra tampoco cambia no se toca Zomatik
         if (pl.estado === "nada" && !fibraCambia(fib)) {
-          await guardarSi(sb, a.id, { estado: "nada", tipo: "nada", en_curso_desde: null, proximo_intento: null, mensaje: null, m3_np: pl.m3_np, m3_objetivo: pl.m3_objetivo, m3_despachado: pl.m3_despachado, ok_at: new Date().toISOString() })
+          if (await guardarSi(sb, a.id, { estado: "nada", tipo: "nada", en_curso_desde: null, proximo_intento: null, mensaje: null, m3_np: pl.m3_np, m3_objetivo: pl.m3_objetivo, m3_despachado: pl.m3_despachado, ok_at: new Date().toISOString() }))
+            await usoALoDespachado(sb, { pl, np: p.aplica ? p.nps.get(pl.np_id) : undefined, pedidoId: a.scheduled_dispatch_id || "", plantId: a.plant_id, usuario: o.usuario })
           out.listos.add(a.scheduled_dispatch_id || "")
           hecho("nada", null)
           continue

@@ -322,3 +322,15 @@ Spec: `docs/specs/2026-12-08-np-sin-programar.md`.
    primero sigue activo, la NP no toma su fecha (D10, «si nadie más la usa»). En ese pedido, `planificarNp` avisa «falta
    decidir si se mueve la NP» y, si al editarlo alguien contesta «No» a mover la fecha, se desvincula. Con varias
    entregas en días distintos puede aparecer esa pregunta.
+8. **Correcciones del revisor (08/12):**
+   - Ajuste «nada» de una NP sin programar: el uso del pedido terminado pasa a lo despachado SOLO en la base
+     (`zomatik_np_reservar`, con la NP bloqueada; Zomatik no se toca) y, si despachó de más, se vuelven a armar los
+     remitos para que entre el despacho que había quedado afuera. Así el libre del sistema es el de Zomatik (NP 40,
+     reserva 25: despacha 27 → libre 13; despacha 23 → libre 17).
+   - La sección saca las cerradas en la consulta y trae primero las más nuevas (tope 300).
+   - La sección se vuelve a leer con «Actualizar» y sola cada 12 s mientras alguna se está generando (hasta 25 veces).
+   - El freno D7 también cuenta las NP sin programar del mismo hormigón que todavía se generan.
+   - «Falta la migración» solo por código (42P01, 42703, 42883, PGRST20x), nunca por el texto.
+   - «Programar» marca como tocados solo los campos que la NP trae.
+   - «Generar otra» va en una transacción de la base (`zomatik_np_rehacer_sin_programar`, nueva en la misma migración
+     sin aplicar): anula la vieja y crea la nueva por lo que le quedaba libre. Sin libre, no se genera otra.

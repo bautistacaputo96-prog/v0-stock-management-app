@@ -2683,14 +2683,17 @@ export async function revisarNp(npId: string, decision: "otra" | "buena", usuari
   if (decision === "buena") {
     if (!np.numero || !np.zomatik_codigo || np.sucursal !== "18" || !esSerieRebucret(np.numero)) return { ok: false, error: "Esta NP no es de REBUCRET: no se puede dejar como buena." }
     if (!(await guardarSi(sb, np.id, "revisar", { estado: "ok", mensaje: `Revisada por ${usuario}`, ok_at: new Date().toISOString() }))) return { ok: false, error: "La NP cambió. Actualizá la pantalla." }
+  } else if (!np.scheduled_dispatch_id && esNpSinProgramar(np.marca)) {
+    // NP sin programar (08/12, D15): anular y generar otra con lo libre van juntos en la base; después se sueltan sus usos
+    const r = await rehacerSinProgramar(sb, np, usuario)
+    if (!r.ok) return { ok: false, error: r.error }
+    await desvincularDeAnulada(sb, np, (await usosDe(sb, "np_id", [np.id])).filter((u) => u.activo), "NP anulada (revisada: se genera otra)")
   } else {
     if (!(await guardarSi(sb, np.id, "revisar", { estado: "anulada", mensaje: `${np.mensaje || ""} · Revisada por ${usuario}: se genera otra`.replace(/^ · /, "") }))) return { ok: false, error: "La NP cambió. Actualizá la pantalla." }
     // Su uso queda siempre inactivo, con lo que se remitió de verdad contra ella (sin número, 0): no se lleva lo
     // despachado del pedido que va a ir en la NP nueva
     await desvincularDeAnulada(sb, np, (await usosDe(sb, "np_id", [np.id])).filter((u) => u.activo), "NP anulada (revisada: se genera otra)")
     if (np.scheduled_dispatch_id) await sincronizarPedido(np.scheduled_dispatch_id, usuario, null, sb, { usuarioId })
-    // NP sin programar (08/12, D15): otra con los mismos datos
-    else if (esNpSinProgramar(np.marca)) await rehacerSinProgramar(sb, np, usuario, usuarioId)
   }
   await actividadNp(sb, { usuario, pedidoId: np.scheduled_dispatch_id, plantId: np.plant_id, referencia: refNp(np), detalle: { "Qué pasó": decision === "buena" ? `NP revisada: queda ${np.numero}` : "NP revisada: se genera otra", NP: np.numero, Antes: np.mensaje } })
   return { ok: true }

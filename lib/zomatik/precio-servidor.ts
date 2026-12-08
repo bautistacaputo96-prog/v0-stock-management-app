@@ -266,7 +266,8 @@ export async function precioDeNp(sb: SB, np: { id?: string; marca?: string | nul
 async function precioDeSinProgramar(sb: SB, npId: string, formulaId: string | null): Promise<{ precio: number; origen: "manual"; lista_codigo: number | null } | null> {
   const { data, error } = await sb.from("zomatik_np_sin_programar").select("formula_id, precio_m3, lista_codigo").eq("np_id", npId).maybeSingle()
   if (error) {
-    if (/zomatik_np_sin_programar/i.test(String((error as { message?: string }).message || "")) || ["42P01", "PGRST205"].includes(String((error as { code?: string }).code || ""))) return null
+    // Falta la migración (solo por el código): sale con la lista
+    if (/^(42P01|42703|PGRST20[0-9])$/.test(String((error as { code?: string }).code || ""))) return null
     throw error
   }
   const f = data as { formula_id: string | null; precio_m3: unknown; lista_codigo: unknown } | null
