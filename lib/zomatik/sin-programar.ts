@@ -8,7 +8,7 @@
  * Sin aviso a los 7 días (decisión del dueño del 08/12).
  */
 import { errorFibraKgM3, fibraKgM3 } from "@/lib/fibra"
-import { BOMBA_MAX_UNIDADES_NP, MSJ_FALTA_TIPO_BOMBA, errorBombaM3, errorBombaUnidades, numeroBomba, textoNum, type TipoBomba } from "@/lib/bombeo"
+import { BOMBA_MAX_UNIDADES, BOMBA_MAX_UNIDADES_NP, MSJ_FALTA_TIPO_BOMBA, errorBombaM3, errorBombaUnidades, numeroBomba, textoNum, type TipoBomba } from "@/lib/bombeo"
 
 const UUID = /^[0-9a-f-]{36}$/i
 const TOL = 0.001
@@ -158,8 +158,9 @@ const m3Form = (n: number) => String(Math.round(Number(n) * 1000) / 1000)
  * los campos, con m³ = lo libre. `desde: "usar"` (aviso, caja, traer): solo obra, R/X, fibra, descarga, bomba y
  * observaciones, y solo los que están vacíos y nadie tocó (`tocados`). Devuelve los cambios y los nombres de los campos.
  * El bombeo (spec 2026-12-09, D10), si la NP lo tiene: el tipo de la NP; las bombas de la NP si el pedido la toma toda
- * (si toma una parte, 1, o 0 si la NP no tiene); m³ bombeados = mín(los de la NP, m³ del pedido: lo libre al
- * programar, los del formulario al usarla).
+ * (si toma una parte, 1, o 0 si la NP no tiene), nunca más de 3 (el tope de un pedido); m³ bombeados: si la NP va toda
+ * bombeada, los m³ del pedido («todos»: lo libre al programar, los del formulario al usarla); si no, mín(los de la NP,
+ * m³ del pedido).
  */
 export function precargaDeNp(o: {
   datos: DatosSinProgramar
@@ -206,10 +207,14 @@ function bombeoPrecarga(d: DatosSinProgramar, libre: number, m3Form: string | nu
   // ¿El pedido toma toda la NP? (nadie la usó todavía y el pedido es de todo lo libre o más)
   const toda = libre >= Number(d.m3) - TOL && (m3Pedido === null || m3Pedido >= libre - TOL)
   const u = d.bomba_unidades ?? 1
-  const bombas = toda ? u : Math.min(1, u)
-  const npM3 = d.bomba_m3 ?? Number(d.m3)
-  const bombeados = m3Pedido !== null && m3Pedido > 0 ? Math.min(npM3, m3Pedido) : npM3
-  return { bomba_tipo: tipo, bomba_unidades: String(Math.round(bombas * 100) / 100), bomba_m3: m3Form0(bombeados) }
+  // Nunca más que el tope de un pedido (3): la precarga no puede dejar el pedido sin poder guardarse
+  const bombas = Math.min(BOMBA_MAX_UNIDADES, toda ? u : Math.min(1, u))
+  // Toda la NP bombeada: los m³ bombeados son «todos» los del pedido (iguales a sus m³: siguen al pedido y se guardan
+  // nulos, así una NP adicional lleva sus m³ bombeados). Una parte por canaleta: mín(los de la NP, m³ del pedido)
+  const todoBombeado = d.bomba_m3 === null || d.bomba_m3 === undefined || d.bomba_m3 >= Number(d.m3) - TOL
+  const conPedido = m3Pedido !== null && m3Pedido > 0
+  const bombeados = todoBombeado ? (conPedido ? m3Form0(m3Pedido!) : "") : m3Form0(conPedido ? Math.min(d.bomba_m3!, m3Pedido!) : d.bomba_m3!)
+  return { bomba_tipo: tipo, bomba_unidades: String(Math.round(bombas * 100) / 100), bomba_m3: bombeados }
 }
 const m3Form0 = (n: number) => String(Math.round(Number(n) * 1000) / 1000)
 
