@@ -27,7 +27,7 @@ import {
 } from "@/lib/zomatik/np"
 import { MSJ_NI_AUTORIZAR_NI_REMITO, diaSiguiente, msjSinPrecio } from "@/lib/zomatik/np"
 import { msjFibraFueraDeTope, msjFibraSinArticulo, msjProyectoPocaFibra, msjProyectoSinFibra, msjSinPrecioFibra, subtotalRenglones } from "@/lib/zomatik/np"
-import { msjProyectoPocoBombeo, msjProyectoSinBombeo, msjServicioSinArticulo } from "@/lib/zomatik/np"
+import { esNpSinProgramar, msjProyectoPocoBombeo, msjProyectoSinBombeo, msjServicioSinArticulo } from "@/lib/zomatik/np"
 import { FIBRA_MAX_KG_M3, fibraValida } from "@/lib/fibra"
 import { unidadServicio, type ClaveServicio } from "@/lib/bombeo"
 import { RUTA_AUTORIZAR_NP } from "@/lib/zomatik/web"
@@ -91,9 +91,9 @@ export type DatosNp = {
    */
   fibra?: FibraNp | null
   /**
-   * Bombeo del pedido (docs/specs/2026-12-02-bombeo-en-np.md): los renglones de m3 BOMBEADOS y BOMBA DE ARRASTRE que van
-   * en ESTA NP (solo con la llave `bombeo_activo` y un pedido con bomba de arrastre de Rebucret; cantidad 0 = sin ese
-   * renglón). Van después del hormigón y de la fibra, con el precio de la copia de la lista con que sale la NP (en la de
+   * Bombeo del pedido (docs/specs/2026-12-02-bombeo-en-np.md y 2026-12-09): los renglones de m3 BOMBEADOS y BOMBA DE
+   * ARRASTRE o BOMBA PLUMA que van en ESTA NP (solo con la llave `bombeo_activo` y un pedido con bomba de Rebucret;
+   * cantidad 0 = sin ese renglón). Van después del hormigón y de la fibra, con el precio de la copia de la lista con que sale la NP (en la de
    * proyecto, el del proyecto). Sin esto, la NP como siempre.
    */
   servicios?: ServicioNp[] | null
@@ -380,7 +380,7 @@ async function numeroRebucret(nav: NavegadorNp, comp: "15" | "16", azar: () => n
  * camino para agregarlo en la NP nueva, mantenerlo del proyecto y leerlo después de un corte; cada uno con sus textos.
  */
 type ExtraNp = {
-  /** El paso del robot ("fibra", "bombeo_m3", "bomba_arrastre"). */
+  /** El paso del robot ("fibra", "bombeo_m3", "bomba_arrastre", "bomba_pluma"). */
   paso: string
   art: { codigo: number; nombre: string }
   codigoSistema: number | null
@@ -402,10 +402,13 @@ function extrasDe(d: DatosNp): ExtraNp[] {
         proyectoSin: () => msjProyectoSinFibra(f.nombre), proyectoPoco: (q) => msjProyectoPocaFibra(f.nombre, q, f.kg),
       }]
     : []
+  // El tipo de bomba del pedido: pluma si la NP lleva el renglón de la pluma (nunca van las dos, D3 de 2026-12-09)
+  const tipo = (d.servicios || []).some((x) => x.clave === "bomba_pluma") ? "pluma" : "arrastre"
+  const sinProgramar = esNpSinProgramar(d.marca)
   const servicios: ExtraNp[] = (d.servicios || []).filter((x) => x.cantidad > 0).map((x) => ({
     paso: x.clave, art: { codigo: x.codigo, nombre: x.nombre }, codigoSistema: x.codigoSistema, cantidad: x.cantidad, precios: x.precios,
     sinPrecio: (l) => msjSinPrecioFibra(x.nombre, l), sinArticulo: () => msjServicioSinArticulo(x.codigo),
-    proyectoSin: () => msjProyectoSinBombeo(x.nombre), proyectoPoco: (q) => msjProyectoPocoBombeo(x.nombre, q, x.cantidad, unidadServicio(x.clave)),
+    proyectoSin: () => msjProyectoSinBombeo(x.nombre, tipo, sinProgramar), proyectoPoco: (q) => msjProyectoPocoBombeo(x.nombre, q, x.cantidad, unidadServicio(x.clave)),
   }))
   return [...fibra, ...servicios]
 }
@@ -924,7 +927,8 @@ export type DatosAjuste = {
   fibra?: { codigo: number; nombre: string; kgNp: number | null; kgObjetivo: number | null } | null
   /**
    * Los artículos del bombeo (spec 2026-12-02, 6.5): con esto el robot acepta, además, UN renglón de cada uno. `cantNp`:
-   * lo que el sistema cree que tiene (`zomatik_np.bombeo_m3` / `bomba_unidades`; null = el sistema no lo puso).
+   * lo que el sistema cree que tiene (`zomatik_np.bombeo_m3` / `bomba_unidades` / `bomba_pluma_unidades`; null = el
+   * sistema no lo puso).
    * `objetivo`: lo que tiene que quedar (null = no se toca: NP traída o de antes, o el bombeo no es nuestro). Si no se
    * puede poner, el hormigón se ajusta igual y vuelve `serviciosAviso`.
    */

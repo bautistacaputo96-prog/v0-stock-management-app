@@ -125,16 +125,17 @@ export type PrecioPedido = {
   /** Fibra (spec 2026-11-25), solo con la llave de la fibra prendida: el artículo y su precio por kg en la lista (null =
    *  no está en la copia de la lista: la NP de un pedido con fibra no sale). */
   fibra?: { articulo: number; nombre: string; precio_kg: number | null } | null
-  /** Bombeo (spec 2026-12-02), solo con la llave del bombeo prendida: los dos artículos y su precio en la lista (null = no
-   *  está en la copia de la lista: la NP de un pedido con bomba de arrastre de Rebucret no sale). */
-  bombeo?: { m3: PrecioServicio; arrastre: PrecioServicio } | null
+  /** Bombeo (spec 2026-12-02 y 2026-12-09), solo con la llave del bombeo prendida: los artículos y su precio en la lista
+   *  (precio null = no está en la copia de la lista: la NP de un pedido con bomba de Rebucret no sale). `pluma` null sin
+   *  el artículo de la pluma (sin la migración). */
+  bombeo?: { m3: PrecioServicio; arrastre: PrecioServicio; pluma: PrecioServicio | null } | null
 }
 
 /** Un artículo de servicio (bombeo) con su precio en la lista de la copia (neto). */
 export type PrecioServicio = { articulo: number; nombre: string; precio: number | null }
 
 /** Lo que muestra la línea "Precio por m³" del formulario del pedido. */
-export async function precioParaPedido(o: { formulaId: string; remito: string | null; pedidoId?: string | null; fibraArticulo?: number | null; bombeoArticulos?: { m3: number; arrastre: number } | null }, sb: SB = sbServicio()): Promise<PrecioPedido> {
+export async function precioParaPedido(o: { formulaId: string; remito: string | null; pedidoId?: string | null; fibraArticulo?: number | null; bombeoArticulos?: { m3: number; arrastre: number; pluma?: number | null } | null }, sb: SB = sbServicio()): Promise<PrecioPedido> {
   const out: PrecioPedido = { estado: "ok", lista: null, precio_lista: null, precio_m3: null, origen: null, bloqueado: false, numero_np: null, proyecto_precio_m3: null }
   if (o.pedidoId) {
     const [fila, nps] = await Promise.all([filaPrecio(sb, o.pedidoId), npsDelPedido(sb, o.pedidoId)])
@@ -160,8 +161,9 @@ export async function precioParaPedido(o: { formulaId: string; remito: string | 
       const { data: a } = await sb.from("zomatik_articulos").select("nombre").eq("codigo", articulo).maybeSingle()
       return { articulo, nombre: (a as { nombre?: string } | null)?.nombre || porDefecto, precio: out.lista ? await precioDeLista(sb, out.lista.codigo, articulo) : null }
     }
-    const [m3, arrastre] = await Promise.all([uno(o.bombeoArticulos.m3, "m3 BOMBEADOS"), uno(o.bombeoArticulos.arrastre, "BOMBA DE ARRASTRE")])
-    out.bombeo = { m3, arrastre }
+    const plu = o.bombeoArticulos.pluma
+    const [m3, arrastre, pluma] = await Promise.all([uno(o.bombeoArticulos.m3, "m3 BOMBEADOS"), uno(o.bombeoArticulos.arrastre, "BOMBA DE ARRASTRE"), plu ? uno(plu, "BOMBA PLUMA") : Promise.resolve(null)])
+    out.bombeo = { m3, arrastre, pluma }
   }
   if (!art) return { ...out, estado: "sin_vinculo" }
   if (!out.lista) return { ...out, estado: "sin_lista" }

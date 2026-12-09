@@ -22,9 +22,10 @@ export type NpFila = {
   traida?: boolean
   /** kg de fibra de la NP en Zomatik (null = sin fibra). */
   fibra_kg?: number | null
-  /** El bombeo que el sistema puso en la NP (spec 2026-12-02; null = sin ese renglón). */
+  /** El bombeo que el sistema puso en la NP (spec 2026-12-02 y 2026-12-09; null = sin ese renglón). */
   bombeo_m3?: number | null
   bomba_unidades?: number | null
+  bomba_pluma_unidades?: number | null
   /** Con la llave de la edición (spec 2026-11-18): si se edita en Zomatik cuando el pedido cambia, y su último cambio. */
   editable?: boolean
   edicion?: EdicionNp | null
@@ -269,9 +270,13 @@ export type PrecioNp = {
   aviso?: string | null
   /** Con la llave de la fibra (spec 2026-11-25): el artículo y su precio por kg en la lista (null = no está). */
   fibra?: { articulo: number; nombre: string; precio_kg: number | null } | null
-  /** Con la llave del bombeo (spec 2026-12-02): los dos artículos y su precio en la lista (null = no está). */
-  bombeo?: { m3: { articulo: number; nombre: string; precio: number | null }; arrastre: { articulo: number; nombre: string; precio: number | null } } | null
+  /** Con la llave del bombeo (spec 2026-12-02 y 2026-12-09): los artículos y su precio en la lista (precio null = no
+   *  está; `pluma` null sin el artículo de la pluma). */
+  bombeo?: { m3: PrecioServicioNp; arrastre: PrecioServicioNp; pluma?: PrecioServicioNp | null } | null
 }
+
+/** Un artículo del bombeo con su precio en la lista (neto). */
+export type PrecioServicioNp = { articulo: number; nombre: string; precio: number | null }
 
 /** El precio por m³ de la NP para la línea del formulario. null si no respondió (o no hay permiso): la línea no aparece. */
 export async function leerPrecioNp(o: { formulaId: string; plantId: string; remito: string | null; pedidoId?: string | null }): Promise<PrecioNp | null> {

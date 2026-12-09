@@ -43,14 +43,15 @@ export const msjProyectoSinFibra = (articulo: string) =>
 export const msjProyectoPocaFibra = (articulo: string, queda: number, kg: number) =>
   `Al proyecto le quedan ${String(queda).replace(".", ",")} kg de ${articulo || "fibra"} y el pedido necesita ${String(kg).replace(".", ",")} kg. Agrandá la fibra del proyecto en Zomatik o mandá el resto a una NP nueva.`
 
-// ── Bombeo en la NP (docs/specs/2026-12-02-bombeo-en-np.md): m3 BOMBEADOS y BOMBA DE ARRASTRE ──
+// ── Bombeo en la NP (docs/specs/2026-12-02-bombeo-en-np.md y 2026-12-09): m3 BOMBEADOS y BOMBA DE ARRASTRE o BOMBA PLUMA ──
 // Sin precio en la copia de la lista: el mismo mensaje que la fibra (`msjSinPrecioFibra`, con el nombre del artículo).
 
 /** El artículo del bombeo no está en la copia de artículos (sin código de sistema no se puede agregar). */
 export const msjServicioSinArticulo = (codigo: number) =>
   `Falta ${codigo} en la copia de artículos: tocá «Actualizar desde Zomatik» en Vínculos.`
-export const msjProyectoSinBombeo = (articulo: string) =>
-  `El proyecto no tiene ${articulo || "el bombeo"} y el pedido lleva bomba de arrastre de Rebucret. Agregalo al proyecto en Zomatik (o cambiá el pedido a «La trae el cliente»).`
+/** El proyecto no tiene el artículo del bombeo (spec 2026-12-09, 6.2): con el tipo de bomba y, en una NP sin programar, qué hacer. */
+export const msjProyectoSinBombeo = (articulo: string, tipo: "arrastre" | "pluma" = "arrastre", sinProgramar = false) =>
+  `El proyecto no tiene ${articulo || "el bombeo"} y el pedido lleva bomba ${tipo === "pluma" ? "pluma" : "de arrastre"} de Rebucret. Agregalo al proyecto en Zomatik ${sinProgramar ? "(o anulala y generala con «La trae el cliente»)." : "(o cambiá el pedido a «La trae el cliente»)."}`
 export const msjProyectoPocoBombeo = (articulo: string, queda: number, cantidad: number, unidad: string) =>
   `Al proyecto le quedan ${String(queda).replace(".", ",")} ${unidad} de ${articulo || "bombeo"} y el pedido necesita ${String(cantidad).replace(".", ",")} ${unidad}. Agrandalo en el proyecto en Zomatik o mandá el resto a una NP nueva.`
 

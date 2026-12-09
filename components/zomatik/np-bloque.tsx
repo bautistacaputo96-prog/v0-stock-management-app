@@ -744,7 +744,7 @@ export function NpBloque({
       <BombeoNpAviso estado={estado} pedido={bombeo} />
       {(() => {
         const b = bombeoDelPedido(bombeo)
-        return puedePrecio && usable && infoPrecio!.bombeo && b && (b.m3 > 0 || b.unidades > 0) && valor.tipo !== "saldo" ? (
+        return puedePrecio && usable && infoPrecio!.bombeo && b && (b.m3 > 0 || b.unidades > 0 || b.pluma > 0) && valor.tipo !== "saldo" ? (
           <LineaBombeo info={infoPrecio!.bombeo} bombeo={b} proyecto={valor.tipo === "proyecto"} actualizando={actualizando} onActualizar={actualizarLista} />
         ) : null
       })()}
@@ -796,10 +796,12 @@ function LineaFibra({ fibra, kg, proyecto, actualizando, onActualizar }: {
 }
 
 /**
- * El bombeo que va a la NP (spec 2026-12-02, 6.8), solo con la llave del bombeo: m³ bombeados y bombas de arrastre con el
- * precio de la lista (neto). Si alguno no está en la copia de la lista, el aviso de qué hacer: sin eso la NP no sale.
+ * El bombeo que va a la NP (spec 2026-12-02, 6.8 y 2026-12-09, 6.4), solo con la llave del bombeo: m³ bombeados y bombas
+ * de arrastre o pluma con el precio de la lista (neto). Si alguno no está en la copia de la lista, el aviso de qué hacer:
+ * sin eso la NP no sale. Con pluma y sin el artículo de la pluma (sin la migración) no va nada a la NP: no se muestra.
+ * La usan el pedido y la NP sin programar.
  */
-function LineaBombeo({ info, bombeo, proyecto, actualizando, onActualizar }: {
+export function LineaBombeo({ info, bombeo, proyecto, actualizando, onActualizar }: {
   info: NonNullable<PrecioNp["bombeo"]>
   bombeo: Bombeo
   proyecto: boolean
@@ -810,6 +812,11 @@ function LineaBombeo({ info, bombeo, proyecto, actualizando, onActualizar }: {
   const partes: Parte[] = []
   if (bombeo.m3 > 0) partes.push({ texto: `${textoNum(bombeo.m3)} m³ bombeados`, art: info.m3, por: "/m³" })
   if (bombeo.unidades > 0) partes.push({ texto: textoBombas(bombeo.unidades), art: info.arrastre, por: "" })
+  if (bombeo.pluma > 0) {
+    if (!info.pluma) return null
+    partes.push({ texto: textoBombas(bombeo.pluma, "pluma"), art: info.pluma, por: "" })
+  }
+  if (!partes.length) return null
   if (proyecto) return <p className="text-xs text-muted-foreground">Bombeo en la NP: {partes.map((p) => p.texto).join(" + ")}, con el precio del proyecto (el proyecto tiene que tenerlo).</p>
   const sinPrecio = partes.filter((p) => !precioValido(p.art.precio))
   if (!sinPrecio.length) return <p className="text-xs text-muted-foreground">Bombeo en la NP: {partes.map((p) => `${p.texto} · $ ${textoPrecio(p.art.precio!)}${p.por}`).join(" + ")} (lista, sin IVA)</p>

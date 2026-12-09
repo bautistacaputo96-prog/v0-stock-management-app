@@ -7,7 +7,8 @@
  *     artículo de la fórmula, el precio puesto en el pedido y si la NP ya salió. Precios NETOS (sin IVA).
  *     Sin la migración: { sinMigracion: true } (la línea no aparece). Llave de la planta apagada: { activo: false }.
  *     Con la llave de la fibra: `fibra` = { articulo, nombre, precio_kg } (precio por kg en la misma lista; null = no está).
- *     Con la llave del bombeo: `bombeo` = { m3, arrastre }, cada uno { articulo, nombre, precio } (en la misma lista).
+ *     Con la llave del bombeo: `bombeo` = { m3, arrastre, pluma }, cada uno { articulo, nombre, precio } (en la misma
+ *     lista; `pluma` null sin el artículo de la pluma).
  */
 import { NextResponse } from "next/server"
 import { exigirSesion, respuestaError, sbServicio } from "@/lib/auth/servidor"
@@ -47,9 +48,9 @@ export async function GET(req: Request) {
       const planta = (await plantasNp(sb))[plantId]
       if (!planta?.zomatik_np_activo) return json({ activo: false })
       // Con la llave de la fibra (spec 2026-11-25): también el precio por kg de la fibra en la lista. Con la del bombeo
-      // (spec 2026-12-02): el de m3 BOMBEADOS y el de BOMBA DE ARRASTRE
+      // (spec 2026-12-02 y 2026-12-09): el de m3 BOMBEADOS, el de BOMBA DE ARRASTRE y el de BOMBA PLUMA
       const bo = bombeoDe(planta)
-      return json({ activo: true, ...(await precioParaPedido({ formulaId, remito, pedidoId, fibraArticulo: fibraDe(planta)?.articulo ?? null, bombeoArticulos: bo ? { m3: bo.m3Articulo, arrastre: bo.arrastreArticulo } : null }, sb)) })
+      return json({ activo: true, ...(await precioParaPedido({ formulaId, remito, pedidoId, fibraArticulo: fibraDe(planta)?.articulo ?? null, bombeoArticulos: bo ? { m3: bo.m3Articulo, arrastre: bo.arrastreArticulo, pluma: bo.plumaArticulo } : null }, sb)) })
     } catch (e) {
       if (faltaMigracionPrecio(e)) return json({ sinMigracion: true })
       throw e

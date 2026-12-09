@@ -1654,7 +1654,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
         bomba_la_pone: u.bomba_la_pone || "",
         bomba_empresa_id: u.bomba_empresa_id || "",
         bomba_tipo: tipoBomba,
-        bomba_unidades: tipoBomba === "arrastre" ? (u.bomba_unidades != null ? String(u.bomba_unidades) : "1") : "",
+        bomba_unidades: tipoBomba ? (u.bomba_unidades != null ? String(u.bomba_unidades) : "1") : "",
         bomba_m3: tipoBomba ? m3Nuevo : "",
         bomba_hora: u.metodo_descarga === "bomba" ? f.bomba_hora || f.arrival_time : f.bomba_hora,
         m3_por_viaje: u.m3_por_viaje != null ? String(u.m3_por_viaje) : f.m3_por_viaje,
@@ -2369,7 +2369,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                   {/* Bombeo en la NP (spec 2026-12-02): tipo, bombas a cobrar y m³ bombeados, solo con "Rebucret la contrata" */}
                   {form.bomba_la_pone === "rebucret" && hayColumnasBombeo && (() => {
                     const m3Ped = parseFloat(form.quantity_m3) || 0
-                    const errU = form.bomba_tipo === "arrastre" ? errorBombaUnidades(form.bomba_unidades) : null
+                    const errU = form.bomba_tipo ? errorBombaUnidades(form.bomba_unidades) : null
                     // Un pedido viejo con más m³ bombeados que los del pedido no frena: al guardar quedan todos (con aviso)
                     const revM = form.bomba_tipo ? revisarBombaM3(form.bomba_m3, m3Ped, editingDispatch?.bomba_m3 ?? null) : null
                     const errM = revM && "error" in revM ? revM.error : null
@@ -2389,7 +2389,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                                   onClick={() => setForm({
                                     ...form,
                                     bomba_tipo: v,
-                                    bomba_unidades: v === "arrastre" && !form.bomba_unidades.trim() ? "1" : form.bomba_unidades,
+                                    // Las bombas, con los dos tipos (spec 2026-12-09, 6.5): vacío → 1; al cambiar de tipo se conservan
+                                    bomba_unidades: !form.bomba_unidades.trim() ? "1" : form.bomba_unidades,
                                     bomba_m3: form.bomba_m3.trim() ? form.bomba_m3 : form.quantity_m3,
                                   })}
                                   className={cn(
@@ -2402,7 +2403,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                               ))}
                             </div>
                           </div>
-                          {form.bomba_tipo === "arrastre" && (
+                          {form.bomba_tipo && (
                             <div className="space-y-1">
                               <Label className="flex items-center gap-1">
                                 Bombas a cobrar
@@ -2420,8 +2421,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                           )}
                         </div>
                         {(errU || errM) && <p className="text-[12px] font-medium text-destructive">{errU || errM}</p>}
-                        {llaveBombeo && form.bomba_tipo === "pluma" && <p className="text-[11px] text-muted-foreground">La bomba pluma todavía no va a la NP: cargala a mano en Zomatik.</p>}
-                        {llaveBombeo && form.bomba_tipo === "arrastre" && !errU && !errM && b && (b.m3 > 0 || b.unidades > 0) && (
+                        {llaveBombeo && !errU && !errM && b && (b.m3 > 0 || b.unidades > 0 || b.pluma > 0) && (
                           <p className="text-[11px] text-muted-foreground">Va a la NP: {textoBombeoNp(b)}.</p>
                         )}
                       </div>
@@ -2526,7 +2526,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                 despachado={editingDispatch?.dispatched_m3 ?? null}
                 fibraKgM3={fibraKgM3(form.fiber_kg_per_m3)}
                 onPrecargaNp={editingDispatch ? undefined : precargarDeNp}
-                bombeo={{ metodo_descarga: form.metodo_descarga, bomba_la_pone: form.bomba_la_pone, bomba_tipo: form.bomba_tipo || null, bomba_unidades: form.bomba_tipo === "arrastre" ? numeroBomba(form.bomba_unidades) : null, bomba_m3: numeroBomba(form.bomba_m3), quantity_m3: parseFloat(form.quantity_m3) || 0 }}
+                bombeo={{ metodo_descarga: form.metodo_descarga, bomba_la_pone: form.bomba_la_pone, bomba_tipo: form.bomba_tipo || null, bomba_unidades: numeroBomba(form.bomba_unidades), bomba_m3: numeroBomba(form.bomba_m3), quantity_m3: parseFloat(form.quantity_m3) || 0 }}
               />
               {precargaNpTexto && !editingDispatch && <p className="text-[11px] text-muted-foreground">{precargaNpTexto}</p>}
             </SeccionPedido>
