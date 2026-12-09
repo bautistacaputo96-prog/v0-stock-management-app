@@ -13,6 +13,7 @@
  */
 import { sbServicio } from "@/lib/auth/servidor"
 import { MSJ_LISTA_SIN_REMITO, comprobanteDe, esNpSinProgramar, listaActiva, precioBloqueado, precioValido, textoPrecio, type Lista } from "@/lib/zomatik/np"
+import type { PreciosItems } from "@/lib/bombeo"
 
 type SB = ReturnType<typeof sbServicio>
 
@@ -245,18 +246,73 @@ export async function guardarPrecioProyecto(sb: SB, pedidoId: string | null, pre
   }
 }
 
+/** Lo que se guarda de los precios de una NP sin programar (columnas de `zomatik_np_sin_programar`) y las listas (para Actividad). */
+export type PreciosSinProgramar = {
+  precio_m3: number | null; lista_codigo: number | null; precio_lista_m3: number | null
+  precio_bombeo_m3: number | null; precio_bomba: number | null; precio_fibra_kg: number | null
+  /** Los precios de lista de los renglones extra puestos a mano (null = no está en la lista). Solo para Actividad. */
+  listas: { bombeo_m3: number | null; bomba: number | null; fibra_kg: number | null }
+}
+
 /**
- * NP sin programar (08/12, D6): el precio puesto a mano al generarla, contra la lista de la copia de ahora (como
- * `guardarPrecio`, sin pedido). Igual al de la lista = vacío (sale con la lista). Para guardarlo en su fila de datos.
+ * NP sin programar (08/12, D6 y 2026-12-09-np-sp-precio-items): los precios puestos a mano al generarla (el hormigón y,
+ * por renglón, m³ bombeados, bomba y fibra), contra la lista de la copia de ahora (como `guardarPrecio`, sin pedido).
+ * Igual al de la lista = vacío (sale con la lista, D7). Un renglón que no va a la NP (`va`, D8) queda vacío aunque venga.
  */
-export async function precioSinProgramar(sb: SB, o: { precio: number | null; formulaId: string; remito: string | null }): Promise<{ precio_m3: number | null; lista_codigo: number | null; precio_lista_m3: number | null }> {
-  if (o.precio === null || !precioValido(o.precio)) return { precio_m3: null, lista_codigo: null, precio_lista_m3: null }
-  const art = await articuloDeFormula(sb, o.formulaId)
+export async function preciosSinProgramar(sb: SB, o: {
+  precio: number | null; items?: PreciosItems | null; formulaId: string; remito: string | null
+  fibraArticulo?: number | null; bombeoArticulos?: { m3: number; bomba: number | null } | null
+  va?: { bombeo_m3: boolean; bomba: boolean; fibra_kg: boolean }
+}): Promise<PreciosSinProgramar> {
+  const it = o.items || {}
+  const pedidos = {
+    bombeo_m3: o.va?.bombeo_m3 && o.bombeoArticulos && precioValido(it.bombeo_m3) ? { precio: it.bombeo_m3, art: o.bombeoArticulos.m3 } : null,
+    bomba: o.va?.bomba && o.bombeoArticulos?.bomba && precioValido(it.bomba) ? { precio: it.bomba, art: o.bombeoArticulos.bomba } : null,
+    fibra_kg: o.va?.fibra_kg && o.fibraArticulo && precioValido(it.fibra_kg) ? { precio: it.fibra_kg, art: o.fibraArticulo } : null,
+  }
+  const out: PreciosSinProgramar = {
+    precio_m3: null, lista_codigo: null, precio_lista_m3: null, precio_bombeo_m3: null, precio_bomba: null, precio_fibra_kg: null,
+    listas: { bombeo_m3: null, bomba: null, fibra_kg: null },
+  }
+  const conH = o.precio !== null && precioValido(o.precio)
+  if (!conH && !pedidos.bombeo_m3 && !pedidos.bomba && !pedidos.fibra_kg) return out
   const l = await listaDeLaCopia(sb, o.remito)
   const lista = "lista" in l ? l.lista : null
-  const precioLista = lista && art ? await precioDeLista(sb, lista.codigo, art) : null
-  const precio = precioLista !== null && Math.abs(o.precio - precioLista) < 0.005 ? null : o.precio
-  return { precio_m3: precio, lista_codigo: lista?.codigo ?? null, precio_lista_m3: precioLista }
+  const deLista = async (art: number | null) => (lista && art ? await precioDeLista(sb, lista.codigo, art) : null)
+  const igual = (p: number, lp: number | null) => lp !== null && Math.abs(p - lp) < 0.005
+  out.lista_codigo = lista?.codigo ?? null
+  if (conH) {
+    const precioLista = await deLista(await articuloDeFormula(sb, o.formulaId))
+    out.precio_m3 = igual(o.precio as number, precioLista) ? null : o.precio
+    out.precio_lista_m3 = precioLista
+  }
+  const cols = { bombeo_m3: "precio_bombeo_m3", bomba: "precio_bomba", fibra_kg: "precio_fibra_kg" } as const
+  for (const k of ["bombeo_m3", "bomba", "fibra_kg"] as const) {
+    const x = pedidos[k]
+    if (!x) continue
+    const lp = await deLista(x.art)
+    out.listas[k] = lp
+    out[cols[k]] = igual(x.precio, lp) ? null : x.precio
+  }
+  return out
+}
+
+/**
+ * Los precios por renglón puestos a mano de una NP (D3 de 2026-12-09-np-sp-precio-items): solo NP nueva y, por ahora,
+ * solo NP sin programar (la fase 2 suma la rama del pedido). null = la lista (o falta la migración: 42703/42P01/PGRST20x).
+ */
+export async function preciosItemsDeNp(sb: SB, np: { id?: string; marca?: string | null; tipo: string; scheduled_dispatch_id: string | null }): Promise<PreciosItems | null> {
+  if (np.tipo !== "nueva" || np.scheduled_dispatch_id || !np.id || !esNpSinProgramar(np.marca)) return null
+  const { data, error } = await sb.from("zomatik_np_sin_programar").select("precio_bombeo_m3, precio_bomba, precio_fibra_kg").eq("np_id", np.id).maybeSingle()
+  if (error) {
+    if (/^(42P01|42703|PGRST20[0-9])$/.test(String((error as { code?: string }).code || ""))) return null
+    throw error
+  }
+  const f = data as { precio_bombeo_m3?: unknown; precio_bomba?: unknown; precio_fibra_kg?: unknown } | null
+  if (!f) return null
+  const p = (v: unknown) => { const n = num(v); return precioValido(n) ? n : null }
+  const out = { bombeo_m3: p(f.precio_bombeo_m3), bomba: p(f.precio_bomba), fibra_kg: p(f.precio_fibra_kg) }
+  return out.bombeo_m3 === null && out.bomba === null && out.fibra_kg === null ? null : out
 }
 
 /**

@@ -34,13 +34,13 @@ import { MAX_ESPERA_AUTORIZAR, MSJ_NI_AUTORIZAR_NI_REMITO, intentosAutorizar, ms
 import { msjResumenSaldo, msjUsaEquivalente, npsParaUsar } from "@/lib/zomatik/np"
 import { equivalentesDe, formulasEquivalentes, type FormulaEquiv } from "@/lib/zomatik/saldo-cliente"
 import { puedeVerPrecioNp, type UsuarioPermisos } from "@/lib/permisos"
-import { congelarPrecio, faltaMigracionPrecio, filaPrecio, guardarPrecio, guardarPrecioProyecto, limpiarPrecioOtraFormula, nombreLista, precioDeNp, preciosArticulo } from "@/lib/zomatik/precio-servidor"
+import { congelarPrecio, faltaMigracionPrecio, filaPrecio, guardarPrecio, guardarPrecioProyecto, limpiarPrecioOtraFormula, nombreLista, precioDeNp, preciosArticulo, preciosItemsDeNp } from "@/lib/zomatik/precio-servidor"
 import { kgDeFibra, kgFibraDeMateriales, objetivoFibra, textoKg } from "@/lib/fibra"
 import { candidatosAvisoNp, motivoDescarteValido, npsQueFrenan } from "@/lib/zomatik/np-aviso-saldo"
 import { disponibleCon, msjActividadNuevo, msjActividadViejo, msjNoSePudoPasar, reservaViejaDe, type PedidoViejo, type ReservaVieja } from "@/lib/zomatik/np-reservada"
 import { MSJ_SIN_PROGRAMAR, fechaParaZomatik, type DatosSinProgramarPublico } from "@/lib/zomatik/sin-programar"
 import { datosParaRobotSinProgramar, datosSinProgramar, haySinProgramar, refSinProgramar, rehacerSinProgramar } from "@/lib/zomatik/sin-programar-servidor"
-import { bombeoDelPedido, bombeoParaNp, objetivoBombeo, textoBombas, textoNum, type Bombeo, type ClaveServicio, type PedidoBombeo } from "@/lib/bombeo"
+import { bombeoDelPedido, bombeoParaNp, conPreciosManuales, objetivoBombeo, textoBombas, textoNum, type Bombeo, type ClaveServicio, type PedidoBombeo } from "@/lib/bombeo"
 
 type SB = ReturnType<typeof sbServicio>
 
@@ -1756,6 +1756,10 @@ async function datosParaRobot(sb: SB, np: FilaNpDB, planta: PlantaNpDB | undefin
     metodo_descarga: sp.datos.metodo_descarga, bomba_la_pone: sp.datos.bomba_la_pone, bomba_tipo: sp.datos.bomba_tipo, bomba_unidades: sp.datos.bomba_unidades,
     bomba_m3: sp.datos.bomba_m3, quantity_m3: sp.datos.m3,
   } : undefined)
+  // Precios por renglón puestos a mano (spec 2026-12-09-np-sp-precio-items, D2/D3): en la NP nueva sin programar, sobre
+  // la fibra y el bombeo (sin ellos, la lista como siempre)
+  const items = sp && np.tipo === "nueva" && (fibra || servicios) ? await preciosItemsDeNp(sb, np) : null
+  const conManual = items ? conPreciosManuales(servicios, fibra, items) : { servicios, fibra }
   return {
     marca: np.marca,
     tipo: np.tipo,
@@ -1776,8 +1780,8 @@ async function datosParaRobot(sb: SB, np: FilaNpDB, planta: PlantaNpDB | undefin
     vendedorId: vendedor?.id ?? null,
     vendedorNombre: vendedor?.nombre ?? null,
     precioM3: precioInfo?.precio ?? null,
-    fibra,
-    ...(servicios ? { servicios } : {}),
+    fibra: conManual.fibra,
+    ...(conManual.servicios ? { servicios: conManual.servicios } : {}),
     precioInfo,
   }
 }
@@ -2007,16 +2011,18 @@ export function bombeoDeServicios(xs: { clave: ClaveServicio; cantidad: number |
 }
 
 /** El bombeo en la Actividad de "NP generada" (con los precios: Actividad es de gerenciales). */
-function detalleBombeo(r: ResultadoNp, np: { tipo: string }): Record<string, unknown> {
+function detalleBombeo(r: ResultadoNp, np: { tipo: string }, sv?: ServicioNp[] | null): Record<string, unknown> {
   const xs = (r.servicios || []).filter((x) => (x.cantidad ?? 0) > 0)
   if (!xs.length) return {}
   const de = np.tipo === "proyecto" ? "del proyecto" : "de la lista"
-  const pr = (p: number | null) => (precioValido(p) ? ` ($ ${textoPrecio(p)}` : null)
-  const partes = xs.map((x) => {
-    const p = pr(x.precio)
-    return x.clave === "bombeo_m3" ? `${textoNum(x.cantidad!)} m³ bombeados${p ? `${p}/m³)` : ""}` : `${textoBombas(x.cantidad!, x.clave === "bomba_pluma" ? "pluma" : "arrastre")}${p ? `${p})` : ""}`
-  })
-  return { Bombeo: `${partes.join(" + ")}, ${de}` }
+  // Con algún precio puesto a mano (spec 2026-12-09-np-sp-precio-items): de dónde salió cada uno
+  const manual = (clave: ClaveServicio) => np.tipo !== "proyecto" && precioValido(sv?.find((x) => x.clave === clave)?.precioManual)
+  const porRenglon = xs.some((x) => manual(x.clave))
+  const pr = (p: number | null, clave: ClaveServicio, por: string) =>
+    precioValido(p) ? ` ($ ${textoPrecio(p)}${por}${porRenglon ? `, ${manual(clave) ? "puesto a mano" : de}` : ""})` : ""
+  const partes = xs.map((x) =>
+    x.clave === "bombeo_m3" ? `${textoNum(x.cantidad!)} m³ bombeados${pr(x.precio, x.clave, "/m³")}` : `${textoBombas(x.cantidad!, x.clave === "bomba_pluma" ? "pluma" : "arrastre")}${pr(x.precio, x.clave, "")}`)
+  return { Bombeo: porRenglon ? partes.join(" + ") : `${partes.join(" + ")}, ${de}` }
 }
 
 /** ¿La NP tiene remitos? (reporte de remitos de venta, solo lectura). Si no se puede leer, null. */
@@ -2135,7 +2141,8 @@ async function detallePrecio(sb: SB, np: FilaNpDB, r: ResultadoNp, info: Awaited
 /** La fibra en la Actividad de "NP generada" (con el precio por kg: Actividad es de gerenciales). */
 function detalleFibra(r: ResultadoNp, f: DatosNp["fibra"]): Record<string, unknown> {
   if (!f || r.fibraKg === undefined || r.fibraKg === null) return {}
-  const precio = precioValido(r.fibraPrecio) ? ` · $ ${textoPrecio(r.fibraPrecio)}/kg${r.precioProyecto !== undefined ? ", del proyecto" : ", de la lista"}` : ""
+  const de = r.precioProyecto !== undefined ? ", del proyecto" : precioValido(f.precioManual) ? ", puesto a mano" : ", de la lista"
+  const precio = precioValido(r.fibraPrecio) ? ` · $ ${textoPrecio(r.fibraPrecio)}/kg${de}` : ""
   return { Fibra: `${textoKg(r.fibraKg)} kg de ${f.nombre} (${textoKg(f.kgM3)} kg/m³)${precio}` }
 }
 
@@ -2251,10 +2258,14 @@ async function precioDespuesDeOk(sb: SB, np: FilaNpDB, r: ResultadoNp, ctx: Cont
     const mandado = precioValido(r.precio) ? `$ ${textoPrecio(r.precio)}` : "sin dato"
     const quedo = precioValido(r.precioGrabado) ? `$ ${textoPrecio(r.precioGrabado)}` : "no se pudo leer"
     const que = r.precioControl === "distinto" ? "La NP quedó con otro precio en Zomatik" : "No se pudo controlar el precio de la NP en Zomatik"
-    await actividadNp(sb, { usuario: ctx.usuario, pedidoId: np.scheduled_dispatch_id, plantId: np.plant_id, referencia: ref, detalle: { "Qué pasó": que, NP: r.numero, Mandado: `${mandado}/m³`, "En Zomatik": quedo, Marca: np.marca } })
+    // Los renglones extra con precio puesto a mano (spec 2026-12-09-np-sp-precio-items, D9): lo mandado y lo que quedó
+    const nombreExtra: Record<string, string> = { fibra: "Fibra (por kg)", bombeo_m3: "m³ bombeados (por m³)", bomba_arrastre: "Bomba de arrastre (c/u)", bomba_pluma: "Bomba pluma (c/u)" }
+    const extras = (r.controlExtras || []).map((e) => `${nombreExtra[e.paso] || e.paso}: mandado $ ${textoPrecio(e.mandado)} · en Zomatik ${precioValido(e.grabado) ? `$ ${textoPrecio(e.grabado)}` : "no se pudo leer"}`)
+    await actividadNp(sb, { usuario: ctx.usuario, pedidoId: np.scheduled_dispatch_id, plantId: np.plant_id, referencia: ref, detalle: { "Qué pasó": que, NP: r.numero, Mandado: `${mandado}/m³`, "En Zomatik": quedo, ...(extras.length ? { Renglones: extras.join(" · ") } : {}), Marca: np.marca } })
     const aviso = await (ctx.dep.avisarError ?? avisarErrorZomatik)(sb, `${que} · ${r.numero || ref}`, [
       `${ref} · ${np.m3} m³ · ${np.fecha}`,
       `Precio mandado: ${mandado} por m³ (sin IVA) · En Zomatik: ${quedo}`,
+      ...extras,
       "La NP quedó generada y autorizada: revisá el precio en Zomatik.",
       `Marca en observaciones: ${np.marca}`,
     ])
@@ -2309,7 +2320,7 @@ async function trabajarGenerar(sb: SB, np: FilaNpDB, ctx: Contexto, previo: { es
       if (r.fibraKg !== undefined && r.fibraKg !== null) await guardarFibraNp(sb, np.id, r.fibraKg)
       // El bombeo que quedó en la NP (spec 2026-12-02, 6.3): nunca 0 (sin renglón = nulo)
       if (r.servicios?.length) await guardarBombeoNp(sb, np.id, bombeoDeServicios(r.servicios))
-      await actividadNp(sb, { usuario: ctx.usuario, action: "crear", pedidoId: np.scheduled_dispatch_id, plantId: np.plant_id, referencia: ref, detalle: { "Qué pasó": `NP generada en Zomatik: ${r.numero}`, "m³": np.m3, Tipo: np.tipo === "proyecto" ? `Proyecto ${np.proyecto_codigo}` : "NP nueva", ...(await detallePrecio(sb, np, r, datos.precioInfo)), ...detalleFibra(r, datos.fibra), ...detalleBombeo(r, np) } })
+      await actividadNp(sb, { usuario: ctx.usuario, action: "crear", pedidoId: np.scheduled_dispatch_id, plantId: np.plant_id, referencia: ref, detalle: { "Qué pasó": `NP generada en Zomatik: ${r.numero}`, "m³": np.m3, Tipo: np.tipo === "proyecto" ? `Proyecto ${np.proyecto_codigo}` : "NP nueva", ...(await detallePrecio(sb, np, r, datos.precioInfo)), ...detalleFibra(r, datos.fibra), ...detalleBombeo(r, np, datos.servicios) } })
       await precioDespuesDeOk(sb, np, r, ctx, ref)
       // Generada y verificada con la marca: se autoriza en el momento (03/11), si no el remito no la ve
       if (r.codigo && r.sucursal === SUCURSAL_REBUCRET) {

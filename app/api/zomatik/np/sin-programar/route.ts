@@ -4,10 +4,13 @@
  *   GET  /api/zomatik/np/sin-programar[?plant_id=…]   la sección «NP sin programar» de Programación (programacion.ver).
  *        { activo, puedeGenerar, nps, bombeo } · sin la migración { sinMigracion: true, nps: [] }. Sin montos.
  *        `bombeo` (spec 2026-12-09, 7.2): { campos: la tabla tiene las columnas del bombeo, plantas: las que tienen la
- *        llave del bombeo prendida }.
+ *        llave del bombeo prendida }. `preciosItems`: la tabla tiene las columnas de los precios por renglón (no es un
+ *        precio; spec 2026-12-09-np-sp-precio-items).
  *   POST { accion: "crear", id, datos, precio_m3?, remito?, descarte? }   genera la NP sin pedido (gerenciales o
  *        precios_np.editar, D16). `id`: uuid de la pantalla (uno por apertura: el doble clic no duplica). `precio_m3`
  *        solo cuenta con precios_np.editar (si no, se ignora). `descarte: { motivo }`: «Generar igual» (D7).
+ *        `precios_items: { bombeo_m3?, bomba?, fibra_kg? }`: precios por renglón, también solo con precios_np.editar;
+ *        sin la migración de esas columnas → 503 y no se genera (D5 de np-sp-precio-items).
  *        200 { ok, np_id } · 409 { freno: true, error, saldo } · 422 { error } · 503 { sinMigracion: true }.
  *   POST { accion: "generar", np_id }   «Generar ahora» de una pendiente o con error (programacion.cargar).
  *   POST { accion: "anular", np_id }    «Anular» antes de que salga en Zomatik (programacion.cargar, D14).
@@ -16,10 +19,10 @@
 import { NextResponse, after } from "next/server"
 import { exigirSesion, respuestaError, respuestaModoLocal, sbServicio } from "@/lib/auth/servidor"
 import { puedeCon, puedeGenerarNpSinProgramar } from "@/lib/permisos"
-import { precioDelCuerpo } from "@/lib/zomatik/np"
+import { precioDelCuerpo, preciosItemsDelCuerpo } from "@/lib/zomatik/np"
 import { MSJ_SIN_PROGRAMAR } from "@/lib/zomatik/sin-programar"
 import { bombeoDe, faltaMigracion, plantasNp, procesarNp } from "@/lib/zomatik/np-servidor"
-import { anularSinProgramar, crearSinProgramar, hayBombeoSinProgramar, haySinProgramar, npsSinProgramar, paraGenerar } from "@/lib/zomatik/sin-programar-servidor"
+import { anularSinProgramar, crearSinProgramar, hayBombeoSinProgramar, hayPreciosItemsSinProgramar, haySinProgramar, npsSinProgramar, paraGenerar } from "@/lib/zomatik/sin-programar-servidor"
 
 export const dynamic = "force-dynamic"
 export const maxDuration = 60
@@ -42,9 +45,9 @@ export async function GET(req: Request) {
     try {
       if (!(await haySinProgramar(sb))) return json({ sinMigracion: true, nps: [] })
       const plantId = uuid(new URL(req.url).searchParams.get("plant_id"))
-      const [nps, plantas, campos] = await Promise.all([npsSinProgramar({ sb, plantId }), plantasNp(sb), hayBombeoSinProgramar(sb)])
+      const [nps, plantas, campos, preciosItems] = await Promise.all([npsSinProgramar({ sb, plantId }), plantasNp(sb), hayBombeoSinProgramar(sb), hayPreciosItemsSinProgramar(sb)])
       const bombeo = { campos, plantas: Object.values(plantas).filter((p) => !!bombeoDe(p)).map((p) => p.id) }
-      return json({ activo: Object.values(plantas).some((p) => p.zomatik_np_activo), puedeGenerar: puedeGenerarNpSinProgramar(u), nps, bombeo })
+      return json({ activo: Object.values(plantas).some((p) => p.zomatik_np_activo), puedeGenerar: puedeGenerarNpSinProgramar(u), nps, bombeo, preciosItems })
     } catch (e) {
       if (faltaMigracion(e)) return json({ sinMigracion: true, nps: [] })
       throw e
@@ -74,11 +77,15 @@ export async function POST(req: Request) {
       const conPrecio = puedeCon(u, "precios_np", "editar")
       const pc = precioDelCuerpo(body, conPrecio)
       if ("error" in pc) return json({ error: pc.error }, 400)
+      // Precios por renglón (spec 2026-12-09-np-sp-precio-items): igual que el del hormigón, solo con el permiso
+      const pi = preciosItemsDelCuerpo(body, conPrecio)
+      if ("error" in pi) return json({ error: pi.error }, 400)
       const motivo = typeof body?.descarte?.motivo === "string" ? body.descarte.motivo : null
       const out = await crearSinProgramar({
         sb, datos: body.datos, id, usuario: u.name, usuarioId: u.id ?? null, puedePrecio: conPrecio,
-        ...("precio" in pc ? { precio: pc.precio } : {}), descarte: motivo ? { motivo } : null,
+        ...("precio" in pc ? { precio: pc.precio } : {}), descarte: motivo ? { motivo } : null, preciosItems: pi,
       })
+      if (out.estado === "sin_migracion_precios") return json({ sinMigracion: true, error: out.error }, 503)
       if (out.estado === "sin_migracion") return json({ sinMigracion: true, error: MSJ_SIN_PROGRAMAR.sin_migracion }, 503)
       if (out.estado === "freno") return json({ freno: true, error: out.error, saldo: out.saldo }, 409)
       if (out.estado === "error") return json({ error: out.error }, 422)

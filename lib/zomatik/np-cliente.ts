@@ -10,6 +10,7 @@ import type { NpPendienteZomatik } from "@/lib/zomatik/np-aviso-saldo"
 import type { NpSaldoCliente } from "@/lib/zomatik/saldo-cliente"
 import type { ReservaVieja } from "@/lib/zomatik/np-reservada"
 import type { DatosSinProgramarPublico } from "@/lib/zomatik/sin-programar"
+import type { PreciosItems } from "@/lib/bombeo"
 
 export type NpFila = {
   id: string; n: number; estado: EstadoNp; tipo: TipoNp; m3: number; numero: string | null; zomatik_codigo: number | null
@@ -86,7 +87,7 @@ export type NpSinProgramar = NpSaldo & {
 export type BombeoSinProgramar = { campos: boolean; plantas: string[] }
 
 /** La sección «NP sin programar» (null si falló o falta la migración: la sección no aparece). */
-export async function cargarNpSinProgramar(): Promise<{ nps: NpSinProgramar[]; puedeGenerar: boolean; activo: boolean; bombeo: BombeoSinProgramar } | null> {
+export async function cargarNpSinProgramar(): Promise<{ nps: NpSinProgramar[]; puedeGenerar: boolean; activo: boolean; bombeo: BombeoSinProgramar; preciosItems: boolean } | null> {
   try {
     const r = await fetch("/api/zomatik/np/sin-programar", { cache: "no-store" })
     if (!r.ok) return null
@@ -96,6 +97,8 @@ export async function cargarNpSinProgramar(): Promise<{ nps: NpSinProgramar[]; p
     return {
       nps: (j?.nps as NpSinProgramar[]) || [], puedeGenerar: j?.puedeGenerar === true, activo: j?.activo === true,
       bombeo: { campos: b?.campos === true, plantas: Array.isArray(b?.plantas) ? b!.plantas : [] },
+      // La base tiene las columnas de los precios por renglón (spec 2026-12-09-np-sp-precio-items)
+      preciosItems: j?.preciosItems === true,
     }
   } catch {
     return null
@@ -108,12 +111,15 @@ export type RespuestaCrearSinProgramar =
   | { ok: false; error: string; freno?: { id: string; numero: string | null; libre: number }[] }
 
 /** «Generar NP» del diálogo «NP sin programar». `precio`: undefined = no se manda (sin permiso o sin tocar). */
-export async function crearNpSinProgramar(o: { id: string; datos: Record<string, unknown>; precio?: number | null; motivo?: string | null }): Promise<RespuestaCrearSinProgramar> {
+export async function crearNpSinProgramar(o: { id: string; datos: Record<string, unknown>; precio?: number | null; motivo?: string | null; preciosItems?: PreciosItems | null }): Promise<RespuestaCrearSinProgramar> {
   try {
     const r = await fetch("/api/zomatik/np/sin-programar", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ accion: "crear", id: o.id, datos: o.datos, ...(o.precio !== undefined ? { precio_m3: o.precio } : {}), ...(o.motivo ? { descarte: { motivo: o.motivo } } : {}) }),
+      body: JSON.stringify({
+        accion: "crear", id: o.id, datos: o.datos, ...(o.precio !== undefined ? { precio_m3: o.precio } : {}), ...(o.motivo ? { descarte: { motivo: o.motivo } } : {}),
+        ...(o.preciosItems && Object.keys(o.preciosItems).length ? { precios_items: o.preciosItems } : {}),
+      }),
     })
     const j = await json(r)
     if (r.ok && j?.ok) return { ok: true, np_id: String(j.np_id) }

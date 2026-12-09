@@ -100,10 +100,14 @@ export type DatosNp = {
 }
 
 /** La fibra que va en la NP: el artículo (código visible y el de sistema para agregarlo) y los kg. */
-export type FibraNp = { codigo: number; codigoSistema: number | null; nombre: string; kgM3: number; kg: number; precios: Record<string, number> }
+export type FibraNp = { codigo: number; codigoSistema: number | null; nombre: string; kgM3: number; kg: number; precios: Record<string, number>; precioManual?: number | null }
 
-/** Un renglón de servicio (bombeo) que va en la NP: el artículo, la cantidad y sus precios por lista (neto). */
-export type ServicioNp = { clave: ClaveServicio; codigo: number; codigoSistema: number | null; nombre: string; cantidad: number; precios: Record<string, number> }
+/**
+ * Un renglón de servicio (bombeo) que va en la NP: el artículo, la cantidad y sus precios por lista (neto).
+ * `precioManual` (también en la fibra, spec 2026-12-09-np-sp-precio-items D2): el precio NETO puesto a mano; en la NP
+ * nueva manda sobre el de la lista (y entonces no hace falta que esté en la lista). En la de proyecto no se usa.
+ */
+export type ServicioNp = { clave: ClaveServicio; codigo: number; codigoSistema: number | null; nombre: string; cantidad: number; precios: Record<string, number>; precioManual?: number | null }
 
 /** Sin vendedor de quien programa ni del cliente/proyecto: no se genera. */
 const SIN_VENDEDOR = "La NP no tiene vendedor: cargale el vendedor de Zomatik a quien programa (Vínculos con Zomatik) o al cliente en Zomatik."
@@ -132,6 +136,8 @@ export type ResultadoNp = {
   /** Control del precio después de grabar (solo si se mandó uno): ok, distinto (con lo que quedó) o sin_control. */
   precioControl?: "ok" | "distinto" | "sin_control"
   precioGrabado?: number | null
+  /** El control de los renglones extra con precio puesto a mano (D9): lo mandado y lo que quedó (null = no se leyó). */
+  controlExtras?: { paso: string; mandado: number; grabado: number | null }[]
   /** NP de proyecto: el costo que trajo el renglón del MATERIAL (solo para mostrar). */
   precioProyecto?: number | null
   /** kg de fibra que lleva la NP grabada (null = sin renglón de fibra). */
@@ -386,6 +392,8 @@ type ExtraNp = {
   codigoSistema: number | null
   cantidad: number
   precios: Record<string, number>
+  /** Precio NETO puesto a mano (null = el de la lista). */
+  precioManual: number | null
   sinPrecio: (lista: string) => string
   sinArticulo: () => string
   proyectoSin: () => string
@@ -409,7 +417,7 @@ function extrasDe(d: DatosNp): ExtraNp[] {
   const f = d.fibra
   const fibra: ExtraNp[] = f
     ? [{
-        paso: "fibra", art: { codigo: f.codigo, nombre: f.nombre }, codigoSistema: f.codigoSistema, cantidad: f.kg, precios: f.precios,
+        paso: "fibra", art: { codigo: f.codigo, nombre: f.nombre }, codigoSistema: f.codigoSistema, cantidad: f.kg, precios: f.precios, precioManual: precioValido(f.precioManual) ? f.precioManual : null,
         sinPrecio: (l) => msjSinPrecioFibra(f.nombre, l), sinArticulo: () => msjFibraSinArticulo(f.codigo),
         proyectoSin: () => msjProyectoSinFibra(f.nombre), proyectoPoco: (q) => msjProyectoPocaFibra(f.nombre, q, f.kg),
       }]
@@ -418,7 +426,7 @@ function extrasDe(d: DatosNp): ExtraNp[] {
   const tipo = (d.servicios || []).some((x) => x.clave === "bomba_pluma") ? "pluma" : "arrastre"
   const sinProgramar = esNpSinProgramar(d.marca)
   const servicios: ExtraNp[] = (d.servicios || []).filter((x) => x.cantidad > 0).map((x) => ({
-    paso: x.clave, art: { codigo: x.codigo, nombre: x.nombre }, codigoSistema: x.codigoSistema, cantidad: x.cantidad, precios: x.precios,
+    paso: x.clave, art: { codigo: x.codigo, nombre: x.nombre }, codigoSistema: x.codigoSistema, cantidad: x.cantidad, precios: x.precios, precioManual: precioValido(x.precioManual) ? x.precioManual : null,
     sinPrecio: (l) => msjSinPrecioFibra(x.nombre, l), sinArticulo: () => msjServicioSinArticulo(x.codigo),
     proyectoSin: () => msjProyectoSinBombeo(x.nombre, tipo, sinProgramar), proyectoPoco: (q) => msjProyectoPocoBombeo(x.nombre, q, x.cantidad, unidadServicio(x.clave)),
   }))
@@ -470,8 +478,9 @@ export async function generarNp(nav: NavegadorNp, d: DatosNp, o: OpcionesRobot):
         const rx = resultadoExtras(d, leida, () => null)
         const r: ResultadoNp = { ...r0, fibraKg: rx.fibraKg ?? null, ...(rx.servicios ? { servicios: rx.servicios } : {}) }
         if (d.tipo !== "nueva" || r.estado !== "ok" || !r.codigo) return r
-        // Con precio: se controla. Sin precio: se lee el costo grabado (para congelarlo y para Actividad)
-        if (precioValido(d.precioM3)) return await controlarPrecio(nav, { ...r, precio: d.precioM3 }, d, azar)
+        // Con precio (del hormigón o de un renglón extra, D9): se controla. Sin precio: se lee el costo grabado (para
+        // congelarlo y para Actividad)
+        if (hayPrecioManual(d)) return await controlarPrecio(nav, { ...r, precio: precioValido(d.precioM3) ? d.precioM3 : null }, d, azar)
         const c = await costoGrabado(nav, r.codigo, d, azar)
         return { ...r, precio: c.leido && precioValido(c.costo) ? c.costo : null }
       }
@@ -488,7 +497,7 @@ export async function generarNp(nav: NavegadorNp, d: DatosNp, o: OpcionesRobot):
     if (d.fibra && (!fibraValida(d.fibra.kgM3) || !(d.fibra.kg > 0))) throw dato(msjFibraFueraDeTope(d.fibra.kgM3, FIBRA_MAX_KG_M3))
 
     const r = d.tipo === "nueva" ? await nueva(nav, d, o, azar, boundary, marcar, () => (grabado = true), latir) : await deProyecto(nav, d, o, azar, boundary, marcar, () => (grabado = true), latir)
-    return d.tipo === "nueva" && precioValido(d.precioM3) && r.estado === "ok" && r.codigo ? await controlarPrecio(nav, r, d, azar) : r
+    return d.tipo === "nueva" && hayPrecioManual(d) && r.estado === "ok" && r.codigo ? await controlarPrecio(nav, r, d, azar) : r
   } catch (e) {
     if (e instanceof Corte) return { estado: e.estado, mensaje: e.message, paso, reintentar: e.reintentar, grabado, recorte: e.recorte }
     // Red o sesión. Antes de Grabar: se reintenta en 10 min. Durante o después: queda para buscar la marca primero.
@@ -553,13 +562,15 @@ async function nueva(nav: NavegadorNp, d: DatosNp, o: OpcionesRobot, azar: () =>
   // que trae por defecto). El detalle tiene que traer exactamente esos renglones; si no, no se graba
   const extras = extrasDe(d)
   // Sin precio en la copia de la lista o sin código de sistema: error antes de agregar nada (D7)
+  // Con precio puesto a mano (spec 2026-12-09-np-sp-precio-items, D2) manda ese y no hace falta que esté en la lista
+  const precioDeExtra = (x: ExtraNp) => x.precioManual ?? x.precios[String(ll.lista.codigo)]
   for (const x of extras) {
-    if (!precioValido(x.precios[String(ll.lista.codigo)])) throw dato(x.sinPrecio(ll.lista.nombre))
+    if (!precioValido(precioDeExtra(x))) throw dato(x.sinPrecio(ll.lista.nombre))
     if (!x.codigoSistema) throw dato(x.sinArticulo())
   }
   const agregados: { x: ExtraNp; precio: number }[] = []
   for (const x of extras) {
-    const precioX = x.precios[String(ll.lista.codigo)]
+    const precioX = precioDeExtra(x)
     await marcar(x.paso)
     det = await manage(nav, c, [...base, ["fparam", fparamDe(rs)], ["farticulo", String(x.codigoSistema)], ["flista", c.idlista]], null, azar)
     agregados.push({ x, precio: precioX })
@@ -701,17 +712,27 @@ async function deProyecto(nav: NavegadorNp, d: DatosNp, o: OpcionesRobot, azar: 
   return { estado: "revisar", mensaje: `Se mandó Grabar pero la NP del proyecto no aparece con la marca.${como} Revisala en Zomatik.`, paso: "verificar", disponible, grabado: true, recorte: respuestaGrabar(g) }
 }
 
+/** ¿La NP nueva lleva algún precio puesto a mano? (el del hormigón o el de un renglón extra, D9) */
+const hayPrecioManual = (d: DatosNp) => precioValido(d.precioM3) || extrasDe(d).some((x) => x.precioManual !== null)
+
 /**
- * Después de una NP nueva "ok" con precio: se abre la NP y se mira el costo del renglón grabado (como `vaciarNp`, con
- * `detalleGrabado`). Si no es el que se mandó, o no se puede leer, la NP queda "ok" igual (está en Zomatik y se
- * autoriza) con un mensaje SIN montos; los montos van en `precioGrabado` (para Actividad y el aviso a Bautista).
+ * Después de una NP nueva "ok" con precio puesto (del hormigón o de un renglón extra, D9 de
+ * 2026-12-09-np-sp-precio-items): se abre la NP UNA vez y se mira el costo de cada renglón grabado (como `vaciarNp`, con
+ * `detalleGrabado`). Si alguno no es el que se mandó, o no se puede leer, la NP queda "ok" igual (está en Zomatik y se
+ * autoriza) con un mensaje SIN montos; los montos van en `precioGrabado` y `controlExtras` (Actividad y el aviso).
  */
 async function controlarPrecio(nav: NavegadorNp, r: ResultadoNp, d: DatosNp, azar: () => number): Promise<ResultadoNp> {
-  const precio = d.precioM3 as number
-  const c = await costoGrabado(nav, r.codigo as number, d, azar)
-  if (!c.leido) return { ...r, mensaje: MSJ_PRECIO_SIN_CONTROL, precioControl: "sin_control", precioGrabado: null }
-  if (c.costo !== null && Math.abs(c.costo - precio) < 0.005) return { ...r, precioControl: "ok", precioGrabado: c.costo }
-  return { ...r, mensaje: MSJ_PRECIO_DISTINTO, precioControl: "distinto", precioGrabado: c.costo }
+  const conH = precioValido(d.precioM3)
+  const manuales = extrasDe(d).filter((x) => x.precioManual !== null)
+  const c = await costosGrabados(nav, r.codigo as number, d, manuales, azar)
+  const controlExtras = manuales.map((x, i) => ({ paso: x.paso, mandado: x.precioManual as number, grabado: c.leido ? c.extras[i] : null }))
+  const conExtras = manuales.length ? { controlExtras } : {}
+  if (!c.leido) return { ...r, mensaje: MSJ_PRECIO_SIN_CONTROL, precioControl: "sin_control", precioGrabado: null, ...conExtras }
+  const igual = (a: number | null, b: number) => a !== null && Math.abs(a - b) < 0.005
+  const distinto = (conH && !igual(c.hormigon, d.precioM3 as number)) || controlExtras.some((e) => !igual(e.grabado, e.mandado))
+  // Sin precio puesto en el hormigón (solo extras): el del hormigón es el que quedó (el de la lista), para congelarlo
+  const precio = r.precio ?? c.hormigon
+  return { ...r, precio, ...(distinto ? { mensaje: MSJ_PRECIO_DISTINTO } : {}), precioControl: distinto ? "distinto" : "ok", precioGrabado: c.hormigon, ...conExtras }
 }
 
 /**
@@ -736,20 +757,37 @@ async function cantidadesGrabadas(nav: NavegadorNp, codigo: number, arts: { codi
   }
 }
 
-/** El costo del renglón del artículo en la NP grabada (abrir + `detalleGrabado`). `leido` false si no se pudo. Nunca tira. */
-async function costoGrabado(nav: NavegadorNp, codigo: number, d: DatosNp, azar: () => number): Promise<{ leido: boolean; costo: number | null }> {
+/**
+ * El costo grabado del hormigón y de esos renglones extra, abriendo la NP una sola vez (D9). `leido` false si no se pudo
+ * leer el detalle o el hormigón no está una sola vez; un extra que no está (o está repetido) da null.
+ */
+async function costosGrabados(nav: NavegadorNp, codigo: number, d: DatosNp, extras: ExtraNp[], azar: () => number): Promise<{ leido: boolean; hormigon: number | null; extras: (number | null)[] }> {
+  const nada = { leido: false, hormigon: null, extras: extras.map(() => null) }
   try {
     const a = await abrir(nav, codigo)
-    if (!a.form) return { leido: false, costo: null }
+    if (!a.form) return nada
     const c = a.form.campos
     const base: [string, string][] = [["fcliente", c.idcliente || "0"], ["facopio", c.acopio ?? ""], ["forigen", (c.origen as string) || "1"]]
     const leido = await detalleGrabado(nav, a, base, null, azar)
     const mios = leido.renglones.filter((x) => esRenglonDe(x, { codigo: d.articuloCodigo, nombre: d.articuloNombre }))
-    if (!leido.valido || mios.length !== 1) return { leido: false, costo: null }
-    return { leido: true, costo: numeroZomatik(mios[0].costo) }
+    if (!leido.valido || mios.length !== 1) return nada
+    return {
+      leido: true,
+      hormigon: numeroZomatik(mios[0].costo),
+      extras: extras.map((x) => {
+        const rs = renglonesDeExtra(leido.renglones.filter((r) => r !== mios[0]), x)
+        return rs.length === 1 ? numeroZomatik(rs[0].costo) : null
+      }),
+    }
   } catch {
-    return { leido: false, costo: null }
+    return nada
   }
+}
+
+/** El costo grabado del renglón del hormigón (sin precio puesto: el de la lista, para congelarlo y para Actividad). */
+async function costoGrabado(nav: NavegadorNp, codigo: number, d: DatosNp, azar: () => number): Promise<{ leido: boolean; costo: number | null }> {
+  const c = await costosGrabados(nav, codigo, d, [], azar)
+  return { leido: c.leido, costo: c.hormigon }
 }
 
 // ---------------------------------------------------------------------------

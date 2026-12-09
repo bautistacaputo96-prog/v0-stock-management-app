@@ -130,7 +130,7 @@ export const SECCIONES: Seccion[] = [
     nombre: "Precio en la NP",
     acciones: ["editar"],
     rutas: [],
-    descripcion: { editar: "Ver y cambiar el precio por m³ al programar (va a la NP de Zomatik)" },
+    descripcion: { editar: "Ver y cambiar los precios de la NP: hormigón, bombeo y fibra (al programar y en la NP sin programar)" },
   },
   {
     clave: "laboratorio",

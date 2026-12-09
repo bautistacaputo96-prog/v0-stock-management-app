@@ -12,6 +12,7 @@
  *     NP adicional por la diferencia; si se cancela, vaciar).
  *   - Control del despacho: modo aviso (2 semanas) y modo duro.
  */
+import type { PreciosItems } from "@/lib/bombeo"
 
 /**
  * Lo que dice el robot cuando el renglón de la NP nueva quedaría en costo 0: la lista no tiene precio para el artículo
@@ -624,6 +625,27 @@ export const MSJ_PRECIO_BLOQUEADO = "El precio ya está en la NP: no se cambió.
 export const MSJ_PRECIO_DISTINTO = "La NP quedó con otro precio en Zomatik: revisala."
 export const MSJ_PRECIO_SIN_CONTROL = "No se pudo controlar el precio de la NP en Zomatik: revisala."
 export const MSJ_PRECIO_INVALIDO = "El precio tiene que ser mayor a 0"
+
+/**
+ * Los precios por renglón que manda la pantalla de la NP sin programar (`precios_items: { bombeo_m3?, bomba?, fibra_kg? }`,
+ * spec 2026-12-09-np-sp-precio-items): cada uno un precio válido, `null` (= la lista) o ausente. Sin el permiso, nada
+ * (se ignoran). Algo que no es un precio → el error.
+ */
+export function preciosItemsDelCuerpo(body: unknown, conPermiso: boolean): PreciosItems | { error: string } {
+  if (!conPermiso || !body || typeof body !== "object" || !("precios_items" in body)) return {}
+  const pi = (body as { precios_items?: unknown }).precios_items
+  if (pi === null || pi === undefined) return {}
+  if (typeof pi !== "object" || Array.isArray(pi)) return { error: MSJ_PRECIO_INVALIDO }
+  const out: PreciosItems = {}
+  for (const k of ["bombeo_m3", "bomba", "fibra_kg"] as const) {
+    if (!(k in pi)) continue
+    const v = (pi as Record<string, unknown>)[k]
+    if (v === null) out[k] = null
+    else if (precioValido(v)) out[k] = v
+    else return { error: MSJ_PRECIO_INVALIDO }
+  }
+  return out
+}
 /** Sin R/X elegido y con una lista distinta para la NP y la NP2: no se sabe cuál. */
 export const MSJ_LISTA_SIN_REMITO = "Elegí R o X para saber la lista."
 

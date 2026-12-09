@@ -4,6 +4,8 @@
  *
  *   haySinProgramar         ¿está la migración 202612081500? (se prueba la tabla; 5 min de memoria). Sin ella nada cambia.
  *   hayBombeoSinProgramar   ¿están las columnas del bombeo (202612091200)? Sin ellas, la NP sin programar va sin bombeo.
+ *   hayPreciosItemsSinProgramar  ¿están las columnas de los precios por renglón (202612091600)? Sin ellas, solo el del
+ *                           hormigón; si igual llegan precios de renglón, no se genera la NP (D5 de np-sp-precio-items).
  *   crearSinProgramar       valida, frena si el cliente ya tiene NP con saldo del mismo hormigón (D7) y crea la NP
  *                           pendiente con su fila de datos (`zomatik_np_crear_sin_programar`, una transacción).
  *   npsSinProgramar         la sección «NP sin programar» de Programación (D12). Sin precio.
@@ -23,9 +25,9 @@ import {
   type DatosSinProgramarPublico,
 } from "@/lib/zomatik/sin-programar"
 import { motivoDescarteValido } from "@/lib/zomatik/np-aviso-saldo"
-import { precioSinProgramar } from "@/lib/zomatik/precio-servidor"
-import { COLUMNAS_NP, actividadNp, npsConSaldo, plantasNp, saldosDe, validarProyecto, type FilaNpDB, type NpSaldo } from "@/lib/zomatik/np-servidor"
-import { llevaBombeo, textoBombeo } from "@/lib/bombeo"
+import { preciosSinProgramar, type PreciosSinProgramar } from "@/lib/zomatik/precio-servidor"
+import { COLUMNAS_NP, actividadNp, bombeoDe, fibraDe, npsConSaldo, plantasNp, saldosDe, validarProyecto, type FilaNpDB, type NpSaldo } from "@/lib/zomatik/np-servidor"
+import { bombeoDelPedido, llevaBombeo, textoBombas, textoBombeo, type PreciosItems } from "@/lib/bombeo"
 
 type SB = ReturnType<typeof sbServicio>
 
@@ -41,10 +43,12 @@ export const faltaSinProgramar = (e: unknown) => /^(42P01|42703|42883|PGRST20[0-
 const MEMORIA_MS = 5 * 60_000
 let memoria: { valor: boolean; hasta: number } | null = null
 let memoriaBombeo: { hasta: number } | null = null
+let memoriaPrecios: { hasta: number } | null = null
 /** Para las pruebas: olvida lo que se sabía de las migraciones. */
 export const olvidarSinProgramar = () => {
   memoria = null
   memoriaBombeo = null
+  memoriaPrecios = null
 }
 
 /** ¿Está la migración de la NP sin programar? Se lee la tabla sin filas y se recuerda 5 min (D17). */
@@ -75,6 +79,24 @@ export async function hayBombeoSinProgramar(sb: SB): Promise<boolean> {
   memoriaBombeo = { hasta: Date.now() + MEMORIA_MS }
   return true
 }
+
+/**
+ * ¿Están las columnas de los precios por renglón (migración 202612091600, spec 2026-12-09-np-sp-precio-items)? Como
+ * `hayBombeoSinProgramar`: solo se recuerda el «sí» (5 min).
+ */
+export async function hayPreciosItemsSinProgramar(sb: SB): Promise<boolean> {
+  if (memoriaPrecios && memoriaPrecios.hasta > Date.now()) return true
+  const { error } = await sb.from(TABLA).select("precio_bomba").limit(0)
+  if (error) {
+    if (!faltaSinProgramar(error)) console.error("[zomatik-np] probar los precios por renglón de zomatik_np_sin_programar", (error as { message?: string })?.message)
+    return false
+  }
+  memoriaPrecios = { hasta: Date.now() + MEMORIA_MS }
+  return true
+}
+
+/** D5: llegan precios de renglón pero la base no tiene dónde guardarlos: no se genera la NP (saldría a lista sin aviso). */
+export const MSJ_SIN_MIGRACION_PRECIOS = "Falta la migración de precios por renglón: no se generó la NP."
 
 /** «NP sin programar abcd1234» (Actividad y mails). */
 export const refSinProgramar = (npId: string) => `NP sin programar ${String(npId).replace(/-/g, "").slice(0, 8)}`
@@ -123,6 +145,8 @@ export async function datosParaRobotSinProgramar(sb: SB, npId: string): Promise<
 export type ResultadoCrear =
   | { estado: "ok"; np_id: string; yaEstaba: boolean }
   | { estado: "sin_migracion" }
+  /** D5 de np-sp-precio-items: llegaron precios de renglón y la tabla no tiene sus columnas. No se creó nada. */
+  | { estado: "sin_migracion_precios"; error: string }
   | { estado: "error"; error: string }
   /** D7: el cliente ya tiene NP con saldo del mismo hormigón, planta y R/X (sin montos). */
   | { estado: "freno"; error: string; saldo: { id: string; numero: string | null; libre: number }[] }
@@ -137,6 +161,8 @@ const m3t = (n: number) => String(Math.round(Number(n) * 1000) / 1000).replace("
  */
 export async function crearSinProgramar(o: {
   sb?: SB; datos: unknown; id: string; usuario: string; usuarioId?: string | null; puedePrecio: boolean; precio?: number | null; descarte?: { motivo: string } | null
+  /** Precios por renglón (m³ bombeados, bomba, fibra; spec 2026-12-09-np-sp-precio-items). Solo cuentan con `puedePrecio`. */
+  preciosItems?: PreciosItems | null
 }): Promise<ResultadoCrear> {
   const sb = o.sb ?? sbServicio()
   if (!(await haySinProgramar(sb))) return { estado: "sin_migracion" }
@@ -191,15 +217,39 @@ export async function crearSinProgramar(o: {
     return { estado: "freno", error: MSJ_SIN_PROGRAMAR.freno(lista), saldo: frenan }
   }
 
-  // Precio (D6): solo con «Precio en la NP» y en una NP nueva (la de proyecto sale con el precio del proyecto)
-  const precio = o.puedePrecio && o.precio !== undefined && d.tipo === "nueva"
-    ? await precioSinProgramar(sb, { precio: o.precio, formulaId: d.formula_id, remito: d.remito_tipo })
-    : { precio_m3: null, lista_codigo: null, precio_lista_m3: null }
+  // Precios por renglón (spec 2026-12-09-np-sp-precio-items): solo con «Precio en la NP». D5: sin las columnas, si
+  // llegan precios de renglón no se genera (la NP saldría a lista sin aviso); sin precios de renglón, como siempre
+  const items = o.puedePrecio ? o.preciosItems || {} : {}
+  const conItems = Object.values(items).some((v) => v !== null && v !== undefined)
+  const hayItems = await hayPreciosItemsSinProgramar(sb)
+  if (conItems && !hayItems) return { estado: "sin_migracion_precios", error: MSJ_SIN_MIGRACION_PRECIOS }
+
+  // Precio (D6): solo con «Precio en la NP» y en una NP nueva (la de proyecto sale con el precio del proyecto). Los de
+  // renglón, solo de lo que va a la NP (D8): bombeo con la llave y cantidad, fibra con la llave y kg/m³
+  const bo = bombeoDe(planta)
+  const bom = bombeoDelPedido({ ...d, quantity_m3: d.m3 })
+  const pluma = d.bomba_tipo === "pluma"
+  const fib = fibraDe(planta)
+  const va = {
+    bombeo_m3: d.tipo === "nueva" && !!bo && llevaBombeo(d) && !!bom && bom.m3 > 0 && (!pluma || !!bo.plumaArticulo),
+    bomba: d.tipo === "nueva" && !!bo && llevaBombeo(d) && !!bom && (pluma ? bom.pluma > 0 && !!bo.plumaArticulo : bom.unidades > 0),
+    fibra_kg: d.tipo === "nueva" && !!fib && Number(d.fiber_kg_per_m3) > 0,
+  }
+  const sinPrecios: PreciosSinProgramar = { precio_m3: null, lista_codigo: null, precio_lista_m3: null, precio_bombeo_m3: null, precio_bomba: null, precio_fibra_kg: null, listas: { bombeo_m3: null, bomba: null, fibra_kg: null } }
+  const precios = o.puedePrecio && d.tipo === "nueva" && (o.precio !== undefined || conItems)
+    ? await preciosSinProgramar(sb, {
+        precio: o.precio ?? null, items, formulaId: d.formula_id, remito: d.remito_tipo, va,
+        fibraArticulo: fib?.articulo ?? null, bombeoArticulos: bo ? { m3: bo.m3Articulo, bomba: pluma ? bo.plumaArticulo : bo.arrastreArticulo } : null,
+      })
+    : sinPrecios
+  const { listas, precio_bombeo_m3, precio_bomba, precio_fibra_kg, ...precio } = precios
+  // Las columnas de los precios por renglón solo con la migración (sin ella la función las ignoraría)
+  const preciosItem = hayItems ? { precio_bombeo_m3, precio_bomba, precio_fibra_kg } : {}
 
   const p = {
     id: o.id, marca: marcaSinProgramar(o.id), fecha: fechaParaZomatik(d.fecha_tentativa, hoy), vendedor_usuario_id: o.usuarioId ?? null,
     created_by: o.usuario, created_by_id: o.usuarioId ?? null,
-    ...d, ...precio,
+    ...d, ...precio, ...preciosItem,
     descarte_motivo: descarte && frenan.length ? descarte.motivo : null,
     descarte_np_ids: descarte && frenan.length ? descarte.np_ids : null,
   }
@@ -218,6 +268,7 @@ export async function crearSinProgramar(o: {
       ...(d.tipo === "proyecto" ? { Tipo: `Proyecto ${d.proyecto_codigo}` } : {}),
       ...(llevaBombeo(d) ? { Bomba: textoBombeo({ ...d, quantity_m3: d.m3 }) } : {}),
       ...(precio.precio_m3 !== null ? { Precio: `$ ${textoPrecio(precio.precio_m3)}/m³, puesto a mano` } : {}),
+      ...(textoPreciosItems(precios, d) ? { Precios: textoPreciosItems(precios, d) } : {}),
       ...(d.fecha_tentativa ? { "Entrega tentativa": d.fecha_tentativa } : {}),
       Marca: p.marca,
     },
@@ -226,6 +277,20 @@ export async function crearSinProgramar(o: {
     await actividadNp(sb, { usuario: o.usuario, pedidoId: null, plantId: d.plant_id, referencia: ref, detalle: { "Qué pasó": MSJ_SIN_PROGRAMAR.act_igual(p.descarte_motivo), NP: frenan.map((x) => x.numero || "NP sin programar (generándose)").join(", ") } })
   }
   return { estado: "ok", np_id: String(id), yaEstaba: false }
+}
+
+/**
+ * Los precios por renglón puestos a mano, para Actividad (la ven los gerenciales): «m³ bombeados $ X/m³ (lista $ Y) ·
+ * bomba pluma $ Z c/u (no está en la lista) · fibra $ W/kg (lista $ V)». "" si no se puso ninguno.
+ */
+function textoPreciosItems(p: PreciosSinProgramar, d: { bomba_tipo: string | null }): string {
+  const lista = (v: number | null) => (v !== null ? `lista $ ${textoPrecio(v)}` : "no está en la lista")
+  const bomba = textoBombas(1, d.bomba_tipo === "pluma" ? "pluma" : "arrastre").replace(/^1 /, "")
+  return [
+    p.precio_bombeo_m3 !== null ? `m³ bombeados $ ${textoPrecio(p.precio_bombeo_m3)}/m³ (${lista(p.listas.bombeo_m3)})` : null,
+    p.precio_bomba !== null ? `${bomba} $ ${textoPrecio(p.precio_bomba)} c/u (${lista(p.listas.bomba)})` : null,
+    p.precio_fibra_kg !== null ? `fibra $ ${textoPrecio(p.precio_fibra_kg)}/kg (${lista(p.listas.fibra_kg)})` : null,
+  ].filter(Boolean).join(" · ")
 }
 
 /** Una fila de la sección «NP sin programar» (sin montos): una NpSaldo más el estado del robot. */

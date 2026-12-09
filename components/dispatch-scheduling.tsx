@@ -354,6 +354,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   const [npSinProg, setNpSinProg] = useState<NpSinProgramar[] | null>(null)
   // El bombeo de la NP sin programar (spec 2026-12-09): columnas en la base y plantas con la llave
   const [npSinProgBombeo, setNpSinProgBombeo] = useState<BombeoSinProgramar | null>(null)
+  // ¿La base tiene las columnas de los precios por renglón? (spec 2026-12-09-np-sp-precio-items)
+  const [npSinProgPrecios, setNpSinProgPrecios] = useState(false)
   const [vueltaSinProg, setVueltaSinProg] = useState(0)
   const [dlgSinProg, setDlgSinProg] = useState(false)
   const [precargaNpTexto, setPrecargaNpTexto] = useState<string | null>(null)
@@ -406,6 +408,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       if (!vivo) return
       setNpSinProg(r ? r.nps : null)
       setNpSinProgBombeo(r ? r.bombeo : null)
+      setNpSinProgPrecios(!!r?.preciosItems)
     })
     return () => { vivo = false }
   }, [hayNpActiva, npSaldosVersion, vueltaSinProg])
@@ -2865,6 +2868,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
           formulas={formulas}
           empresas={empresasBombeo}
           bombeo={npSinProgBombeo}
+          preciosItems={npSinProgPrecios}
           Buscable={SearchableSelect}
           onClienteNuevo={(c) => { if (!clients.some((x) => x.id === c.id)) setClients((cs) => [...cs, { ...c, construction_sites: [] }]) }}
           onVinculado={(tipo, id, codigo) => {

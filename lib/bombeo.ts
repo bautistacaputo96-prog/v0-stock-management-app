@@ -103,6 +103,29 @@ export function bombeoAdicional(o: { pedido: Bombeo | null; m3Pedido: number; li
   return bombeoParaNp({ pedido: o.pedido, m3Np: resto, otras })
 }
 
+/**
+ * Precios NETOS puestos a mano por renglón en la NP (spec 2026-12-09-np-sp-precio-items): por m³ bombeado, por bomba
+ * (la del tipo del pedido) y por kg de fibra. null o ausente = el de la lista.
+ */
+export type PreciosItems = { bombeo_m3?: number | null; bomba?: number | null; fibra_kg?: number | null }
+
+const precioOk = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n > 0
+
+/**
+ * Los renglones extra de la NP con su precio puesto a mano (D2 de 2026-12-09-np-sp-precio-items): m³ BOMBEADOS →
+ * `bombeo_m3`; BOMBA DE ARRASTRE y BOMBA PLUMA → `bomba`; la fibra → `fibra_kg`. Sin precio puesto, el renglón queda
+ * como venía (sin `precioManual`: sale con la lista).
+ */
+export function conPreciosManuales<S extends { clave: ClaveServicio }, F extends object>(
+  servicios: S[] | null | undefined, fibra: F | null | undefined, items: PreciosItems | null | undefined,
+): { servicios: (S & { precioManual?: number })[] | null; fibra: (F & { precioManual?: number }) | null } {
+  const de = (clave: ClaveServicio) => (clave === "bombeo_m3" ? items?.bombeo_m3 : items?.bomba)
+  return {
+    servicios: servicios ? servicios.map((s) => (precioOk(de(s.clave)) ? { ...s, precioManual: de(s.clave) as number } : s)) : null,
+    fibra: fibra ? (precioOk(items?.fibra_kg) ? { ...fibra, precioManual: items!.fibra_kg as number } : fibra) : null,
+  }
+}
+
 /** ¿Cambia el bombeo? (con la tolerancia de las cantidades de Zomatik). */
 export function bombeoDistinto(a: Partial<Bombeo> | null | undefined, b: Partial<Bombeo> | null | undefined, tol = 0.001): boolean {
   return (["m3", "unidades", "pluma"] as const).some((k) => Math.abs((Number(a?.[k]) || 0) - (Number(b?.[k]) || 0)) > tol)
