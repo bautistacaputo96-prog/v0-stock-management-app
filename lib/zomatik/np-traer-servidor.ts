@@ -41,6 +41,7 @@ import {
   agruparPorArticulo, esNpTraida, hermanaDelArticulo, msjRenglonDobleHermana, msjRenglonSinFormula, msjVariosHormigones, textoHormigones,
 } from "@/lib/zomatik/np"
 import { MSJ_NP_AJUSTANDOSE } from "@/lib/zomatik/ajuste"
+import { avisoNpDeAridos } from "@/lib/zomatik/np-aridos-aviso"
 import { claveRemito } from "@/lib/zomatik/z1"
 import { hayPrevios, leerPendDet } from "@/lib/zomatik/saldo-cliente-servidor"
 import { equivalentesDe, formulasEquivalentes, type FormulaEquiv } from "@/lib/zomatik/saldo-cliente"
@@ -418,7 +419,7 @@ async function leerYRegistrar(
   if (!formula) {
     const todas = await deLaPlanta()
     const todasLasCandidatas = candidatasDeNp(todas, leida.renglones)
-    if (!todasLasCandidatas.length) return no("sin_formula", MSJ_TRAER.sin_formula(planta.name, leida.renglones.map((r) => r.nombreArticulo || r.codigoArticulo).join(", ") || "el artículo de la NP"))
+    if (!todasLasCandidatas.length) return (await avisoNpDeAridos(sb, planta.id, leida.renglones)) ?? no("sin_formula", MSJ_TRAER.sin_formula(planta.name, leida.renglones.map((r) => r.nombreArticulo || r.codigoArticulo).join(", ") || "el artículo de la NP"))
     // Solo las que pasan los controles con su artículo; ninguna → el error real de la NP
     const { pasan: candidatas, error } = await quePasan(todasLasCandidatas, cliente)
     if (!candidatas.length) return error ?? no("otro_articulo", MSJ_TRAER.otro_articulo(todasLasCandidatas[0].articulo))

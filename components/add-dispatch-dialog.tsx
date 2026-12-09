@@ -2,7 +2,7 @@
 
 import type React from "react"
 
-import { useState, useEffect } from "react"
+import { useState, useEffect, useCallback } from "react"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -36,6 +36,9 @@ import { ChoferSelect } from "@/components/chofer-select"
 import { cargarChoferes, choferPorCamionDelDia, type Chofer } from "@/lib/maestros"
 import { hoyLocal } from "@/lib/despacho"
 import { errorFibraKgM3, fibraKgM3, textoFibraCamion } from "@/lib/fibra"
+import { NpAridosBloque } from "@/components/aridos/np-aridos-bloque"
+import { MAX_T_SALIDA, MSJ_ARIDOS, superaQueda, tTxt, toneladasTipeadas } from "@/lib/zomatik/np-aridos"
+import { registrarSalidaArido, type NpAridoVista } from "@/lib/zomatik/np-aridos-cliente"
 
 type Formula = {
   id: string
@@ -153,6 +156,10 @@ export function AddDispatchDialog({
   const [isManualEntry, setIsManualEntry] = useState(false)
   const [materials, setMaterials] = useState<Material[]>([])
   const [manualMaterials, setManualMaterials] = useState<ManualMaterialEntry[]>([])
+  // NP de áridos (docs/specs/2026-12-03-np-aridos.md): con una NP elegida, la salida va contra ella
+  const [npArido, setNpArido] = useState<NpAridoVista | null>(null)
+  const [tonsArido, setTonsArido] = useState<Record<string, string>>({})
+  const [patenteArido, setPatenteArido] = useState("")
   // Fase 1: chofer del despacho (rotan). Por defecto, el del último viaje de ese camión en el día.
   const [choferes, setChoferes] = useState<Chofer[]>([])
   const [choferPorCamion, setChoferPorCamion] = useState<Record<string, string>>({})
@@ -251,6 +258,12 @@ export function AddDispatchDialog({
 
   const hayChoferesActivos = choferes.some((c) => c.activo)
 
+  // Al elegir una NP de áridos, las observaciones vienen precargadas (editables) si estaban vacías o eran de otra NP
+  const elegirNpArido = useCallback((np: NpAridoVista | null) => {
+    setNpArido(np)
+    if (np) setFormData((prev) => (!prev.notes.trim() || prev.notes.startsWith("Venta NP") ? { ...prev, notes: MSJ_ARIDOS.observaciones(np.numero, np.cliente) } : prev))
+  }, [])
+
   useEffect(() => {
     if (open && isTestDispatch && isManualEntry) {
       loadMaterials()
@@ -297,6 +310,39 @@ export function AddDispatchDialog({
 
       if (isTestDispatch && !formData.notes.trim()) {
         toast.error("Las observaciones son obligatorias para el despacho por árido")
+        setLoading(false)
+        return
+      }
+
+      if (isTestDispatch && isManualEntry && npArido) {
+        // Salida de áridos contra la NP: descuenta el stock (kg = t × 1000) y queda atada a la NP, en una transacción
+        const renglones: { renglon_id: string; toneladas: number }[] = []
+        let supera = false
+        for (const r of npArido.renglones) {
+          const t = toneladasTipeadas(tonsArido[r.id])
+          if (t === null) continue
+          if (Number.isNaN(t)) { toast.error(MSJ_ARIDOS.toneladas_mal(r.material)); setLoading(false); return }
+          if (t > MAX_T_SALIDA) { toast.error(MSJ_ARIDOS.tope_camion(r.material)); setLoading(false); return }
+          if (superaQueda(t, r.queda)) supera = true
+          renglones.push({ renglon_id: r.id, toneladas: t })
+        }
+        if (!renglones.length) { toast.error(MSJ_ARIDOS.sin_toneladas); setLoading(false); return }
+        if (supera && !window.confirm(MSJ_ARIDOS.confirmar_supera)) { setLoading(false); return }
+        const datos = {
+          np_id: npArido.id, plant_id: dispatchPlantId, fecha: formData.dispatch_date, patente: patenteArido.trim(), notes: formData.notes,
+          // El usuario lo pone el servidor con la sesión
+          created_by: formData.created_by || currentUserName(), renglones,
+        }
+        let r = await registrarSalidaArido({ ...datos, supera_confirmado: supera })
+        // La base vio que supera (otra salida en el medio): se pide la confirmación y se reintenta
+        if (!r.ok && r.supera && window.confirm(MSJ_ARIDOS.confirmar_supera)) r = await registrarSalidaArido({ ...datos, supera_confirmado: true })
+        if (!r.ok) { if (!r.supera) toast.error(r.error); setLoading(false); return }
+        const detalle = renglones.map((x) => `${tTxt(x.toneladas)} t de ${npArido.renglones.find((y) => y.id === x.renglon_id)?.material || ""}`).join(", ")
+        toast.success(MSJ_ARIDOS.salida_ok(detalle, npArido.numero))
+        setOpen(false)
+        resetForm()
+        if (onSuccess) onSuccess()
+        router.refresh()
         setLoading(false)
         return
       }
@@ -463,6 +509,9 @@ export function AddDispatchDialog({
     setIsTestDispatch(false)
     setIsManualEntry(false)
     setManualMaterials([])
+    setNpArido(null)
+    setTonsArido({})
+    setPatenteArido("")
     setChoferTocado(false)
     setFormData({
       formula_id: "",
@@ -531,11 +580,15 @@ export function AddDispatchDialog({
                   className={cn(isTestDispatch && "border-white data-[state=checked]:bg-white data-[state=checked]:text-amber-600")}
                   onCheckedChange={(checked) => {
                     setIsTestDispatch(checked as boolean)
+                    // Despacho por árido = siempre ingreso manual de los áridos (09/12: el modo por fórmula se sacó)
+                    setIsManualEntry(checked as boolean)
                     if (!checked) {
-                      setIsManualEntry(false)
                       setManualMaterials([])
+                      setNpArido(null)
+                      setTonsArido({})
                     }
                     if (checked) {
+                      setManualMaterials([{ material_id: "", quantity_kg: 0 }])
                       setFormData({
                         ...formData,
                         client_id: "",
@@ -557,6 +610,8 @@ export function AddDispatchDialog({
                   value={dispatchPlantId}
                   onValueChange={(v) => {
                     setDispatchPlantId(v)
+                    setNpArido(null)
+                    setTonsArido({})
                     setFormData((prev) => ({ ...prev, formula_id: "" }))
                   }}
                 >
@@ -572,30 +627,9 @@ export function AddDispatchDialog({
               </div>
             )}
             {isTestDispatch && (
-              <div className="grid gap-3 p-4 border rounded-lg bg-muted/50">
-                <div className="flex items-center space-x-2">
-                  <Checkbox
-                    id="is_manual_entry"
-                    checked={isManualEntry}
-                    onCheckedChange={(checked) => {
-                      setIsManualEntry(checked as boolean)
-                      if (checked) {
-                        setManualMaterials([{ material_id: "", quantity_kg: 0 }])
-                      } else {
-                        setManualMaterials([])
-                      }
-                    }}
-                  />
-                  <Label htmlFor="is_manual_entry" className="font-medium cursor-pointer">
-                    Ingreso Manual
-                  </Label>
-                </div>
-                {isManualEntry && (
-                  <p className="text-xs text-muted-foreground">
-                    Ingrese las materias primas manualmente. No se creará un despacho, solo se descontará el stock.
-                  </p>
-                )}
-              </div>
+              <p className="text-xs text-muted-foreground">
+                Elegí los áridos y los kg que salieron. No se crea un despacho de hormigón: solo se descuenta el stock.
+              </p>
             )}
 
             {!(isTestDispatch && isManualEntry) && (
@@ -688,7 +722,19 @@ export function AddDispatchDialog({
               </>
             )}
 
-            {isTestDispatch && isManualEntry && (
+            {isTestDispatch && isManualEntry && dispatchPlantId && (
+              <NpAridosBloque
+                plantId={dispatchPlantId}
+                np={npArido}
+                onElegir={elegirNpArido}
+                toneladas={tonsArido}
+                onToneladas={setTonsArido}
+                patente={patenteArido}
+                onPatente={setPatenteArido}
+              />
+            )}
+
+            {isTestDispatch && isManualEntry && !npArido && (
               <div className="grid gap-3 p-4 border rounded-lg">
                 <div className="flex items-center justify-between">
                   <Label className="font-medium">Materias Primas</Label>
@@ -994,7 +1040,9 @@ export function AddDispatchDialog({
             <Button type="submit" disabled={loading}>
               {loading
                 ? "Registrando..."
-                : isTestDispatch && isManualEntry
+                : isTestDispatch && isManualEntry && npArido
+                  ? "Registrar salida"
+                  : isTestDispatch && isManualEntry
                   ? "Registrar Ingreso Manual"
                   : "Registrar Despacho"}
             </Button>

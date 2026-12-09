@@ -23,6 +23,7 @@ import {
 } from "lucide-react"
 import { AdjustStockDialog } from "@/components/adjust-stock-dialog"
 import { TransferStockDialog } from "@/components/transfer-stock-dialog"
+import { ArticuloZomatik, useVinculosAridos } from "@/components/aridos/articulo-zomatik"
 import { formatStock, esMaterialFino } from "@/lib/stock-format"
 import { usePermisos } from "@/lib/current-user"
 import { format, subDays } from "date-fns"
@@ -84,6 +85,8 @@ export function StockEvolutionChart({ plantId }: StockEvolutionChartProps) {
   const [adjustTarget, setAdjustTarget] = useState<Material | null>(null)
   const [transferTarget, setTransferTarget] = useState<Material | null>(null)
   const [showAdjustDialog, setShowAdjustDialog] = useState(false)
+  // NP de áridos (docs/specs/2026-12-03-np-aridos.md): el artículo de Zomatik de cada árido (sin la migración, no se ve)
+  const vinculos = useVinculosAridos(plantId)
 
   // Dashboard
   const [dashboardMetrics, setDashboardMetrics] = useState<DashboardMaterial[]>([])
@@ -485,6 +488,8 @@ export function StockEvolutionChart({ plantId }: StockEvolutionChartProps) {
                           <p className="text-xs text-muted-foreground">Mín: {formatStock(mat.min_stock, mat.name, "kg", { decimalesT: 1 })}</p>
                         </div>
                       </div>
+
+                      {vinculos.activo && <ArticuloZomatik vinculo={vinculos.porMaterial[mat.id]} plantId={plantId} onCambio={vinculos.recargar} />}
 
                       <div className="grid grid-cols-2 gap-3 text-sm border-t pt-3 mb-4">
                         <div>
