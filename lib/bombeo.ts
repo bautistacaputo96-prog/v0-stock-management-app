@@ -1,13 +1,13 @@
 /**
- * Bombeo (bomba de arrastre de Rebucret) en la NP y el remito de Zomatik (docs/specs/2026-12-02-bombeo-en-np.md). Sin
- * imports: lo usan el pedido (Programación), el robot de la NP, el ajuste, la edición y el remito.
+ * Bombeo (bomba de arrastre de Rebucret) en la NP de Zomatik (docs/specs/2026-12-02-bombeo-en-np.md, sin su 6.6). Sin
+ * imports: lo usan el pedido (Programación), el robot de la NP, el ajuste y la edición. El remito de Z1 no lleva el
+ * bombeo (sus renglones van en 0): lo remite «Remitir bombeo», en un remito aparte (D4 de 2026-12-08-remitir-bombeo).
  *
  * El pedido dice el tipo de bomba (`bomba_tipo`), cuántas bombas de arrastre se cobran (`bomba_unidades`) y cuántos m³
  * van bombeados (`bomba_m3`). Solo va a Zomatik con bomba + "Rebucret la contrata" + arrastre (D3, S1). La pluma se
  * guarda pero no va a la NP (fuera de alcance).
  *
- * Reglas (D4, D5): "los primeros m³ van bombeados" (lo bombeado = mín(m³ bombeados del pedido, m³ despachados)) y las
- * bombas van enteras en el primer remito del pedido.
+ * Regla (D4): "los primeros m³ van bombeados" (lo bombeado = mín(m³ bombeados del pedido, m³ despachados)).
  */
 
 /** Tope de bombas de arrastre por pedido (un pedido es de un día, S4). 0 vale: la cobra otro pedido de la misma obra. */
@@ -80,54 +80,6 @@ export function objetivoBombeo(o: { pedido: Bombeo | null; m3Objetivo: number; o
   const quiere = bombeoParaNp({ pedido: o.pedido, m3Np: o.m3Objetivo, otras: o.otras })
   return { m3: r3(Math.max(rem.m3, quiere.m3)), unidades: r2(Math.max(rem.unidades, quiere.unidades)) }
 }
-
-/**
- * Cuánto bombeo va en un remito (6.2, D4 y D5), sin el tope del pendiente de la NP (eso lo mira el robot): m³ =
- * mín(m³ del remito, m³ bombeados del pedido − lo ya remitido del pedido); bombas = las del pedido − las ya remitidas
- * (van todas en el primer remito). Pedido sin bombeo: 0 y 0.
- */
-export function bombeoDelRemito(o: { pedido: Bombeo | null; m3Remito: number; yaRemitido?: Partial<Bombeo> | null }): Bombeo {
-  if (!o.pedido) return { m3: 0, unidades: 0 }
-  const ya = { m3: Math.max(0, Number(o.yaRemitido?.m3) || 0), unidades: Math.max(0, Number(o.yaRemitido?.unidades) || 0) }
-  return {
-    m3: r3(Math.max(0, Math.min(Math.max(0, Number(o.m3Remito) || 0), o.pedido.m3 - ya.m3))),
-    unidades: r2(Math.max(0, o.pedido.unidades - ya.unidades)),
-  }
-}
-
-/**
- * Lo ya remitido de bombeo de un pedido, para el próximo remito (6.6), de forma conservadora: un remito grabado (o
- * hecho a mano) del que no se sabe qué bombeo llevó (`bombeo_m3` nulo: un corte, uno "a mano", uno de antes de la llave)
- * cuenta como si hubiera llevado bombeados todos sus m³ y la bomba: así nunca se cobra la bomba dos veces.
- *   `contado`: el remito está grabado en Zomatik (remito ok o paso de remito grabado, como `remitidoNp`);
- *   `aMano`: el remito lo hizo una persona (`remito_estado = 'a_mano'`).
- */
-export function bombeoYaRemitido(filas: { m3: number | string | null; bombeo_m3: number | string | null; bomba_unidades: number | string | null; contado: boolean; aMano: boolean }[]): Bombeo & { sinDato: boolean; unidadesConocidas: number } {
-  let m3 = 0
-  let conocidas = 0
-  let sinDato = false
-  for (const f of filas) {
-    if (!f.contado && !f.aMano) continue
-    if (f.bombeo_m3 === null || f.bombeo_m3 === undefined) {
-      m3 += Math.max(0, Number(f.m3) || 0)
-      sinDato = true // no se sabe si llevó la bomba: no se vuelve a mandar
-      continue
-    }
-    m3 += Math.max(0, Number(f.bombeo_m3) || 0)
-    conocidas += Math.max(0, Number(f.bomba_unidades) || 0)
-  }
-  return { m3: r3(m3), unidades: sinDato ? Number.POSITIVE_INFINITY : r2(conocidas), sinDato, unidadesConocidas: r2(conocidas) }
-}
-
-/**
- * ¿El conteo conservador dejó afuera la bomba? (un remito anterior sin el dato del bombeo y, con lo que sí se sabe, la
- * bomba del pedido todavía no se remitió). Entonces se avisa: hay que revisarlo a mano.
- */
-export function bombaSinDato(pedido: Bombeo | null, ya: { sinDato: boolean; unidadesConocidas: number }): boolean {
-  return !!pedido && ya.sinDato && pedido.unidades - ya.unidadesConocidas > 0.001
-}
-
-export const MSJ_BOMBA_SIN_DATO = "La bomba no se remitió: un remito anterior no tiene el dato del bombeo. Revisalo a mano."
 
 /** ¿Cambia el bombeo? (con la tolerancia de las cantidades de Zomatik). */
 export function bombeoDistinto(a: Partial<Bombeo> | null | undefined, b: Partial<Bombeo> | null | undefined, tol = 0.001): boolean {
@@ -276,11 +228,6 @@ export function textoBombeoNp(b: Bombeo): string {
   return [b.m3 > 0 ? `${textoNum(b.m3)} m³ bombeados` : null, b.unidades > 0 ? textoBombas(b.unidades) : null].filter(Boolean).join(" + ")
 }
 
-/** Para los avisos del remito: "8 m³ bombeados" / "1 bomba de arrastre". */
-export function textoServicio(clave: ClaveServicio, cantidad: number): string {
-  return clave === "bombeo_m3" ? `${textoNum(cantidad)} m³ bombeados` : textoBombas(cantidad)
-}
-
 /** Unidad corta del renglón ("m³" o "bombas"), para los avisos con cantidades. */
 export const unidadServicio = (clave: ClaveServicio) => (clave === "bombeo_m3" ? "m³" : "bombas")
 
@@ -291,14 +238,14 @@ export const MSJ_NP_SIN_BOMBEO = "La NP de este pedido no tiene el bombeo: agreg
 /**
  * ¿Mostrar el aviso de la NP sin bombeo? Con la llave del bombeo de la planta, un pedido que lleva bombeo y NP suyas ya
  * en Zomatik sin ningún renglón de bombeo del sistema (NP con saldo, de antes de prender la llave o que no se pudo
- * editar). Si alguna NP del pedido tiene bombeo (el pedido repartido en dos NP), no avisa: lo controla el remito. Las NP
+ * editar). Si alguna NP del pedido tiene bombeo (el pedido repartido en dos NP), no avisa. Las NP
  * traídas de Zomatik no cuentan (sus renglones no se conocen).
  */
 export function npSinBombeo(estado: { bombeo?: boolean; nps?: { estado: string; traida?: boolean; bombeo_m3?: number | null; bomba_unidades?: number | null }[] } | null | undefined, pedido: PedidoBombeo | null | undefined): boolean {
   const b = bombeoDelPedido(pedido)
   if (!estado?.bombeo || !b || !(b.m3 > 0 || b.unidades > 0)) return false
   // Una NP traída de Zomatik puede tener el bombeo que cargó el vendedor (el sistema no lo sabe): no se avisa por ella;
-  // si le falta, lo avisa el remito
+  // si le falta, se ve al remitir el bombeo
   const ok = (estado.nps || []).filter((x) => x.estado === "ok" && !x.traida)
   return ok.length > 0 && !ok.some((x) => Number(x.bombeo_m3) > 0 || Number(x.bomba_unidades) > 0)
 }

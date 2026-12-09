@@ -32,7 +32,6 @@ import type { NavegadorNp, RespuestaNav } from "@/lib/zomatik/np-robot"
 import { MSJ_NP_NO_AJUSTADA, comprobantesDeNp } from "@/lib/zomatik/ajuste"
 import { msjFibraFueraDeTope } from "@/lib/zomatik/np"
 import { FIBRA_MAX_KG_M3, fibraValida } from "@/lib/fibra"
-import { unidadServicio, type ClaveServicio } from "@/lib/bombeo"
 
 /** Solo la arma z1-servidor.ts después de leer `zomatik_np_config.remitir_activo = true` (y la NP prendida). */
 export type LlaveZ1 = { readonly remitir: true; readonly plantId: string }
@@ -64,12 +63,6 @@ export type ResultadoZ1 = {
   fibraKg?: number | null
   /** Remito con fibra: lo que no se pudo remitir de la fibra y por qué (para Actividad y el aviso). El remito salió igual. */
   fibraAviso?: string | null
-  /** Remito con bombeo (spec 2026-12-02): lo que fue en cada renglón de bombeo (0 = no fue) */
-  servicios?: { clave: ClaveServicio; cantidad: number }[]
-  /** Remito con bombeo: lo que no se pudo remitir del bombeo y por qué (sin montos). El remito salió igual. */
-  serviciosAviso?: string | null
-  /** El bombeo no fue porque la NP no tiene alguno de sus renglones (para el título del aviso). */
-  serviciosSinRenglon?: boolean
 }
 
 export type OpcionesZ1 = {
@@ -499,48 +492,6 @@ export type DatosRemito = {
    * pendiente, sin stock, fuera del tope o la NP sin fibra) no frena el remito del hormigón: va en `fibraAviso`.
    */
   fibra?: { codigo: number; nombre: string; kg: number } | null
-  /**
-   * Bombeo (spec 2026-12-02, 6.6; solo con la llave del bombeo y un pedido con bomba de arrastre de Rebucret): lo que va
-   * en este remito de m3 BOMBEADOS y de BOMBA DE ARRASTRE (`bombeoDelRemito`). Va en esos renglones de la NP (cualquier
-   * NP que los tenga), hasta lo pendiente. Lo que no se puede remitir no frena el hormigón: va en `serviciosAviso`.
-   */
-  servicios?: { clave: ClaveServicio; codigo: number; nombre: string; cantidad: number }[] | null
-}
-
-/** Un renglón que no es el hormigón en el remito (fibra o bombeo) y cómo se nombra en los avisos (sin montos). */
-type ExtraRemito = {
-  nombre: string
-  cantidad: number
-  /** "kg", "m³", "bombas" */
-  unidad: string
-  /** "los 6,4 kg de fibra" */
-  sinLos: (c: string) => string
-  /** "Se cargaron 6,4 kg de MACRO FIBRA" */
-  lleva: (c: string) => string
-  /** "Remitila (y facturala)" / "Remitilo (y facturalo)" y "Remitila" / "Remitilo" */
-  remitirFacturar: string
-  remitir: string
-}
-
-/**
- * Cuánto va de un renglón extra (fibra o bombeo) en el remito y, si no va todo, por qué (sin montos). Nunca frena: el
- * hormigón se remite igual. Sin el renglón en la NP (o repetido): no va. Más que lo pendiente: va lo pendiente. Con
- * control de stock y sin stock (salvo el depósito 99): no va.
- */
-function cantidadDelRemito(items: { pendiente: number | null; stock: number | null; sinControlStock: boolean }[], x: ExtraRemito, deposito: number): { cantidad: number; item: number | null; aviso: string | null } {
-  const q = Math.round(Number(x.cantidad) * 1000) / 1000
-  const t = (n: number) => cantidadTexto(n).replace(".", ",")
-  if (!(q > 0)) return { cantidad: 0, item: null, aviso: null }
-  if (items.length !== 1) return { cantidad: 0, item: null, aviso: `La NP no tiene el renglón de ${x.nombre}: el remito salió sin ${x.sinLos(t(q))}. ${x.remitirFacturar} a mano en Zomatik.` }
-  const it = items[0]
-  const pend = it.pendiente ?? 0
-  let va = Math.min(q, Math.round(pend * 1000) / 1000)
-  let aviso: string | null = va < q - 0.001 ? `${x.lleva(t(q))} y a la NP le quedaban ${t(pend)} ${x.unidad}: faltan ${t(q - va)} ${x.unidad} por remitir (NP adicional a mano en Zomatik).` : null
-  if (va > 0 && !it.sinControlStock && deposito !== 99 && (it.stock === null || va > it.stock + 0.001)) {
-    aviso = `No hay stock de ${x.nombre} en el depósito de Zomatik (${it.stock ?? "?"} ${x.unidad}): el remito salió sin ${x.sinLos(t(q))}. ${x.remitir} a mano.`
-    va = 0
-  }
-  return { cantidad: Math.max(0, va), item: 0, aviso }
 }
 
 /**
@@ -549,24 +500,18 @@ function cantidadDelRemito(items: { pendiente: number | null; stock: number | nu
  */
 export function fibraDelRemito(items: { pendiente: number | null; stock: number | null; sinControlStock: boolean }[], f: { nombre: string; kg: number }, m3: number, deposito: number): { kg: number; item: number | null; aviso: string | null } {
   const kg = Math.round(Number(f.kg) * 1000) / 1000
-  if (kg > 0 && items.length === 1 && m3 > 0 && !fibraValida(kg / m3)) return { kg: 0, item: null, aviso: `${msjFibraFueraDeTope(kg / m3, FIBRA_MAX_KG_M3)} El remito salió sin la fibra: corregila en el historial y remitila a mano.` }
-  const r = cantidadDelRemito(items, {
-    nombre: f.nombre, cantidad: kg, unidad: "kg", sinLos: (c) => `los ${c} kg de fibra`, lleva: (c) => `Se cargaron ${c} kg de ${f.nombre}`,
-    remitirFacturar: "Remitila (y facturala)", remitir: "Remitila",
-  }, deposito)
-  return { kg: r.cantidad, item: r.item, aviso: r.aviso }
-}
-
-/**
- * Cuánto va de un renglón de bombeo en el remito (spec 2026-12-02, 6.6) y, si no va todo, por qué (sin montos). Nunca
- * frena el hormigón (D8).
- */
-export function servicioDelRemito(items: { pendiente: number | null; stock: number | null; sinControlStock: boolean }[], s: { clave: ClaveServicio; nombre: string; cantidad: number }, deposito: number): { cantidad: number; item: number | null; aviso: string | null } {
-  return cantidadDelRemito(items, {
-    nombre: s.nombre, cantidad: s.cantidad, unidad: unidadServicio(s.clave),
-    sinLos: (c) => (s.clave === "bombeo_m3" ? `los ${c} m³ bombeados` : c === "1" ? "la bomba de arrastre" : `las ${c} bombas de arrastre`), lleva: (c) => `Van ${c} ${unidadServicio(s.clave)} de ${s.nombre}`,
-    remitirFacturar: "Remitilo (y facturalo)", remitir: "Remitilo",
-  }, deposito)
+  if (!(kg > 0)) return { kg: 0, item: null, aviso: null }
+  if (items.length !== 1) return { kg: 0, item: null, aviso: `La NP no tiene el renglón de ${f.nombre}: el remito salió sin los ${cantidadTexto(kg).replace(".", ",")} kg de fibra. Remitila (y facturala) a mano en Zomatik.` }
+  if (m3 > 0 && !fibraValida(kg / m3)) return { kg: 0, item: null, aviso: `${msjFibraFueraDeTope(kg / m3, FIBRA_MAX_KG_M3)} El remito salió sin la fibra: corregila en el historial y remitila a mano.` }
+  const it = items[0]
+  const pend = it.pendiente ?? 0
+  let va = Math.min(kg, Math.round(pend * 1000) / 1000)
+  let aviso: string | null = va < kg - 0.001 ? `Se cargaron ${cantidadTexto(kg).replace(".", ",")} kg de ${f.nombre} y a la NP le quedaban ${cantidadTexto(pend).replace(".", ",")} kg: faltan ${cantidadTexto(kg - va).replace(".", ",")} kg por remitir (NP adicional a mano en Zomatik).` : null
+  if (va > 0 && !it.sinControlStock && deposito !== 99 && (it.stock === null || va > it.stock + 0.001)) {
+    aviso = `No hay stock de ${f.nombre} en el depósito de Zomatik (${it.stock ?? "?"} kg): el remito salió sin los ${cantidadTexto(kg).replace(".", ",")} kg de fibra. Remitila a mano.`
+    va = 0
+  }
+  return { kg: Math.max(0, va), item: 0, aviso }
 }
 
 /** Tope de páginas del paginado de remitos (si hay más, se frena sin grabar). */
@@ -782,21 +727,8 @@ export async function generarRemito(nav: NavegadorNp, d: DatosRemito, o: Opcione
     const itemsFibra = d.fibra ? items.filter((x) => x !== it && esItemDe(x, { codigo: d.fibra!.codigo, nombre: d.fibra!.nombre })) : []
     const fibra = d.fibra ? fibraDelRemito(itemsFibra, d.fibra, d.m3, d.deposito) : null
     const itFibra = fibra && fibra.item !== null && fibra.kg > 0 ? itemsFibra[fibra.item] : null
-    // Bombeo (spec 2026-12-02, 6.6): lo de este remito en cada renglón de bombeo de la NP, hasta lo pendiente
-    const bombeo = (d.servicios || []).map((s) => {
-      const its = items.filter((x) => x !== it && x !== itFibra && esItemDe(x, { codigo: s.codigo, nombre: s.nombre }))
-      const r = servicioDelRemito(its, s, d.deposito)
-      return { s, r, sinRenglon: s.cantidad > 0 && its.length !== 1, item: r.item !== null && r.cantidad > 0 ? its[r.item] : null }
-    })
-    const cantDe = (x: (typeof items)[number]) => {
-      if (x === it) return cantidadTexto(d.m3)
-      if (x === itFibra) return cantidadTexto(fibra!.kg)
-      const b = bombeo.find((e) => e.item === x)
-      return b ? cantidadTexto(b.r.cantidad) : "0"
-    }
-    // "Continuar" precarga TODO lo pendiente: el renglón del artículo va con los m³ del día, la fibra con sus kg, el
-    // bombeo con lo suyo y todos los demás en 0
-    const renglones = items.flatMap((x) => x.campos.map((c) => (c.nombre.toLowerCase() === `cantidad${x.id}` ? { nombre: c.nombre, valor: cantDe(x) } : c)))
+    // "Continuar" precarga TODO lo pendiente: el renglón del artículo va con los m³ del día, la fibra con sus kg y todos los demás en 0
+    const renglones = items.flatMap((x) => x.campos.map((c) => (c.nombre.toLowerCase() === `cantidad${x.id}` ? { nombre: c.nombre, valor: x === it ? cantidadTexto(d.m3) : x === itFibra ? cantidadTexto(fibra!.kg) : "0" } : c)))
     const nombresItems = new Set([...renglones, ...camposSueltosRemito(man.html)].map((c) => c.nombre))
     const base = conValores(f.orden.filter((c: CampoForm) => !nombresItems.has(c.nombre)), valores)
     const todos = [...base, ...camposSueltosRemito(man.html), ...renglones]
@@ -807,11 +739,7 @@ export async function generarRemito(nav: NavegadorNp, d: DatosRemito, o: Opcione
 
     await marcar("verificar_remito")
     const x = await remitoPorNumero(nav, numero, d.marca, d.fecha, o.hoy, azar)
-    const avisosBombeo = bombeo.map((b) => b.r.aviso).filter(Boolean)
-    const conFibra = {
-      ...(fibra ? { fibraKg: itFibra ? fibra.kg : 0, fibraAviso: fibra.aviso } : {}),
-      ...(bombeo.length ? { servicios: bombeo.map((b) => ({ clave: b.s.clave, cantidad: b.item ? b.r.cantidad : 0 })), serviciosAviso: avisosBombeo.length ? avisosBombeo.join(" ") : null, serviciosSinRenglon: bombeo.some((b) => b.sinRenglon) } : {}),
-    }
+    const conFibra = fibra ? { fibraKg: itFibra ? fibra.kg : 0, fibraAviso: fibra.aviso } : {}
     if (x?.de === "nuestro") return { estado: "ok", mensaje: null, numero: `${pref} ${numero}`, codigo: x.codigo, paso: "verificar_remito", grabado: true, ...conFibra }
     if (!x && no) return { estado: "error", mensaje: `Zomatik no aceptó el remito: ${no}`, paso: "grabar_remito", recorte: recorte(g.html) }
     return { estado: "revisar", mensaje: x ? `El remito ${pref} ${numero} existe pero ${x.de === "ilegible" ? "no se pudo leer" : "sin la marca"}: revisalo en Zomatik.` : `Zomatik grabó pero el remito ${pref} ${numero} no aparece. Revisalo en Zomatik.`, paso: "verificar_remito", grabado: true, recorte: recorte(g.html) }

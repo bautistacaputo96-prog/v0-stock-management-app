@@ -1,5 +1,8 @@
 # Bombeo en la NP de Zomatik (02/12/2026)
 
+> **09/12: sin 6.6** (lo remite «Remitir bombeo», D4 de `2026-12-08-remitir-bombeo`). **La pluma va a la NP**: ver
+> `2026-12-09-np-sp-bombeo`.
+
 Rama `feat/bombeo-np` (sale de `origin/main` 421e9d9). Migración `supabase/migrations/202612021200_bombeo_np.sql`
 **sin aplicar** (sección 9). Todo lo del robot queda detrás de una llave **apagada** (`zomatik_np_config.bombeo_activo`).
 Mismo camino que la fibra (`docs/specs/2026-11-25-fibra-en-np.md`): leela antes de arrancar.
@@ -157,18 +160,18 @@ segunda fila **solo con "Rebucret la contrata"**:
   edición igual que con la fibra (`edicionesPorFibra` pasa a cubrir fibra **o** bombeo).
 - A una NP sin renglones de bombeo **no se le agregan** (el robot del ajuste no agrega artículos): ver 6.7.
 
-### 6.6 Remito — con la llave
+### ~~6.6 Remito — con la llave~~ (se saca el 09/12)
 
-- Con un pedido que lleva bombeo: en los pendientes de la NP, el renglón de m³ BOMBEADOS va con los m³ de
+- ~~Con un pedido que lleva bombeo: en los pendientes de la NP, el renglón de m³ BOMBEADOS va con los m³ de
   `bombeoDelRemito` y el de BOMBA DE ARRASTRE con las unidades; el hormigón y la fibra como hoy; lo demás en 0. Se guarda
-  en `zomatik_remitos.bombeo_m3` / `bomba_unidades` (0 si no fue).
-- Vale para **cualquier NP** que tenga esos renglones: nueva, de proyecto o **traída de Zomatik** (la NP de un vendedor
-  para varios días: cada pedido remite lo suyo, hasta el pendiente).
-- Pedido **sin** bombeo: los renglones de bombeo van en 0, como hoy (sin aviso).
-- Nunca frena el remito del hormigón (D8). Sale sin el bombeo, con aviso una vez por NP, si: la NP no tiene el renglón
+  en `zomatik_remitos.bombeo_m3` / `bomba_unidades` (0 si no fue).~~
+- ~~Vale para **cualquier NP** que tenga esos renglones: nueva, de proyecto o **traída de Zomatik** (la NP de un vendedor
+  para varios días: cada pedido remite lo suyo, hasta el pendiente).~~
+- ~~Pedido **sin** bombeo: los renglones de bombeo van en 0, como hoy (sin aviso).~~
+- ~~Nunca frena el remito del hormigón (D8). Sale sin el bombeo, con aviso una vez por NP, si: la NP no tiene el renglón
   (o lo tiene repetido), el artículo controla stock y no hay (`deposito ≠ 99`, como la fibra), o lo cargado supera lo
-  pendiente (va lo pendiente: *"faltan X m³ bombeados por remitir (NP adicional a mano)"*).
-- El remito impreso (PDF) y la OF **no cambian**: el bombeo es un servicio, no se fabrica.
+  pendiente (va lo pendiente: *"faltan X m³ bombeados por remitir (NP adicional a mano)"*).~~
+- ~~El remito impreso (PDF) y la OF **no cambian**: el bombeo es un servicio, no se fabrica.~~
 
 ### 6.7 Pedido con bombeo y NP sin bombeo — con la llave
 
@@ -187,7 +190,7 @@ sale). En NP de proyecto: *"con el precio del proyecto (el proyecto tiene que te
 
 ## 7. Fuera de alcance
 
-- **Bomba pluma** en la NP (no se sabe cómo se cobra): el tipo se guarda, nada más.
+- ~~**Bomba pluma** en la NP (no se sabe cómo se cobra): el tipo se guarda, nada más.~~ (09/12: va a la NP)
 - Bomba que trae el cliente: nada a la NP (S1).
 - Precio del bombeo a mano en el pedido.
 - Agregar renglones de bombeo a una NP que ya existe sin ellos (NP con saldo, traída): solo el aviso (6.7).
@@ -356,7 +359,7 @@ UPDATE zomatik_np_config SET bombeo_activo = true, bombeo_desde = now() WHERE pl
 
 ## 12. Pendiente (para después)
 
-- **Bomba pluma**: cómo se cobra (por unidad, por hora, por m³) y si va a la NP con 10099001.
+- ~~**Bomba pluma**: cómo se cobra (por unidad, por hora, por m³) y si va a la NP con 10099001.~~ (08/12: por unidad, como la de arrastre; va a la NP)
 - Aviso de bomba cobrada dos veces el mismo día en la misma obra.
 - Avisar cuando la NP trae bombeo y el pedido no lo marca.
 

@@ -40,7 +40,7 @@ import { candidatosAvisoNp, motivoDescarteValido, npsQueFrenan } from "@/lib/zom
 import { disponibleCon, msjActividadNuevo, msjActividadViejo, msjNoSePudoPasar, reservaViejaDe, type PedidoViejo, type ReservaVieja } from "@/lib/zomatik/np-reservada"
 import { MSJ_SIN_PROGRAMAR, fechaParaZomatik, type DatosSinProgramarPublico } from "@/lib/zomatik/sin-programar"
 import { datosParaRobotSinProgramar, datosSinProgramar, haySinProgramar, refSinProgramar, rehacerSinProgramar } from "@/lib/zomatik/sin-programar-servidor"
-import { bombeoDelPedido, bombeoParaNp, bombeoYaRemitido, objetivoBombeo, textoBombas, textoNum, type Bombeo, type ClaveServicio, type PedidoBombeo } from "@/lib/bombeo"
+import { bombeoDelPedido, bombeoParaNp, objetivoBombeo, textoBombas, textoNum, type Bombeo, type ClaveServicio, type PedidoBombeo } from "@/lib/bombeo"
 
 type SB = ReturnType<typeof sbServicio>
 
@@ -1873,25 +1873,8 @@ export async function bombeoDeLaNp(sb: SB, np: { id: string; plant_id?: string |
 }
 
 /**
- * Los remitos grabados contra una NP o de un pedido (como `remitidoNp`): m³ bombeados y bombas que llevaron.
- * `conservador` (para el próximo remito del pedido, 6.6): con `bombeoYaRemitido`, un remito del que no se sabe qué
- * bombeo llevó (un corte, uno hecho a mano) cuenta como que llevó todo, así la bomba nunca se manda dos veces. Sin él
- * (piso del ajuste / la edición), solo lo que se sabe.
- */
-export async function bombeoRemitido(sb: SB, campo: "np_id" | "scheduled_dispatch_id", id: string, sinRemito?: string, conservador = false): Promise<Bombeo & { sinDato?: boolean; unidadesConocidas?: number }> {
-  const { data, error } = await sb.from("zomatik_remitos").select("id, estado, remito_estado, paso, m3, bombeo_m3, bomba_unidades").eq(campo, id).neq("estado", "anulado")
-  if (error) throw error
-  type F = { id: string; estado: string | null; remito_estado: string | null; paso: string | null; m3: number | string | null; bombeo_m3: number | string | null; bomba_unidades: number | string | null }
-  const contado = (r: F) => r.remito_estado === "ok" || (r.estado !== "error" && PASOS_REMITO_GRABADO.includes(r.paso || ""))
-  const todas = ((data as F[]) || []).filter((r) => r.id !== sinRemito)
-  if (conservador) return bombeoYaRemitido(todas.map((r) => ({ m3: r.m3, bombeo_m3: r.bombeo_m3, bomba_unidades: r.bomba_unidades, contado: contado(r), aMano: r.remito_estado === "a_mano" })))
-  const filas = todas.filter(contado)
-  return { m3: filas.reduce((t, r) => t + (Number(r.bombeo_m3) || 0), 0), unidades: filas.reduce((t, r) => t + (Number(r.bomba_unidades) || 0), 0) }
-}
-
-/**
  * El bombeo para el robot del ajuste / la edición (`DatosAjuste.servicios`, 6.5). Con bombeo nuestro en la NP, el
- * objetivo (`objetivoBombeo`: lo del pedido para esta NP, nunca menos de lo remitido contra ella); con renglones que el
+ * objetivo (`objetivoBombeo`: lo del pedido para esta NP; lo remitido es 0, D11 de 2026-12-09); con renglones que el
  * sistema no puso (NP traída o de antes), objetivo null: el bombeo no se toca. Si no se puede calcular, no se toca.
  */
 export async function bombeoParaAjuste(sb: SB, np: { id: string; plant_id?: string | null }, o: { pedidoId: string | null; m3Objetivo: number }): Promise<ServicioAjuste[] | null> {
@@ -1903,8 +1886,9 @@ export async function bombeoParaAjuste(sb: SB, np: { id: string; plant_id?: stri
   ]
   if (!b.nuestro || !o.pedidoId) return sin(null)
   try {
-    const [pedido, otras, remitido] = await Promise.all([bombeoDePedido(sb, o.pedidoId), bombeoOtrasNp(sb, o.pedidoId, np.id), bombeoRemitido(sb, "np_id", np.id)])
-    return sin(objetivoBombeo({ pedido, m3Objetivo: o.m3Objetivo, otras, remitido }))
+    // Lo remitido del bombeo = 0 (D11 de 2026-12-09): el remito de Z1 no lleva bombeo; lo remite «Remitir bombeo»
+    const [pedido, otras] = await Promise.all([bombeoDePedido(sb, o.pedidoId), bombeoOtrasNp(sb, o.pedidoId, np.id)])
+    return sin(objetivoBombeo({ pedido, m3Objetivo: o.m3Objetivo, otras }))
   } catch (e) {
     console.error("[zomatik-np] bombeo para ajustar", np.id, (e as Error)?.message)
     return sin(null)
@@ -2142,26 +2126,9 @@ export async function avisarFibraNp(sb: SB, avisar: AvisarFn, o: AvisoNp): Promi
   return avisarUnaVezNp(sb, avisar, o, "fibra_aviso_at", "fibra")
 }
 
-/**
- * Lo mismo para el bombeo (spec 2026-12-02): una sola vez por NP. Sin `motivo` (el renglón que falta o no entra, el
- * ajuste o la edición), con `zomatik_np.bombeo_aviso_at`. Con `motivo` (otro problema distinto, que no tiene que quedar
- * tapado por aquel): una vez por NP y motivo, con la marca `AvisoBombeo` = "<motivo>:<NP>" en Actividad (sin columna nueva).
- */
-export async function avisarBombeoNp(sb: SB, avisar: AvisarFn, o: AvisoNp, motivo?: "calculo" | "bomba_sin_dato"): Promise<boolean> {
-  if (!motivo) return avisarUnaVezNp(sb, avisar, o, "bombeo_aviso_at", "bombeo")
-  try {
-    const clave = `${motivo}:${o.npId}`
-    const { data, error } = await sb.from("activity_log").select("id").eq("entity", "zomatik_np").eq("details->>AvisoBombeo", clave).limit(1)
-    if (error || ((data as unknown[]) || []).length) return false
-    const ref = `Pedido ${(o.pedidoId || "").slice(0, 8)}`
-    await actividadNp(sb, { usuario: o.usuario, pedidoId: o.pedidoId, plantId: o.plantId, referencia: ref, detalle: { "Qué pasó": o.titulo, Mensaje: o.mensaje, NP: o.numero, Marca: o.marca, AvisoBombeo: clave } })
-    const r = await avisar(sb, `${o.titulo} · ${o.numero || ref}`, [ref, o.mensaje, ...(o.lineas || []), `NP: ${o.numero || "?"}`, `Marca: ${o.marca}`, "Este aviso llega una sola vez por NP."])
-    if (!r.enviado) console.error("[zomatik-np] aviso del bombeo:", r.motivo)
-    return true
-  } catch (e) {
-    console.error("[zomatik-np] aviso del bombeo", o.npId, (e as Error)?.message)
-    return false
-  }
+/** Lo mismo para el bombeo (spec 2026-12-02): una sola vez por NP, con `zomatik_np.bombeo_aviso_at`. Nunca corta. */
+export async function avisarBombeoNp(sb: SB, avisar: AvisarFn, o: AvisoNp): Promise<boolean> {
+  return avisarUnaVezNp(sb, avisar, o, "bombeo_aviso_at", "bombeo")
 }
 
 /** Actividad y mail a Bautista UNA sola vez por NP: se marca `columna` (si estaba vacía) antes de avisar. Nunca corta. */

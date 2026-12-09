@@ -283,7 +283,7 @@ async function trabajarEdicion(sb: SB, lista: FilaEdicionDB, c: Ctx): Promise<{ 
     const m3Np = Number(np.m3)
     // La fibra de la NP (spec 2026-11-25, 3.5): la real cargada contra la NP más la dosificación de ahora por lo que falta
     let fibra: FibraAjuste | null = null
-    // El bombeo de la NP (spec 2026-12-02, 6.5): lo bombeado del pedido para esta NP, nunca menos de lo remitido
+    // El bombeo de la NP (spec 2026-12-02, 6.5): lo bombeado del pedido para esta NP
     let bombeo: ServicioAjuste[] | null = null
 
     if (!cortado) {

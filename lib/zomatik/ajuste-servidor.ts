@@ -542,7 +542,7 @@ export async function trabajarAjustes(sb: SB, ajustes: AjusteDB[], o: { usuario:
       const m3Np = Number(d.np.m3)
       // La fibra de la NP (spec 2026-11-25, 3.5): la real del pedido contra esta NP (nunca menos de lo remitido)
       let fib: FibraAjuste | null = cortado ? await fibraParaAjuste(sb, d.np, { pedidoId: a.scheduled_dispatch_id, m3Objetivo: objetivo, m3Despachado: despachado }) : null
-      // El bombeo de la NP (spec 2026-12-02, 6.5): lo bombeado del pedido para esta NP (nunca menos de lo remitido)
+      // El bombeo de la NP (spec 2026-12-02, 6.5): lo bombeado del pedido para esta NP
       let bom: ServicioAjuste[] | null = cortado ? await bombeoParaAjuste(sb, d.np, { pedidoId: a.scheduled_dispatch_id, m3Objetivo: objetivo }) : null
       if (!cortado) {
         // El plan de ahora (un despacho pudo cambiar desde que se armó): solo si todavía no hubo un Grabar
