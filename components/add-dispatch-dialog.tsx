@@ -82,6 +82,8 @@ type Material = {
 type ManualMaterialEntry = {
   material_id: string
   quantity_kg: number
+  /** Lo tipeado en toneladas (09/12: se cargaban t en el campo de kg); quantity_kg = t × 1000 */
+  t: string
 }
 
 interface AddDispatchDialogProps {
@@ -354,6 +356,18 @@ export function AddDispatchDialog({
           setLoading(false)
           return
         }
+        // Toneladas: cada renglón con material y t > 0; más de MAX_T_SALIDA es casi seguro un error de unidad
+        const malT = manualMaterials.find((m) => !m.material_id || !(toneladasTipeadas(m.t)! > 0))
+        if (malT) {
+          toast.error("Elegí el material y poné las toneladas (por ejemplo 28,5)")
+          setLoading(false)
+          return
+        }
+        if (manualMaterials.some((m) => (toneladasTipeadas(m.t) as number) > MAX_T_SALIDA)) {
+          toast.error(`Más de ${MAX_T_SALIDA} t en una salida: revisá que sean toneladas, no kg`)
+          setLoading(false)
+          return
+        }
 
         // Salida manual de materiales (sin despacho), en una sola transacción de la base.
         // Cada material se descuenta del stock de la planta elegida.
@@ -534,7 +548,7 @@ export function AddDispatchDialog({
   }
 
   const addManualMaterial = () => {
-    setManualMaterials([...manualMaterials, { material_id: "", quantity_kg: 0 }])
+    setManualMaterials([...manualMaterials, { material_id: "", quantity_kg: 0, t: "" }])
   }
 
   const updateManualMaterial = (index: number, field: keyof ManualMaterialEntry, value: string | number) => {
@@ -588,7 +602,7 @@ export function AddDispatchDialog({
                       setTonsArido({})
                     }
                     if (checked) {
-                      setManualMaterials([{ material_id: "", quantity_kg: 0 }])
+                      setManualMaterials([{ material_id: "", quantity_kg: 0, t: "" }])
                       setFormData({
                         ...formData,
                         client_id: "",
@@ -628,7 +642,7 @@ export function AddDispatchDialog({
             )}
             {isTestDispatch && (
               <p className="text-xs text-muted-foreground">
-                Elegí los áridos y los kg que salieron. No se crea un despacho de hormigón: solo se descuenta el stock.
+                Elegí los áridos y las toneladas que salieron. No se crea un despacho de hormigón: solo se descuenta el stock.
               </p>
             )}
 
@@ -765,15 +779,25 @@ export function AddDispatchDialog({
                       </Select>
                     </div>
                     <div className="grid gap-2">
-                      <Label>Cantidad (kg) *</Label>
+                      <Label>Cantidad (toneladas) *</Label>
                       <Input
-                        type="number"
-                        step="0.01"
-                        placeholder="0"
-                        value={item.quantity_kg || ""}
-                        onChange={(e) => updateManualMaterial(index, "quantity_kg", Number.parseFloat(e.target.value))}
+                        inputMode="decimal"
+                        placeholder="Ej: 28,5"
+                        value={item.t}
+                        onChange={(e) => {
+                          const updated = [...manualMaterials]
+                          const t = toneladasTipeadas(e.target.value)
+                          updated[index] = { ...updated[index], t: e.target.value, quantity_kg: t && t > 0 ? Math.round(t * 1000) : 0 }
+                          setManualMaterials(updated)
+                        }}
                         required
                       />
+                      {(() => {
+                        const t = toneladasTipeadas(item.t)
+                        if (t === null) return null
+                        if (!(t > 0)) return <p className="text-xs text-amber-600">Poné un número, por ejemplo 28,5</p>
+                        return <p className="text-xs text-muted-foreground">= {Math.round(t * 1000).toLocaleString("es-AR")} kg{t > MAX_T_SALIDA ? " · ¿seguro? revisá que sean toneladas" : ""}</p>
+                      })()}
                     </div>
                     <Button
                       type="button"
