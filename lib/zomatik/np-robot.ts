@@ -392,6 +392,18 @@ type ExtraNp = {
   proyectoPoco: (queda: number) => string
 }
 
+/**
+ * Los renglones de un artículo del bombeo en la NP (revisión del 09/12, O1): primero por el código configurado; solo si
+ * la NP no tiene ninguno con ese código, por el nombre (un proyecto puede tener otro artículo que se llama igual).
+ */
+export function renglonesDeServicio(rs: Renglon[], art: { codigo: number; nombre: string }): Renglon[] {
+  const porCodigo = art.codigo ? rs.filter((r) => esRenglonDe(r, { codigo: art.codigo })) : []
+  return porCodigo.length ? porCodigo : rs.filter((r) => esRenglonDe(r, art))
+}
+
+/** Los renglones de un renglón extra: la fibra como siempre (código o nombre); el bombeo, con `renglonesDeServicio`. */
+const renglonesDeExtra = (rs: Renglon[], x: ExtraNp) => (x.paso === "fibra" ? rs.filter((r) => esRenglonDe(r, x.art)) : renglonesDeServicio(rs, x.art))
+
 /** Los renglones extra de la NP, en orden: la fibra y después el bombeo (solo los que llevan cantidad). */
 function extrasDe(d: DatosNp): ExtraNp[] {
   const f = d.fibra
@@ -637,12 +649,12 @@ async function deProyecto(nav: NavegadorNp, d: DatosNp, o: OpcionesRobot, azar: 
   // error con el motivo. Si le queda menos que lo del pedido, también
   const extras = extrasDe(d)
   for (const x of extras) {
-    const del = rs.filter((r) => esRenglonDe(r, x.art))
+    const del = renglonesDeExtra(rs, x)
     if (del.length !== 1) throw dato(x.proyectoSin())
     const queda = numeroZomatik(del[0].cantidad)
     if (queda !== null && x.cantidad > queda + 0.001) return { estado: "error", mensaje: x.proyectoPoco(queda), paso: "continuar", disponible, reintentar: false }
   }
-  const extraDe = (r: Renglon) => extras.find((x) => esRenglonDe(r, x.art)) ?? null
+  const extraDe = (r: Renglon) => extras.find((x) => renglonesDeExtra(rs, x).includes(r)) ?? null
   const seQueda = (r: Renglon) => esRenglonDe(r, delPedido) || !!extraDe(r)
 
   // Los otros renglones del proyecto no van en la NP del día
@@ -653,11 +665,11 @@ async function deProyecto(nav: NavegadorNp, d: DatosNp, o: OpcionesRobot, azar: 
     rs = det.renglones
   }
   const elegido = rs.filter((r) => esRenglonDe(r, delPedido))
-  if (elegido.length !== 1 || extras.some((x) => rs.filter((r) => esRenglonDe(r, x.art)).length !== 1) || rs.length !== 1 + extras.length) throw formato("el detalle del proyecto quedó raro", det.html)
+  if (elegido.length !== 1 || extras.some((x) => renglonesDeExtra(rs, x).length !== 1) || rs.length !== 1 + extras.length) throw formato("el detalle del proyecto quedó raro", det.html)
   // El precio lo pone el proyecto: el renglón no se toca (solo se anota para mostrarlo)
   rs = rs.map((r) => (r === elegido[0] ? conCantidad(r, d.m3) : conCantidad(r, extraDe(r)!.cantidad)))
   const precioProyecto = numeroZomatik(elegido[0].costo)
-  const fibraProy = resultadoExtras(d, (x) => x.cantidad, (x) => numeroZomatik(rs.find((r) => esRenglonDe(r, x.art))?.costo ?? ""))
+  const fibraProy = resultadoExtras(d, (x) => x.cantidad, (x) => numeroZomatik(renglonesDeExtra(rs, x)[0]?.costo ?? ""))
 
   // El número: el campo trae el del PROYECTO (0001-00000030); el navegador lo pisa al cargar la página con
   // GetNumeroFactura() (_getnumerofactura.php con el comprobante del formulario). Grabado con el del proyecto, Zomatik
@@ -935,8 +947,12 @@ export type DatosAjuste = {
   servicios?: ServicioAjuste[] | null
 }
 
-/** Un renglón de bombeo de la NP para el ajuste / la edición. */
-export type ServicioAjuste = { clave: ClaveServicio; codigo: number; nombre: string; cantNp: number | null; objetivo: number | null }
+/**
+ * Un renglón de bombeo de la NP para el ajuste / la edición. `sinArticulo` (spec 2026-12-09): el pedido lo pide pero la
+ * planta no tiene ese artículo configurado (la pluma sin la migración): no se busca en la NP, solo sale el aviso de que
+ * la NP no lo tiene.
+ */
+export type ServicioAjuste = { clave: ClaveServicio; codigo: number; nombre: string; cantNp: number | null; objetivo: number | null; sinArticulo?: boolean }
 
 export type ResultadoAjusteNp = {
   /** con_factura = Zomatik no deja editar la NP (no se tocó o no aceptó el Grabar por la factura) */
@@ -1040,7 +1056,7 @@ export async function leerNpParaAjuste(nav: NavegadorNp, d: Pick<DatosAjuste, "c
   // artículo del bombeo; sin nada de eso, uno solo (como siempre)
   const artF = d.fibra ? { codigo: d.fibra.codigo, nombre: d.fibra.nombre } : null
   const fibras = artF ? leido.renglones.filter((x) => esRenglonDe(x, artF)) : []
-  const sv = (d.servicios || []).map((x) => ({ clave: x.clave, nombre: x.nombre, rs: leido.renglones.filter((r) => !fibras.includes(r) && esRenglonDe(r, { codigo: x.codigo, nombre: x.nombre })) }))
+  const sv = (d.servicios || []).map((x) => ({ clave: x.clave, nombre: x.nombre, rs: x.sinArticulo ? [] : renglonesDeServicio(leido.renglones.filter((r) => !fibras.includes(r)), x) }))
   const extras = [...fibras, ...sv.flatMap((x) => x.rs)]
   if (fibras.length > 1 || sv.some((x) => x.rs.length > 1) || leido.renglones.length !== 1 + extras.length) throw new Corte("revisar", `La NP tiene ${leido.renglones.length} renglones: no se toca. Revisala en Zomatik.`, false, html)
   const r = leido.renglones.find((x) => !extras.includes(x))!

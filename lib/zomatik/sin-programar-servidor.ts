@@ -40,7 +40,7 @@ export const faltaSinProgramar = (e: unknown) => /^(42P01|42703|42883|PGRST20[0-
 
 const MEMORIA_MS = 5 * 60_000
 let memoria: { valor: boolean; hasta: number } | null = null
-let memoriaBombeo: { valor: boolean; hasta: number } | null = null
+let memoriaBombeo: { hasta: number } | null = null
 /** Para las pruebas: olvida lo que se sabía de las migraciones. */
 export const olvidarSinProgramar = () => {
   memoria = null
@@ -61,18 +61,19 @@ export async function haySinProgramar(sb: SB): Promise<boolean> {
 }
 
 /**
- * ¿Están las columnas del bombeo en la tabla (migración 202612091200, spec 2026-12-09 7.2)? Se leen sin filas y se
- * recuerda 5 min (como `haySinProgramar`). Sin ellas (42703, PGRST204 o sin la tabla): false, la NP va sin bombeo.
+ * ¿Están las columnas del bombeo en la tabla (migración 202612091200, spec 2026-12-09 7.2)? Se leen sin filas. Solo se
+ * recuerda (5 min) que SÍ están: si no están (42703, PGRST204 o sin la tabla), se vuelve a mirar la próxima vez, así
+ * apenas se aplica la migración la NP sin programar ya guarda el bombeo. Sin ellas: false, la NP va sin bombeo.
  */
 export async function hayBombeoSinProgramar(sb: SB): Promise<boolean> {
-  if (memoriaBombeo && memoriaBombeo.hasta > Date.now()) return memoriaBombeo.valor
+  if (memoriaBombeo && memoriaBombeo.hasta > Date.now()) return true
   const { error } = await sb.from(TABLA).select("bomba_tipo").limit(0)
-  if (error && !faltaSinProgramar(error)) {
-    console.error("[zomatik-np] probar el bombeo de zomatik_np_sin_programar", (error as { message?: string })?.message)
+  if (error) {
+    if (!faltaSinProgramar(error)) console.error("[zomatik-np] probar el bombeo de zomatik_np_sin_programar", (error as { message?: string })?.message)
     return false
   }
-  memoriaBombeo = { valor: !error, hasta: Date.now() + MEMORIA_MS }
-  return !error
+  memoriaBombeo = { hasta: Date.now() + MEMORIA_MS }
+  return true
 }
 
 /** «NP sin programar abcd1234» (Actividad y mails). */

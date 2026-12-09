@@ -1958,7 +1958,11 @@ export async function bombeoParaAjuste(sb: SB, np: { id: string; plant_id?: stri
       { clave: "bomba_arrastre", art: b.arts.bomba_arrastre, cantNp: b.unidadesNp, q: objetivo?.unidades ?? 0 },
       ...(b.arts.bomba_pluma ? [{ clave: "bomba_pluma" as const, art: b.arts.bomba_pluma, cantNp: b.plumaNp, q: objetivo?.pluma ?? 0 }] : []),
     ]
-    return xs.map((x) => ({ clave: x.clave, ...x.art, cantNp: x.cantNp, objetivo: !objetivo || (x.cantNp === null && !(x.q > 0)) ? null : x.q }))
+    const out: ServicioAjuste[] = xs.map((x) => ({ clave: x.clave, ...x.art, cantNp: x.cantNp, objetivo: !objetivo || (x.cantNp === null && !(x.q > 0)) ? null : x.q }))
+    // El pedido pasó a pluma y la planta no tiene el artículo de la pluma (sin la migración): la pluma no se pone, pero
+    // sale el aviso de que la NP no la tiene (la de arrastre del sistema igual va a lo que pide el pedido)
+    if (!b.arts.bomba_pluma && objetivo && objetivo.pluma > 0) out.push({ clave: "bomba_pluma", codigo: 0, nombre: "BOMBA PLUMA", cantNp: null, objetivo: objetivo.pluma, sinArticulo: true })
+    return out
   }
   if (!b.nuestro || !o.pedidoId || b.sinProgramar) return sin(null)
   try {
@@ -2855,7 +2859,7 @@ export type EstadoPedidoNp = {
    * Las NP que usa el pedido (con los m³ que reserva de cada una, lo libre de la NP y si es traída de Zomatik). Con la
    * llave de la edición: si se puede editar cuando el pedido cambia y su última edición (spec 2026-11-18).
    */
-  nps: (FilaNpDB & { m3_uso: number; libre: number; traida: boolean; editable?: boolean; edicion?: EdicionNpEstado | null; fibra_kg?: number | null; bombeo_m3?: number | null; bomba_unidades?: number | null })[]
+  nps: (FilaNpDB & { m3_uso: number; libre: number; traida: boolean; editable?: boolean; edicion?: EdicionNpEstado | null; fibra_kg?: number | null; bombeo_m3?: number | null; bomba_unidades?: number | null; bomba_pluma_unidades?: number | null })[]
   /** El pedido está cancelado o completo: sus NP con saldo van a "NP con saldo". */
   cerrado: boolean
   excepcion: { autorizado_por: string; motivo_tipo: string; motivo: string | null } | null
@@ -2870,10 +2874,11 @@ export type EdicionNpEstado = {
   m3_np: number | null; m3_objetivo: number | null; m3_uso_objetivo: number | null
 }
 
-export async function estadoPedidos(ids: string[], sb: SB = sbServicio()): Promise<{ porPedido: Record<string, EstadoPedidoNp>; plantas: Record<string, { activo: boolean; modo: ModoNp; aviso_hasta: string | null; editar: boolean; bombeo?: boolean }> }> {
+export async function estadoPedidos(ids: string[], sb: SB = sbServicio()): Promise<{ porPedido: Record<string, EstadoPedidoNp>; plantas: Record<string, { activo: boolean; modo: ModoNp; aviso_hasta: string | null; editar: boolean; bombeo?: boolean; bombeo_pluma?: boolean }> }> {
   const plantas = await plantasNp(sb)
-  // `bombeo` solo con la llave del bombeo (así, sin ella, la respuesta es la de siempre)
-  const resumen = Object.fromEntries(Object.values(plantas).map((p) => [p.id, { activo: !!p.zomatik_np_activo, modo: modoDe(p), aviso_hasta: p.aviso_hasta ?? null, editar: !!llaveEdicion(p), ...(bombeoDe(p) ? { bombeo: true } : {}) }]))
+  // `bombeo` solo con la llave del bombeo (así, sin ella, la respuesta es la de siempre); `bombeo_pluma`, además con el
+  // artículo de la pluma (sin la migración de la pluma, la pluma no va a la NP)
+  const resumen = Object.fromEntries(Object.values(plantas).map((p) => [p.id, { activo: !!p.zomatik_np_activo, modo: modoDe(p), aviso_hasta: p.aviso_hasta ?? null, editar: !!llaveEdicion(p), ...(bombeoDe(p) ? { bombeo: true, ...(bombeoDe(p)!.plumaArticulo ? { bombeo_pluma: true } : {}) } : {}) }]))
   if (!ids.length || !Object.values(plantas).some((p) => p.zomatik_np_activo)) {
     return { porPedido: {}, plantas: resumen }
   }

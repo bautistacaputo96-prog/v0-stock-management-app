@@ -64,7 +64,7 @@ import {
   type AvisoHabitual, type CampoPrecarga, type PedidoHabitual,
 } from "@/lib/pedido-habitual"
 import { avisoRemitoPedido, tipoEsperado, type AvisoRemitoPedido, type NpDelPedido, type ProyectoObraRemito, type TipoRx } from "@/lib/remito-aviso"
-import { AYUDA_BOMBA_UNIDADES, bombeoDelPedido, bombeoParaGuardar, errorBombaUnidades, revisarBombaM3, faltanColumnasBombeo, m3BombeadosAlCambiar, numeroBomba, sinColumnasBombeo, textoBombeo, textoBombeoNp } from "@/lib/bombeo"
+import { AYUDA_BOMBA_UNIDADES, bombeoAdicional, bombeoDelPedido, bombeoParaGuardar, errorBombaUnidades, revisarBombaM3, faltanColumnasBombeo, m3BombeadosAlCambiar, numeroBomba, sinColumnasBombeo, textoBombeo, textoBombeoNp } from "@/lib/bombeo"
 
 type Plant = { id: string; name: string }
 /** Lo que la precarga no pisa si lo tocó la persona o lo trajo una NP: lo habitual y el bombeo (spec 2026-12-09, 7.4). */
@@ -324,6 +324,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   // Zomatik Z2: NP nueva o de un proyecto (la guarda el servidor al avisar el pedido)
   const NP_NUEVA: EleccionNp = { tipo: "nueva", proyecto_codigo: null, tope_m3: null }
   const [npEleccion, setNpEleccion] = useState<EleccionNp>(NP_NUEVA)
+  // La NP con saldo (o sin programar) elegida: para la línea «Va a la NP» del bombeo (lo que va a la NP adicional)
+  const [npSaldoElegida, setNpSaldoElegida] = useState<NpSaldo | null>(null)
   // Al editar: la elección guardada llega con el estado de la NP de ESE pedido (se pide aparte, máx. 5 s). Hasta que
   // llegue no se manda (no se pisa lo guardado). Guardar NUNCA espera esto: sin la lectura, se guarda sin la elección.
   const [npEleccionLista, setNpEleccionLista] = useState(true)
@@ -479,6 +481,17 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     // Fase 3: "" = según obra o cliente
     remito_tipo: "" as "" | "R" | "X",
   })
+  // La NP con saldo elegida en el pedido (solo con la llave del bombeo y bomba de Rebucret): su libre, para «Va a la NP
+  // adicional» (sus propias reservas, al editar, no cuentan)
+  const conLineaBombeo = isDialogOpen && npEleccion.tipo === "saldo" && !!npEleccion.np_id && !!form.client_id && form.metodo_descarga === "bomba" && form.bomba_la_pone === "rebucret" && !!np.plantas[form.plant_id]?.bombeo
+  useEffect(() => {
+    if (!conLineaBombeo) { setNpSaldoElegida(null); return }
+    let vivo = true
+    cargarNpSaldos({ clientId: form.client_id, pedidoId: editingDispatch?.id ?? null })
+      .then((xs) => { if (vivo) setNpSaldoElegida(xs.find((x) => x.id === npEleccion.np_id) ?? null) })
+      .catch(() => { if (vivo) setNpSaldoElegida(null) })
+    return () => { vivo = false }
+  }, [conLineaBombeo, npEleccion.np_id, form.client_id, editingDispatch?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Mapa de id de planta -> nombre, para mostrar referencia de planta en cada despacho
   const plantNameById = useMemo(() => {
@@ -2385,6 +2398,14 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                     const errM = revM && "error" in revM ? revM.error : null
                     const b = bombeoDelPedido({ metodo_descarga: "bomba", bomba_la_pone: "rebucret", bomba_tipo: form.bomba_tipo || null, bomba_unidades: numeroBomba(form.bomba_unidades), bomba_m3: numeroBomba(form.bomba_m3), quantity_m3: m3Ped })
                     const llaveBombeo = !!np.plantas[form.plant_id]?.bombeo
+                    // Con pluma y sin el artículo de la pluma (sin la migración): la pluma todavía no va a la NP
+                    const plumaNoVa = form.bomba_tipo === "pluma" && !np.plantas[form.plant_id]?.bombeo_pluma
+                    // Con una NP que ya existe (con saldo o sin programar), el bombeo no se le agrega: solo lo que va a la
+                    // NP adicional (si el pedido es más grande que lo libre). Sin saber lo libre, nada
+                    const sp = npSaldoElegida?.sin_programar
+                    const bSp = sp ? bombeoDelPedido({ ...sp, quantity_m3: sp.m3 }) : null
+                    const bVa = npEleccion.tipo !== "saldo" ? b
+                      : npSaldoElegida && npSaldoElegida.id === npEleccion.np_id ? bombeoAdicional({ pedido: b, m3Pedido: m3Ped, libre: npSaldoElegida.libre, deLaNp: bSp }) : null
                     return (
                       <div className="mt-2 space-y-1 border-t border-sky-200 pt-2">
                         <div className="grid gap-x-3 gap-y-2 md:grid-cols-3">
@@ -2431,8 +2452,9 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                           )}
                         </div>
                         {(errU || errM) && <p className="text-[12px] font-medium text-destructive">{errU || errM}</p>}
-                        {llaveBombeo && !errU && !errM && b && (b.m3 > 0 || b.unidades > 0 || b.pluma > 0) && (
-                          <p className="text-[11px] text-muted-foreground">Va a la NP: {textoBombeoNp(b)}.</p>
+                        {llaveBombeo && plumaNoVa && <p className="text-[11px] text-muted-foreground">La bomba pluma todavía no va a la NP.</p>}
+                        {llaveBombeo && !plumaNoVa && !errU && !errM && bVa && (bVa.m3 > 0 || bVa.unidades > 0 || bVa.pluma > 0) && (
+                          <p className="text-[11px] text-muted-foreground">{npEleccion.tipo === "saldo" ? "Va a la NP adicional" : "Va a la NP"}: {textoBombeoNp(bVa)}.</p>
                         )}
                       </div>
                     )

@@ -88,6 +88,21 @@ export function objetivoBombeo(o: { pedido: Bombeo | null; m3Objetivo: number; o
   return { m3: r3(Math.max(rem.m3, quiere.m3)), unidades: r2(Math.max(rem.unidades, quiere.unidades)), pluma: r2(Math.max(rem.pluma, quiere.pluma)) }
 }
 
+/**
+ * Lo que va a la NP ADICIONAL de un pedido que usa una NP que ya existe (con saldo o sin programar), para la línea «Va
+ * a la NP» del pedido: el pedido toma mín(libre, m³ del pedido) de esa NP y el resto va a una NP nueva. null si no hay
+ * NP adicional (el pedido solo usa la NP que ya existe: a esa no se le agrega el bombeo). `deLaNp`: el bombeo propio de
+ * una NP sin programar (D8 de 2026-12-09: cuenta como «otra NP», hasta lo que el pedido toma de ella).
+ */
+export function bombeoAdicional(o: { pedido: Bombeo | null; m3Pedido: number; libre: number; deLaNp?: Bombeo | null }): Bombeo | null {
+  if (!o.pedido) return null
+  const tomado = Math.max(0, Math.min(Number(o.libre) || 0, Number(o.m3Pedido) || 0))
+  const resto = r3((Number(o.m3Pedido) || 0) - tomado)
+  if (!(resto > 0.001)) return null
+  const otras = o.deLaNp ? [{ m3: Math.min(tomado, o.deLaNp.m3), unidades: o.deLaNp.unidades, pluma: o.deLaNp.pluma }] : []
+  return bombeoParaNp({ pedido: o.pedido, m3Np: resto, otras })
+}
+
 /** ¿Cambia el bombeo? (con la tolerancia de las cantidades de Zomatik). */
 export function bombeoDistinto(a: Partial<Bombeo> | null | undefined, b: Partial<Bombeo> | null | undefined, tol = 0.001): boolean {
   return (["m3", "unidades", "pluma"] as const).some((k) => Math.abs((Number(a?.[k]) || 0) - (Number(b?.[k]) || 0)) > tol)

@@ -51,7 +51,8 @@ export type EstadoPedidoNp = {
   eleccion: { tipo: TipoNp | "saldo"; proyecto_codigo: number | null; tope_m3: number | null; np_id: string | null } | null
 }
 /** `bombeo`: la llave del bombeo de la planta (spec 2026-12-02): el pedido dice qué va a la NP. */
-export type PlantaNpResumen = { activo: boolean; modo: ModoNp; aviso_hasta: string | null; editar?: boolean; bombeo?: boolean }
+/** `bombeo_pluma`: la planta tiene el artículo de la pluma (spec 2026-12-09; sin la migración, la pluma no va a la NP). */
+export type PlantaNpResumen = { activo: boolean; modo: ModoNp; aviso_hasta: string | null; editar?: boolean; bombeo?: boolean; bombeo_pluma?: boolean }
 export type EleccionNp = { tipo: TipoNp | "saldo"; proyecto_codigo: number | null; tope_m3: number | null; np_id?: string | null }
 
 /** Una NP del sistema con saldo (lista de Programación y opción "Traer NP de Zomatik"). */
