@@ -580,11 +580,15 @@ export function AddDispatchDialog({
                   className={cn(isTestDispatch && "border-white data-[state=checked]:bg-white data-[state=checked]:text-amber-600")}
                   onCheckedChange={(checked) => {
                     setIsTestDispatch(checked as boolean)
+                    // Despacho por árido = siempre ingreso manual de los áridos (09/12: el modo por fórmula se sacó)
+                    setIsManualEntry(checked as boolean)
                     if (!checked) {
-                      setIsManualEntry(false)
                       setManualMaterials([])
+                      setNpArido(null)
+                      setTonsArido({})
                     }
                     if (checked) {
+                      setManualMaterials([{ material_id: "", quantity_kg: 0 }])
                       setFormData({
                         ...formData,
                         client_id: "",
@@ -623,32 +627,9 @@ export function AddDispatchDialog({
               </div>
             )}
             {isTestDispatch && (
-              <div className="grid gap-3 p-4 border rounded-lg bg-muted/50">
-                <div className="flex items-center space-x-2">
-                  <Checkbox
-                    id="is_manual_entry"
-                    checked={isManualEntry}
-                    onCheckedChange={(checked) => {
-                      setIsManualEntry(checked as boolean)
-                      if (checked) {
-                        setManualMaterials([{ material_id: "", quantity_kg: 0 }])
-                      } else {
-                        setManualMaterials([])
-                        setNpArido(null)
-                        setTonsArido({})
-                      }
-                    }}
-                  />
-                  <Label htmlFor="is_manual_entry" className="font-medium cursor-pointer">
-                    Ingreso Manual
-                  </Label>
-                </div>
-                {isManualEntry && (
-                  <p className="text-xs text-muted-foreground">
-                    Ingrese las materias primas manualmente. No se creará un despacho, solo se descontará el stock.
-                  </p>
-                )}
-              </div>
+              <p className="text-xs text-muted-foreground">
+                Elegí los áridos y los kg que salieron. No se crea un despacho de hormigón: solo se descuenta el stock.
+              </p>
             )}
 
             {!(isTestDispatch && isManualEntry) && (
