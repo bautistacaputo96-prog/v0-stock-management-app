@@ -2276,3 +2276,13 @@ Spec: `docs/specs/2026-12-08-np-sin-programar.md`.
 - Programarla = usar NP con saldo, con todo precargado. Toma la fecha del pedido en el sistema.
 - Al terminar un pedido, su saldo NO se baja (salvo que quede menos de 1 m³): cambia la decisión 16 solo para estas NP.
 - Migración `202612081500_np_sin_programar.sql`; sin ella no hay botón ni sección y todo sigue igual.
+
+## 38. Bombeo en la NP: arrastre, pluma y NP sin programar (09/12/2026) — se suma a 27 y 37
+
+Specs: `docs/specs/2026-12-02-bombeo-en-np.md` (sin su 6.6) y `docs/specs/2026-12-09-np-sp-bombeo.md`.
+
+- El pedido y la NP sin programar dicen tipo de bomba (arrastre o pluma), bombas a cobrar y m³ bombeados.
+- Con la llave `bombeo_activo` de la planta, la NP sale con m³ BOMBEADOS (10099003) + BOMBA DE ARRASTRE (10099004) o
+  BOMBA PLUMA (10099001), a precio de lista (en la de proyecto, los del proyecto).
+- El remito de Z1 deja el bombeo en 0: lo remite «Remitir bombeo» (remito aparte).
+- El ajuste y la edición no tocan el bombeo de una NP sin programar.

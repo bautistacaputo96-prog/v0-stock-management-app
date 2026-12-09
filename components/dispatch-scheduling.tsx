@@ -50,7 +50,7 @@ import { MSJ_SIN_PROGRAMAR, precargaDeNp } from "@/lib/zomatik/sin-programar"
 import { NpPregunta, type ProyectoAlta } from "@/components/zomatik/np-pregunta"
 import { NpAlertaSaldo } from "@/components/zomatik/np-alerta-saldo"
 import { NpCancelarPregunta, npDespuesDeCancelar, npsEnZomatik, type DecisionNpCancelar } from "@/components/zomatik/np-cancelar"
-import { avisarNp, cargarNpSaldos, cargarNpSinProgramar, edicionesTrabadas, estadoNpDePedido, generarNpAhora, resolverEdicionNp, tieneEdicionPorHacer, useNp, usePasadaNp, type EdicionNp, type EleccionNp, type EstadoPedidoNp, type NpFila, type NpSaldo, type NpSinProgramar } from "@/lib/zomatik/np-cliente"
+import { avisarNp, cargarNpSaldos, cargarNpSinProgramar, edicionesTrabadas, estadoNpDePedido, generarNpAhora, resolverEdicionNp, tieneEdicionPorHacer, useNp, usePasadaNp, type EdicionNp, type EleccionNp, type EstadoPedidoNp, type NpFila, type NpSaldo, type NpSinProgramar, type BombeoSinProgramar } from "@/lib/zomatik/np-cliente"
 import { VincularCartel } from "@/components/zomatik/vincular-cartel"
 import { PRECIO_NP_VACIO, VIGENTES, comprobanteDeNumero, completarConNpTraida, esFaltaDeVinculo, fechaDelPedidoPorNp, precioParaEnviar, type PrecioNpForm } from "@/lib/zomatik/np"
 import { descarteCubre, msjNoGuardaHaySaldo, type BloqueoSaldo, type DescarteSaldoForm } from "@/lib/zomatik/np-aviso-saldo"
@@ -67,6 +67,8 @@ import { avisoRemitoPedido, tipoEsperado, type AvisoRemitoPedido, type NpDelPedi
 import { AYUDA_BOMBA_UNIDADES, bombeoDelPedido, bombeoParaGuardar, errorBombaUnidades, revisarBombaM3, faltanColumnasBombeo, m3BombeadosAlCambiar, numeroBomba, sinColumnasBombeo, textoBombeo, textoBombeoNp } from "@/lib/bombeo"
 
 type Plant = { id: string; name: string }
+/** Lo que la precarga no pisa si lo tocó la persona o lo trajo una NP: lo habitual y el bombeo (spec 2026-12-09, 7.4). */
+type CampoTocado = CampoPrecarga | "bomba_tipo" | "bomba_unidades" | "bomba_m3"
 /** Un proyecto abierto del cliente, como lo devuelve /api/zomatik/np/proyectos (para el R/X) */
 type ProyectoHab = { codigo: number; numero: string; obra: string | null; remito?: "R" | "X" | null; de_la_obra?: boolean }
 type Client = { id: string; name: string; cuit?: string | null; construction_sites?: ConstructionSite[]; remito_tipo?: "R" | "X" | null; zomatik_codigo?: number | null }
@@ -348,6 +350,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   // NP sin programar (08/12/2026): la sección (null = falta la migración: ni sección ni botón), el diálogo y la línea
   // «Datos de la NP sin programar: …» del pedido que la usa
   const [npSinProg, setNpSinProg] = useState<NpSinProgramar[] | null>(null)
+  // El bombeo de la NP sin programar (spec 2026-12-09): columnas en la base y plantas con la llave
+  const [npSinProgBombeo, setNpSinProgBombeo] = useState<BombeoSinProgramar | null>(null)
   const [vueltaSinProg, setVueltaSinProg] = useState(0)
   const [dlgSinProg, setDlgSinProg] = useState(false)
   const [precargaNpTexto, setPrecargaNpTexto] = useState<string | null>(null)
@@ -371,8 +375,9 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   // R/X que puso la precarga (mientras nadie lo toque, el bloque de la NP lo ve vacío y la NP puede poner el suyo)
   const precargaRx = useRef<"" | "R" | "X">("")
   // Campos que tocó la persona (botones) o la NP elegida: la precarga no los pisa
-  const tocados = useRef<Partial<Record<CampoPrecarga, boolean>>>({})
-  const tocar = (...campos: CampoPrecarga[]) => campos.forEach((c) => { tocados.current[c] = true })
+  // (y el bombeo que precargó una NP sin programar, spec 2026-12-09 7.4)
+  const tocados = useRef<Partial<Record<CampoTocado, boolean>>>({})
+  const tocar = (...campos: CampoTocado[]) => campos.forEach((c) => { tocados.current[c] = true })
   const [avisoHabitualDlg, setAvisoHabitualDlg] = useState<{ avisos: AvisoHabitual[]; clave: string } | null>(null)
   const [motivoHabitual, setMotivoHabitual] = useState("")
   const habitualConfirmado = useRef<string | null>(null)
@@ -395,7 +400,11 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   useEffect(() => {
     if (!hayNpActiva) { setNpSinProg(null); return }
     let vivo = true
-    cargarNpSinProgramar().then((r) => { if (vivo) setNpSinProg(r ? r.nps : null) })
+    cargarNpSinProgramar().then((r) => {
+      if (!vivo) return
+      setNpSinProg(r ? r.nps : null)
+      setNpSinProgBombeo(r ? r.bombeo : null)
+    })
     return () => { vivo = false }
   }, [hayNpActiva, npSaldosVersion, vueltaSinProg])
   // Mientras alguna se está generando, se vuelve a leer sola cada 12 s (como mucho 25 veces: 5 min), así aparece el
@@ -747,7 +756,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     // NP sin programar (08/12, D9): todo lo que se cargó al generarla; la fecha, la tentativa si es futura (si no, mañana)
     const sp = x.sin_programar
     const tentativa = sp?.fecha_tentativa && sp.fecha_tentativa > format(new Date(), "yyyy-MM-dd") ? parseISO(`${sp.fecha_tentativa}T12:00:00`) : null
-    const pre = sp ? precargaDeNp({ datos: sp, libre: x.libre, actual: {}, desde: "programar" }) : null
+    // Sin las columnas del bombeo en el pedido, el bombeo de la NP no se precarga
+    const pre = sp ? precargaDeNp({ datos: columnasBombeo === false ? { ...sp, bomba_tipo: null } : sp, libre: x.libre, actual: {}, desde: "programar" }) : null
     openNewDispatch(tentativa || manana, 8, {
       ...(x.plant_id ? { plant_id: x.plant_id } : {}),
       client_id: x.client_id || "",
@@ -760,7 +770,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     setNpPreguntada(true)
     if (pre) {
       // Lo que trae la NP cuenta como tocado: lo habitual de la obra no lo pisa (lo que no trae, sí se puede precargar)
-      tocar(...(["metodo_descarga", "bomba_la_pone", "remito_tipo"] as CampoPrecarga[]).filter((k) => !!pre.cambios[k]))
+      tocar(...(["metodo_descarga", "bomba_la_pone", "remito_tipo", "bomba_tipo", "bomba_unidades", "bomba_m3"] as CampoTocado[]).filter((k) => !!pre.cambios[k]))
       setPrecargaNpTexto(pre.campos.length ? MSJ_SIN_PROGRAMAR.precarga(pre.campos) : null)
       if (pre.cambios.observations) setMasDatos(true)
     }
@@ -770,9 +780,9 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   function precargarDeNp(x: NpSaldo) {
     const sp = x.sin_programar
     if (!sp) return
-    const pre = precargaDeNp({ datos: sp, libre: x.libre, actual: form, tocados: tocados.current, desde: "usar" })
+    const pre = precargaDeNp({ datos: hayColumnasBombeo ? sp : { ...sp, bomba_tipo: null }, libre: x.libre, actual: form, tocados: tocados.current, desde: "usar" })
     if (!Object.keys(pre.cambios).length) return
-    tocar(...(Object.keys(pre.cambios).filter((k) => k === "metodo_descarga" || k === "bomba_la_pone" || k === "remito_tipo") as CampoPrecarga[]))
+    tocar(...(Object.keys(pre.cambios).filter((k) => ["metodo_descarga", "bomba_la_pone", "remito_tipo", "bomba_tipo", "bomba_unidades", "bomba_m3"].includes(k)) as CampoTocado[]))
     setForm((f) => ({ ...f, ...pre.cambios, ...(pre.cambios.metodo_descarga === "bomba" && !f.bomba_hora ? { bomba_hora: f.arrival_time } : {}) }))
     setPrecargaNpTexto(MSJ_SIN_PROGRAMAR.precarga(pre.campos))
     if (pre.cambios.observations) setMasDatos(true)
@@ -2832,6 +2842,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
           clients={clients}
           formulas={formulas}
           empresas={empresasBombeo}
+          bombeo={npSinProgBombeo}
           Buscable={SearchableSelect}
           onClienteNuevo={(c) => { if (!clients.some((x) => x.id === c.id)) setClients((cs) => [...cs, { ...c, construction_sites: [] }]) }}
           onVinculado={(tipo, id, codigo) => {

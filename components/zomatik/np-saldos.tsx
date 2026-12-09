@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { linkNp } from "@/lib/zomatik/web"
 import { accionNpSinProgramar, cargarNpSaldos, decidirSaldoNp, revisarNp, type NpSaldo, type NpSinProgramar } from "@/lib/zomatik/np-cliente"
-import { MSJ_SIN_PROGRAMAR } from "@/lib/zomatik/sin-programar"
+import { MSJ_SIN_PROGRAMAR, textoBombeoLista } from "@/lib/zomatik/sin-programar"
 import { Input } from "@/components/ui/input"
 import { usePermisos } from "@/lib/current-user"
 
@@ -112,6 +112,8 @@ export function NpSaldos({ visible, puedeCargar, plantId, onReprogramar, recarga
                   {x.estado === "ok"
                     ? <><b className="tabular-nums">{m3t(x.libre)} m³</b> libres de {m3t(x.m3)}{usada ? ` (${MSJ_SIN_PROGRAMAR.parte})` : ""}</>
                     : <b className="tabular-nums">{m3t(x.m3)} m³</b>}
+                  {/* El bombeo que lleva la NP (spec 2026-12-09), sin precio */}
+                  {textoBombeoLista(x.sin_programar) ? ` · ${textoBombeoLista(x.sin_programar)}` : ""}
                   {" "}· {MSJ_SIN_PROGRAMAR.dias(x.desde)}
                   {x.estado === "pendiente" || x.estado === "generando" ? <span className="block text-muted-foreground">{MSJ_SIN_PROGRAMAR.generando}</span> : null}
                   {x.estado === "error" && <span className="block text-red-700">{MSJ_SIN_PROGRAMAR.con_error(x.mensaje)}</span>}

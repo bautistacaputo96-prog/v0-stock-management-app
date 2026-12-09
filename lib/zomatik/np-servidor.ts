@@ -1750,9 +1750,12 @@ async function datosParaRobot(sb: SB, np: FilaNpDB, planta: PlantaNpDB | undefin
   const entrega = obra ? [`Obra: ${obra.name || ""}`, obra.address, obra.localidad].filter(Boolean).join(" · ") : ""
   // Fibra (spec 2026-11-25): con la llave de la fibra y un pedido con fibra, un renglón de fibra = kg/m³ × m³ de esta NP
   const fibra = await fibraParaNp(sb, planta, Number((ped as { fiber_kg_per_m3?: number | null } | null)?.fiber_kg_per_m3) || 0, Number(np.m3))
-  // Bombeo (spec 2026-12-02): con la llave del bombeo y un pedido con bomba de arrastre de Rebucret, los renglones de m3
-  // BOMBEADOS y BOMBA DE ARRASTRE de esta NP
-  const servicios = await serviciosBombeoParaNp(sb, planta, np)
+  // Bombeo (spec 2026-12-02 y 2026-12-09): con la llave del bombeo y un pedido con bomba de Rebucret, los renglones de
+  // m3 BOMBEADOS y BOMBA DE ARRASTRE o BOMBA PLUMA de esta NP. Sin programar (D6): el bombeo de su fila de datos
+  const servicios = await serviciosBombeoParaNp(sb, planta, np, sp ? {
+    metodo_descarga: sp.datos.metodo_descarga, bomba_la_pone: sp.datos.bomba_la_pone, bomba_tipo: sp.datos.bomba_tipo, bomba_unidades: sp.datos.bomba_unidades,
+    bomba_m3: sp.datos.bomba_m3, quantity_m3: sp.datos.m3,
+  } : undefined)
   return {
     marca: np.marca,
     tipo: np.tipo,

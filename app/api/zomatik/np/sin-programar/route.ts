@@ -2,7 +2,9 @@
  * Zomatik · NP sin programar (docs/specs/2026-12-08-np-sin-programar.md).
  *
  *   GET  /api/zomatik/np/sin-programar[?plant_id=…]   la sección «NP sin programar» de Programación (programacion.ver).
- *        { activo, puedeGenerar, nps } · sin la migración { sinMigracion: true, nps: [] }. Sin montos.
+ *        { activo, puedeGenerar, nps, bombeo } · sin la migración { sinMigracion: true, nps: [] }. Sin montos.
+ *        `bombeo` (spec 2026-12-09, 7.2): { campos: la tabla tiene las columnas del bombeo, plantas: las que tienen la
+ *        llave del bombeo prendida }.
  *   POST { accion: "crear", id, datos, precio_m3?, remito?, descarte? }   genera la NP sin pedido (gerenciales o
  *        precios_np.editar, D16). `id`: uuid de la pantalla (uno por apertura: el doble clic no duplica). `precio_m3`
  *        solo cuenta con precios_np.editar (si no, se ignora). `descarte: { motivo }`: «Generar igual» (D7).
@@ -16,8 +18,8 @@ import { exigirSesion, respuestaError, respuestaModoLocal, sbServicio } from "@/
 import { puedeCon, puedeGenerarNpSinProgramar } from "@/lib/permisos"
 import { precioDelCuerpo } from "@/lib/zomatik/np"
 import { MSJ_SIN_PROGRAMAR } from "@/lib/zomatik/sin-programar"
-import { faltaMigracion, plantasNp, procesarNp } from "@/lib/zomatik/np-servidor"
-import { anularSinProgramar, crearSinProgramar, haySinProgramar, npsSinProgramar, paraGenerar } from "@/lib/zomatik/sin-programar-servidor"
+import { bombeoDe, faltaMigracion, plantasNp, procesarNp } from "@/lib/zomatik/np-servidor"
+import { anularSinProgramar, crearSinProgramar, hayBombeoSinProgramar, haySinProgramar, npsSinProgramar, paraGenerar } from "@/lib/zomatik/sin-programar-servidor"
 
 export const dynamic = "force-dynamic"
 export const maxDuration = 60
@@ -40,8 +42,9 @@ export async function GET(req: Request) {
     try {
       if (!(await haySinProgramar(sb))) return json({ sinMigracion: true, nps: [] })
       const plantId = uuid(new URL(req.url).searchParams.get("plant_id"))
-      const [nps, plantas] = await Promise.all([npsSinProgramar({ sb, plantId }), plantasNp(sb)])
-      return json({ activo: Object.values(plantas).some((p) => p.zomatik_np_activo), puedeGenerar: puedeGenerarNpSinProgramar(u), nps })
+      const [nps, plantas, campos] = await Promise.all([npsSinProgramar({ sb, plantId }), plantasNp(sb), hayBombeoSinProgramar(sb)])
+      const bombeo = { campos, plantas: Object.values(plantas).filter((p) => !!bombeoDe(p)).map((p) => p.id) }
+      return json({ activo: Object.values(plantas).some((p) => p.zomatik_np_activo), puedeGenerar: puedeGenerarNpSinProgramar(u), nps, bombeo })
     } catch (e) {
       if (faltaMigracion(e)) return json({ sinMigracion: true, nps: [] })
       throw e

@@ -81,14 +81,21 @@ export type NpSinProgramar = NpSaldo & {
   estado: EstadoNp; paso: string | null; mensaje: string | null; desde: string; anulable: boolean; sin_programar: DatosSinProgramarPublico | null
 }
 
+/** El bombeo de la NP sin programar (spec 2026-12-09): ¿la base tiene sus columnas? y las plantas con la llave del bombeo. */
+export type BombeoSinProgramar = { campos: boolean; plantas: string[] }
+
 /** La sección «NP sin programar» (null si falló o falta la migración: la sección no aparece). */
-export async function cargarNpSinProgramar(): Promise<{ nps: NpSinProgramar[]; puedeGenerar: boolean; activo: boolean } | null> {
+export async function cargarNpSinProgramar(): Promise<{ nps: NpSinProgramar[]; puedeGenerar: boolean; activo: boolean; bombeo: BombeoSinProgramar } | null> {
   try {
     const r = await fetch("/api/zomatik/np/sin-programar", { cache: "no-store" })
     if (!r.ok) return null
     const j = await json(r)
     if (j?.sinMigracion) return null
-    return { nps: (j?.nps as NpSinProgramar[]) || [], puedeGenerar: j?.puedeGenerar === true, activo: j?.activo === true }
+    const b = j?.bombeo as Partial<BombeoSinProgramar> | undefined
+    return {
+      nps: (j?.nps as NpSinProgramar[]) || [], puedeGenerar: j?.puedeGenerar === true, activo: j?.activo === true,
+      bombeo: { campos: b?.campos === true, plantas: Array.isArray(b?.plantas) ? b!.plantas : [] },
+    }
   } catch {
     return null
   }

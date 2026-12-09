@@ -8,6 +8,7 @@
  * Sin aviso a los 7 días (decisión del dueño del 08/12).
  */
 import { errorFibraKgM3, fibraKgM3 } from "@/lib/fibra"
+import { BOMBA_MAX_UNIDADES_NP, MSJ_FALTA_TIPO_BOMBA, errorBombaM3, errorBombaUnidades, numeroBomba, textoNum, type TipoBomba } from "@/lib/bombeo"
 
 const UUID = /^[0-9a-f-]{36}$/i
 const TOL = 0.001
@@ -37,6 +38,13 @@ export type DatosSinProgramar = {
   metodo_descarga: "bomba" | "directo" | null
   bomba_la_pone: "rebucret" | "cliente" | null
   bomba_empresa_id: string | null
+  /**
+   * Bombeo en la NP (spec 2026-12-09, 7.1), solo con bomba + «Rebucret la contrata»: tipo, bombas a cobrar (tope 10) y
+   * m³ bombeados (con el número aunque sean todos los de la NP). Null sin eso o sin la migración de esas columnas.
+   */
+  bomba_tipo: TipoBomba | null
+  bomba_unidades: number | null
+  bomba_m3: number | null
   observations: string | null
   /** aaaa-mm-dd: la fecha de entrega que va a Zomatik (tentativa). Null = hoy. */
   fecha_tentativa: string | null
@@ -54,9 +62,10 @@ const uuidO = (v: unknown): string | null | "mal" => {
 
 /**
  * Valida lo que manda el diálogo. `formulaPlanta`: la planta de la fórmula (la lee el servidor; null = no está). `hoy` en
- * aaaa-mm-dd (Argentina). Devuelve los datos normalizados o el error (en castellano).
+ * aaaa-mm-dd (Argentina). `conBombeo`: la base tiene las columnas del bombeo de la NP sin programar (sin ellas, el
+ * bombeo va en null y no se pide nada). Devuelve los datos normalizados o el error (en castellano).
  */
-export function validarSinProgramar(input: unknown, o: { hoy: string; formulaPlanta: string | null | undefined }): { ok: true; datos: DatosSinProgramar } | { ok: false; error: string } {
+export function validarSinProgramar(input: unknown, o: { hoy: string; formulaPlanta: string | null | undefined; conBombeo?: boolean }): { ok: true; datos: DatosSinProgramar } | { ok: false; error: string } {
   const b = (input && typeof input === "object" ? input : {}) as Record<string, unknown>
   const mal = (error: string) => ({ ok: false as const, error })
   const plant = uuidO(b.plant_id)
@@ -84,6 +93,23 @@ export function validarSinProgramar(input: unknown, o: { hoy: string; formulaPla
   const descarga = b.metodo_descarga === "bomba" || b.metodo_descarga === "directo" ? b.metodo_descarga : null
   if (b.metodo_descarga && !descarga) return mal("Faltan datos")
   const laPone = descarga === "bomba" && (b.bomba_la_pone === "rebucret" || b.bomba_la_pone === "cliente") ? b.bomba_la_pone : null
+  // Bombeo en la NP (spec 2026-12-09, 7.1): con bomba + «Rebucret la contrata», el tipo es obligatorio; las bombas, de 0
+  // a 10 (vacío = 1); los m³ bombeados, de más de 0 a los m³ de la NP (vacío = los m³ de la NP)
+  let bomba: { bomba_tipo: TipoBomba | null; bomba_unidades: number | null; bomba_m3: number | null } = { bomba_tipo: null, bomba_unidades: null, bomba_m3: null }
+  if (o.conBombeo && descarga === "bomba" && laPone === "rebucret") {
+    const t = b.bomba_tipo === "arrastre" || b.bomba_tipo === "pluma" ? b.bomba_tipo : null
+    if (!t) return mal(MSJ_FALTA_TIPO_BOMBA)
+    const vacio = (v: unknown) => v === null || v === undefined || String(v).trim() === ""
+    const errU = vacio(b.bomba_unidades) ? null : errorBombaUnidades(b.bomba_unidades, BOMBA_MAX_UNIDADES_NP)
+    if (errU) return mal(errU)
+    const errM = vacio(b.bomba_m3) ? null : errorBombaM3(b.bomba_m3, m3, "de la NP")
+    if (errM) return mal(errM)
+    bomba = {
+      bomba_tipo: t,
+      bomba_unidades: vacio(b.bomba_unidades) ? 1 : Math.round(numeroBomba(b.bomba_unidades)! * 100) / 100,
+      bomba_m3: vacio(b.bomba_m3) ? Math.round(m3 * 1000) / 1000 : Math.round(numeroBomba(b.bomba_m3)! * 1000) / 1000,
+    }
+  }
   const obs = texto(b.observations)
   if (obs.length > MAX_OBS_SIN_PROGRAMAR) return mal(`Las observaciones son muy largas (como mucho ${MAX_OBS_SIN_PROGRAMAR} letras).`)
   const fecha = texto(b.fecha_tentativa)
@@ -94,7 +120,7 @@ export function validarSinProgramar(input: unknown, o: { hoy: string; formulaPla
     datos: {
       plant_id: plant, client_id: client, construction_site_id: site, formula_id: formula, m3: Math.round(m3 * 1000) / 1000, remito_tipo: remito, tipo,
       proyecto_codigo: tipo === "proyecto" ? Number(proy) : null, fiber_kg_per_m3: fibra > 0 ? fibra : null, metodo_descarga: descarga, bomba_la_pone: laPone,
-      bomba_empresa_id: laPone === "rebucret" ? empresa : null, observations: obs || null, fecha_tentativa: fecha || null,
+      bomba_empresa_id: laPone === "rebucret" ? empresa : null, ...bomba, observations: obs || null, fecha_tentativa: fecha || null,
     },
   }
 }
@@ -104,17 +130,24 @@ export function fechaParaZomatik(tentativa: string | null | undefined, hoy: stri
   return tentativa && tentativa >= hoy ? tentativa : hoy
 }
 
-/** Los campos del formulario del pedido que precarga una NP sin programar (los mismos nombres que el formulario). */
+/**
+ * Los campos del formulario del pedido que precarga una NP sin programar (los mismos nombres que el formulario). Los
+ * números del bombeo, con punto (los inputs son `type="number"`).
+ */
 export type FormPrecargaNp = {
   plant_id: string; client_id: string; construction_site_id: string; formula_id: string; quantity_m3: string; remito_tipo: "" | "R" | "X"
-  fiber_kg_per_m3: string; metodo_descarga: "" | "bomba" | "directo"; bomba_la_pone: "" | "rebucret" | "cliente"; bomba_empresa_id: string; observations: string
+  fiber_kg_per_m3: string; metodo_descarga: "" | "bomba" | "directo"; bomba_la_pone: "" | "rebucret" | "cliente"; bomba_empresa_id: string
+  bomba_tipo: "" | TipoBomba; bomba_unidades: string; bomba_m3: string; observations: string
 }
 export type CampoPrecargaNp = keyof FormPrecargaNp
 
 const NOMBRES: Record<CampoPrecargaNp, string> = {
   plant_id: "planta", client_id: "cliente", construction_site_id: "obra", formula_id: "hormigón", quantity_m3: "m³", remito_tipo: "R/X",
-  fiber_kg_per_m3: "fibra", metodo_descarga: "descarga", bomba_la_pone: "bomba", bomba_empresa_id: "empresa de bomba", observations: "observaciones",
+  fiber_kg_per_m3: "fibra", metodo_descarga: "descarga", bomba_la_pone: "bomba", bomba_empresa_id: "empresa de bomba",
+  bomba_tipo: "tipo de bomba", bomba_unidades: "bombas", bomba_m3: "m³ bombeados", observations: "observaciones",
 }
+/** Los campos del bombeo en la NP: solo si la bomba queda «Rebucret la contrata». */
+const DE_BOMBEO: CampoPrecargaNp[] = ["bomba_tipo", "bomba_unidades", "bomba_m3"]
 /** Al usarla desde el aviso, la caja o «Traer NP»: el pedido ya eligió planta, cliente, hormigón y m³ (no se tocan). */
 const SOLO_PROGRAMAR: CampoPrecargaNp[] = ["plant_id", "client_id", "formula_id", "quantity_m3"]
 
@@ -124,6 +157,9 @@ const m3Form = (n: number) => String(Math.round(Number(n) * 1000) / 1000)
  * La precarga del pedido con los datos de una NP sin programar (D9). `desde: "programar"` (el botón de la lista): todos
  * los campos, con m³ = lo libre. `desde: "usar"` (aviso, caja, traer): solo obra, R/X, fibra, descarga, bomba y
  * observaciones, y solo los que están vacíos y nadie tocó (`tocados`). Devuelve los cambios y los nombres de los campos.
+ * El bombeo (spec 2026-12-09, D10), si la NP lo tiene: el tipo de la NP; las bombas de la NP si el pedido la toma toda
+ * (si toma una parte, 1, o 0 si la NP no tiene); m³ bombeados = mín(los de la NP, m³ del pedido: lo libre al
+ * programar, los del formulario al usarla).
  */
 export function precargaDeNp(o: {
   datos: DatosSinProgramar
@@ -138,6 +174,7 @@ export function precargaDeNp(o: {
     quantity_m3: m3Form(Math.max(0, Number(o.libre) || 0)), remito_tipo: d.remito_tipo,
     fiber_kg_per_m3: d.fiber_kg_per_m3 ? String(d.fiber_kg_per_m3).replace(".", ",") : "", metodo_descarga: d.metodo_descarga || "",
     bomba_la_pone: d.metodo_descarga === "bomba" ? d.bomba_la_pone || "" : "", bomba_empresa_id: d.metodo_descarga === "bomba" && d.bomba_la_pone === "rebucret" ? d.bomba_empresa_id || "" : "",
+    ...bombeoPrecarga(d, Math.max(0, Number(o.libre) || 0), o.desde === "programar" ? null : o.actual.quantity_m3),
     observations: d.observations || "",
   }
   const cambios: Partial<FormPrecargaNp> = {}
@@ -149,6 +186,8 @@ export function precargaDeNp(o: {
       // Quién pone la bomba y la empresa: solo si la descarga es (o queda) con bomba
       const metodo = cambios.metodo_descarga ?? o.actual.metodo_descarga
       if ((k === "bomba_la_pone" || k === "bomba_empresa_id") && metodo !== "bomba") continue
+      // El bombeo: solo si la bomba queda «Rebucret la contrata»
+      if (DE_BOMBEO.includes(k) && (metodo !== "bomba" || (cambios.bomba_la_pone ?? o.actual.bomba_la_pone) !== "rebucret")) continue
     } else if (String(o.actual[k] ?? "") === v) {
       if (v) campos.push(NOMBRES[k])
       continue
@@ -157,6 +196,30 @@ export function precargaDeNp(o: {
     if (v) campos.push(NOMBRES[k])
   }
   return { cambios, campos }
+}
+
+/** Tipo, bombas y m³ bombeados que precarga la NP (D10 de 2026-12-09). Vacíos si la NP no lleva bombeo. */
+function bombeoPrecarga(d: DatosSinProgramar, libre: number, m3Form: string | null | undefined): Pick<FormPrecargaNp, "bomba_tipo" | "bomba_unidades" | "bomba_m3"> {
+  const tipo = d.metodo_descarga === "bomba" && d.bomba_la_pone === "rebucret" && (d.bomba_tipo === "arrastre" || d.bomba_tipo === "pluma") ? d.bomba_tipo : null
+  if (!tipo) return { bomba_tipo: "", bomba_unidades: "", bomba_m3: "" }
+  const m3Pedido = m3Form === null || m3Form === undefined ? libre : numeroBomba(m3Form)
+  // ¿El pedido toma toda la NP? (nadie la usó todavía y el pedido es de todo lo libre o más)
+  const toda = libre >= Number(d.m3) - TOL && (m3Pedido === null || m3Pedido >= libre - TOL)
+  const u = d.bomba_unidades ?? 1
+  const bombas = toda ? u : Math.min(1, u)
+  const npM3 = d.bomba_m3 ?? Number(d.m3)
+  const bombeados = m3Pedido !== null && m3Pedido > 0 ? Math.min(npM3, m3Pedido) : npM3
+  return { bomba_tipo: tipo, bomba_unidades: String(Math.round(bombas * 100) / 100), bomba_m3: m3Form0(bombeados) }
+}
+const m3Form0 = (n: number) => String(Math.round(Number(n) * 1000) / 1000)
+
+/** El bombeo de la NP en la lista «NP sin programar» (sin precio): «bomba pluma (1) · 40 m³ bombeados» o "". */
+export function textoBombeoLista(d: Pick<DatosSinProgramar, "metodo_descarga" | "bomba_la_pone" | "bomba_tipo" | "bomba_unidades" | "bomba_m3"> | null | undefined): string {
+  if (!d || d.metodo_descarga !== "bomba" || d.bomba_la_pone !== "rebucret" || !d.bomba_tipo) return ""
+  return [
+    `bomba ${d.bomba_tipo === "pluma" ? "pluma" : "de arrastre"} (${textoNum(d.bomba_unidades ?? 1)})`,
+    d.bomba_m3 !== null && d.bomba_m3 !== undefined ? `${textoNum(d.bomba_m3)} m³ bombeados` : null,
+  ].filter(Boolean).join(" · ")
 }
 
 /** El último movimiento de una NP sin programar: la creación o el último uso por un pedido (lo más nuevo). */
@@ -229,4 +292,7 @@ export const MSJ_SIN_PROGRAMAR = {
   sin_permiso: "La NP sin programar la generan los gerenciales o quien tiene «Precio en la NP».",
   apagada: "La NP automática está apagada en esa planta.",
   no_anulable: "Ya no se puede anular: puede estar en Zomatik. Si salió, devolvé el saldo.",
+  /** El bombeo en la NP (spec 2026-12-09, 7.1) */
+  bomba_lista: (texto: string) => `Va a la NP: ${texto}.`,
+  bomba_ayuda: "Si la obra lleva varios días de bomba, poné una por día (1,5 si arma y desarma).",
 }

@@ -3,6 +3,7 @@
  * np-servidor.ts). Sin Zomatik: la NP la genera el robot de siempre (`procesarNp`), sin pedido.
  *
  *   haySinProgramar         ¿está la migración 202612081500? (se prueba la tabla; 5 min de memoria). Sin ella nada cambia.
+ *   hayBombeoSinProgramar   ¿están las columnas del bombeo (202612091200)? Sin ellas, la NP sin programar va sin bombeo.
  *   crearSinProgramar       valida, frena si el cliente ya tiene NP con saldo del mismo hormigón (D7) y crea la NP
  *                           pendiente con su fila de datos (`zomatik_np_crear_sin_programar`, una transacción).
  *   npsSinProgramar         la sección «NP sin programar» de Programación (D12). Sin precio.
@@ -24,21 +25,26 @@ import {
 import { motivoDescarteValido } from "@/lib/zomatik/np-aviso-saldo"
 import { precioSinProgramar } from "@/lib/zomatik/precio-servidor"
 import { COLUMNAS_NP, actividadNp, npsConSaldo, plantasNp, saldosDe, validarProyecto, type FilaNpDB, type NpSaldo } from "@/lib/zomatik/np-servidor"
+import { llevaBombeo, textoBombeo } from "@/lib/bombeo"
 
 type SB = ReturnType<typeof sbServicio>
 
 const TABLA = "zomatik_np_sin_programar"
 const COLUMNAS_PUBLICAS =
   "np_id, plant_id, client_id, construction_site_id, formula_id, m3, remito_tipo, tipo, proyecto_codigo, fiber_kg_per_m3, metodo_descarga, bomba_la_pone, bomba_empresa_id, observations, fecha_tentativa, descarte_motivo, created_by, created_at"
+/** El bombeo de la NP sin programar (spec 2026-12-09): solo con la migración 202612091200. */
+const COLUMNAS_BOMBEO = "bomba_tipo, bomba_unidades, bomba_m3"
 
 /** ¿El error es que falta la migración? Solo por el código (tabla, columna o función que no existe), nunca por el texto. */
 export const faltaSinProgramar = (e: unknown) => /^(42P01|42703|42883|PGRST20[0-9])$/.test(String((e as { code?: string } | null)?.code || ""))
 
 const MEMORIA_MS = 5 * 60_000
 let memoria: { valor: boolean; hasta: number } | null = null
-/** Para las pruebas: olvida lo que se sabía de la migración. */
+let memoriaBombeo: { valor: boolean; hasta: number } | null = null
+/** Para las pruebas: olvida lo que se sabía de las migraciones. */
 export const olvidarSinProgramar = () => {
   memoria = null
+  memoriaBombeo = null
 }
 
 /** ¿Está la migración de la NP sin programar? Se lee la tabla sin filas y se recuerda 5 min (D17). */
@@ -54,6 +60,21 @@ export async function haySinProgramar(sb: SB): Promise<boolean> {
   return !error
 }
 
+/**
+ * ¿Están las columnas del bombeo en la tabla (migración 202612091200, spec 2026-12-09 7.2)? Se leen sin filas y se
+ * recuerda 5 min (como `haySinProgramar`). Sin ellas (42703, PGRST204 o sin la tabla): false, la NP va sin bombeo.
+ */
+export async function hayBombeoSinProgramar(sb: SB): Promise<boolean> {
+  if (memoriaBombeo && memoriaBombeo.hasta > Date.now()) return memoriaBombeo.valor
+  const { error } = await sb.from(TABLA).select("bomba_tipo").limit(0)
+  if (error && !faltaSinProgramar(error)) {
+    console.error("[zomatik-np] probar el bombeo de zomatik_np_sin_programar", (error as { message?: string })?.message)
+    return false
+  }
+  memoriaBombeo = { valor: !error, hasta: Date.now() + MEMORIA_MS }
+  return !error
+}
+
 /** «NP sin programar abcd1234» (Actividad y mails). */
 export const refSinProgramar = (npId: string) => `NP sin programar ${String(npId).replace(/-/g, "").slice(0, 8)}`
 
@@ -66,17 +87,19 @@ function publico(f: Record<string, unknown>): FilaDatos {
     formula_id: String(f.formula_id), m3: Number(f.m3), remito_tipo: f.remito_tipo === "X" ? "X" : "R", tipo: f.tipo === "proyecto" ? "proyecto" : "nueva",
     proyecto_codigo: num(f.proyecto_codigo), fiber_kg_per_m3: num(f.fiber_kg_per_m3), metodo_descarga: (f.metodo_descarga as "bomba" | "directo" | null) ?? null,
     bomba_la_pone: (f.bomba_la_pone as "rebucret" | "cliente" | null) ?? null, bomba_empresa_id: (f.bomba_empresa_id as string | null) ?? null,
+    bomba_tipo: f.bomba_tipo === "arrastre" || f.bomba_tipo === "pluma" ? f.bomba_tipo : null, bomba_unidades: num(f.bomba_unidades), bomba_m3: num(f.bomba_m3),
     observations: (f.observations as string | null) ?? null, fecha_tentativa: f.fecha_tentativa ? String(f.fecha_tentativa).slice(0, 10) : null,
     created_by: String(f.created_by ?? ""), created_at: String(f.created_at ?? ""), descarte_motivo: (f.descarte_motivo as string | null) ?? null,
   }
 }
 
-/** Los datos para precargar (sin precio) de esas NP. Sin la migración: vacío. */
+/** Los datos para precargar (sin precio) de esas NP. Sin la migración: vacío. Sin las columnas del bombeo: sin bombeo. */
 export async function datosSinProgramar(sb: SB, npIds: string[]): Promise<Map<string, DatosSinProgramarPublico>> {
   const out = new Map<string, DatosSinProgramarPublico>()
   const ids = [...new Set(npIds.filter(Boolean))]
   if (!ids.length) return out
-  const { data, error } = await sb.from(TABLA).select(COLUMNAS_PUBLICAS).in("np_id", ids)
+  const cols = (await hayBombeoSinProgramar(sb)) ? `${COLUMNAS_PUBLICAS}, ${COLUMNAS_BOMBEO}` : COLUMNAS_PUBLICAS
+  const { data, error } = await sb.from(TABLA).select(cols).in("np_id", ids)
   if (error) {
     if (faltaSinProgramar(error)) return out
     throw error
@@ -128,7 +151,7 @@ export async function crearSinProgramar(o: {
   if (ef) throw ef
   const formula = f as { id: string; code: string; plant_id: string | null; zomatik_articulo_codigo: number | null } | null
   const hoy = hoyAR()
-  const v = validarSinProgramar(o.datos, { hoy, formulaPlanta: formula?.plant_id ?? null })
+  const v = validarSinProgramar(o.datos, { hoy, formulaPlanta: formula?.plant_id ?? null, conBombeo: await hayBombeoSinProgramar(sb) })
   if (!v.ok) return { estado: "error", error: v.error }
   const d = v.datos
 
@@ -192,6 +215,7 @@ export async function crearSinProgramar(o: {
     detalle: {
       "Qué pasó": MSJ_SIN_PROGRAMAR.act_creada(d.m3, formula?.code || "?"), Cliente: cliente.name, Remito: d.remito_tipo,
       ...(d.tipo === "proyecto" ? { Tipo: `Proyecto ${d.proyecto_codigo}` } : {}),
+      ...(llevaBombeo(d) ? { Bomba: textoBombeo({ ...d, quantity_m3: d.m3 }) } : {}),
       ...(precio.precio_m3 !== null ? { Precio: `$ ${textoPrecio(precio.precio_m3)}/m³, puesto a mano` } : {}),
       ...(d.fecha_tentativa ? { "Entrega tentativa": d.fecha_tentativa } : {}),
       Marca: p.marca,

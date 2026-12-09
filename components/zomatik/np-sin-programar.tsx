@@ -4,6 +4,8 @@
  * sin pedido, apenas se cierra la venta. Queda en «NP sin programar» de Programación hasta que alguien la programe (o la
  * devuelva). La generan los gerenciales y quien tiene «Precio en la NP»; el precio, solo con ese permiso.
  * Solo plantas con la llave de la NP prendida. El id de la NP sale de acá (uno por apertura): un doble clic no duplica.
+ * Bombeo en la NP (spec 2026-12-09, 7.3): con las columnas en la base y «Rebucret la contrata», tipo de bomba, bombas a
+ * cobrar (hasta 10: puede ser de varios días) y m³ bombeados, como en el pedido.
  */
 import { useEffect, useMemo, useRef, useState, type ComponentType } from "react"
 import { Button } from "@/components/ui/button"
@@ -16,10 +18,12 @@ import { BuscadorCliente } from "@/components/clientes/buscador-cliente"
 import { VincularCartel } from "@/components/zomatik/vincular-cartel"
 import { usePermisos } from "@/lib/current-user"
 import { puedeCon, puedeVincularDesdePedido } from "@/lib/permisos"
-import { crearNpSinProgramar, leerPrecioNp, type PrecioNp } from "@/lib/zomatik/np-cliente"
+import { actualizarCopiaZomatik, crearNpSinProgramar, leerPrecioNp, type BombeoSinProgramar, type PrecioNp } from "@/lib/zomatik/np-cliente"
 import { hoyAR, precioDeTexto, precioValido, textoPrecio } from "@/lib/zomatik/np"
 import { MSJ_SIN_PROGRAMAR } from "@/lib/zomatik/sin-programar"
 import { errorFibraKgM3 } from "@/lib/fibra"
+import { BOMBA_MAX_UNIDADES_NP, MSJ_FALTA_TIPO_BOMBA, bombeoDelPedido, errorBombaM3, errorBombaUnidades, m3BombeadosAlCambiar, numeroBomba, textoBombeoNp, type TipoBomba } from "@/lib/bombeo"
+import { LineaBombeo } from "@/components/zomatik/np-bloque"
 import { tipoEsperado } from "@/lib/remito-aviso"
 
 type Obra = { id: string; name: string; remito_tipo?: "R" | "X" | null }
@@ -34,7 +38,7 @@ const nuevoId = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ?
 const m3t = (n: number) => n.toLocaleString("es-AR", { maximumFractionDigits: 1 })
 
 export function NpSinProgramarDialogo({
-  open, onCerrar, plantas, plantaInicial, clients, formulas, empresas, Buscable, onClienteNuevo, onVinculado, onListo,
+  open, onCerrar, plantas, plantaInicial, clients, formulas, empresas, Buscable, onClienteNuevo, onVinculado, onListo, bombeo,
 }: {
   open: boolean
   onCerrar: () => void
@@ -50,6 +54,8 @@ export function NpSinProgramarDialogo({
   /** Se vinculó con Zomatik el cliente o la fórmula (para la lista de Programación). */
   onVinculado: (tipo: "cliente" | "formula", id: string, codigo: number) => void
   onListo: () => void
+  /** El bombeo (spec 2026-12-09): `campos` = la base tiene sus columnas (sin eso no se muestra); `plantas` con la llave. */
+  bombeo?: BombeoSinProgramar | null
 }) {
   const { usuario } = usePermisos()
   const conPrecio = puedeCon(usuario, "precios_np", "editar")
@@ -69,6 +75,9 @@ export function NpSinProgramarDialogo({
   const [descarga, setDescarga] = useState<"" | "bomba" | "directo">("")
   const [laPone, setLaPone] = useState<"" | "rebucret" | "cliente">("")
   const [empresa, setEmpresa] = useState("")
+  const [bombaTipo, setBombaTipo] = useState<"" | TipoBomba>("")
+  const [bombas, setBombas] = useState("")
+  const [bombaM3, setBombaM3] = useState("")
   const [obs, setObs] = useState("")
   const [fecha, setFecha] = useState("")
   const [infoPrecio, setInfoPrecio] = useState<PrecioNp | null>(null)
@@ -78,6 +87,8 @@ export function NpSinProgramarDialogo({
   const [motivo, setMotivo] = useState("")
   const [guardando, setGuardando] = useState(false)
   const [vincular, setVincular] = useState(false)
+  const [actualizando, setActualizando] = useState(false)
+  const [vueltaPrecio, setVueltaPrecio] = useState(0)
 
   // Cada apertura arranca de cero, con un id nuevo para la NP
   useEffect(() => {
@@ -86,6 +97,7 @@ export function NpSinProgramarDialogo({
     setPlanta(plantaInicial && plantas.some((p) => p.id === plantaInicial) ? plantaInicial : plantas[0]?.id || "")
     setCliente(""); setObra(""); setFormula(""); setM3(""); setRemito(""); remitoTocado.current = false
     setTipo("nueva"); setProyecto(null); setProyectos(null); setFibra(""); setDescarga(""); setLaPone(""); setEmpresa(""); setObs("")
+    setBombaTipo(""); setBombas(""); setBombaM3("")
     setFecha(hoyAR()); setInfoPrecio(null); setOtroPrecio(null); setError(null); setFreno(null); setMotivo(""); setGuardando(false); setVincular(false)
   }, [open]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -113,13 +125,14 @@ export function NpSinProgramarDialogo({
     return () => { vivo = false }
   }, [open, cliente, obra])
 
-  // El precio de lista (solo con «Precio en la NP»)
+  // El precio de lista (solo con «Precio en la NP»). También en la de proyecto: la línea del bombeo lo necesita (la del
+  // precio por m³ solo se muestra en la NP nueva)
   useEffect(() => {
-    if (!open || !conPrecio || !formula || !planta || tipo !== "nueva") { setInfoPrecio(null); return }
+    if (!open || !conPrecio || !formula || !planta) { setInfoPrecio(null); return }
     let vivo = true
     leerPrecioNp({ formulaId: formula, plantId: planta, remito: remito || null }).then((x) => { if (vivo) setInfoPrecio(x) })
     return () => { vivo = false }
-  }, [open, conPrecio, formula, planta, remito, tipo])
+  }, [open, conPrecio, formula, planta, remito, vueltaPrecio])
 
   // Otro cliente, hormigón o planta: el freno ya no vale
   useEffect(() => { setFreno(null); setMotivo("") }, [cliente, formula, planta, remito])
@@ -128,7 +141,13 @@ export function NpSinProgramarDialogo({
   const errFibra = errorFibraKgM3(fibra)
   const m3n = Number(m3.replace(",", "."))
   const precioOtro = otroPrecio !== null ? precioDeTexto(otroPrecio) : null
+  // El bombeo (spec 2026-12-09): solo con las columnas en la base y «Rebucret la contrata»
+  const conBombeo = !!bombeo?.campos && descarga === "bomba" && laPone === "rebucret"
+  const errBombas = conBombeo && bombaTipo && bombas.trim() ? errorBombaUnidades(bombas, BOMBA_MAX_UNIDADES_NP) : null
+  const errBombaM3 = conBombeo && bombaTipo && bombaM3.trim() && m3n > 0 ? errorBombaM3(bombaM3, m3n, "de la NP") : null
+  const bombeoNp = conBombeo && bombaTipo ? bombeoDelPedido({ metodo_descarga: "bomba", bomba_la_pone: "rebucret", bomba_tipo: bombaTipo, bomba_unidades: numeroBomba(bombas), bomba_m3: numeroBomba(bombaM3), quantity_m3: m3n }) : null
   const listo = !!planta && !!cliente && !!formula && m3n > 0 && !!remito && (tipo === "nueva" || !!proyecto) && !errFibra && !faltaVincular.length && (otroPrecio === null || !otroPrecio.trim() || precioValido(precioOtro))
+    && (!conBombeo || (!!bombaTipo && !errBombas && !errBombaM3))
 
   async function generar(conMotivo: boolean) {
     if (!listo || guardando || !idNp.current) return
@@ -141,6 +160,7 @@ export function NpSinProgramarDialogo({
         proyecto_codigo: tipo === "proyecto" ? proyecto : null, fiber_kg_per_m3: fibra || null, metodo_descarga: descarga || null,
         bomba_la_pone: descarga === "bomba" ? laPone || null : null, bomba_empresa_id: descarga === "bomba" && laPone === "rebucret" ? empresa || null : null,
         observations: obs.trim() || null, fecha_tentativa: fecha || null,
+        bomba_tipo: conBombeo ? bombaTipo || null : null, bomba_unidades: conBombeo ? bombas.trim() || null : null, bomba_m3: conBombeo ? bombaM3.trim() || null : null,
       },
       // El precio solo si se puso otro (si no, sale con la lista)
       ...(conPrecio && tipo === "nueva" && otroPrecio !== null && precioValido(precioOtro) ? { precio: precioOtro } : {}),
@@ -156,6 +176,17 @@ export function NpSinProgramarDialogo({
   }
 
   const precioLista = infoPrecio && precioValido(infoPrecio.precio_lista) ? infoPrecio.precio_lista : null
+  async function actualizarLista() {
+    setActualizando(true)
+    await actualizarCopiaZomatik("precios")
+    setActualizando(false)
+    setVueltaPrecio((v) => v + 1)
+  }
+  /** Los m³ cambian: los m³ bombeados los siguen si eran los mismos (como en el pedido). */
+  function cambiarM3(v: string) {
+    if (bombaTipo) setBombaM3((b) => m3BombeadosAlCambiar(b, m3.replace(",", "."), v.replace(",", ".")))
+    setM3(v)
+  }
   const boton = (activo: boolean, texto: string, onClick: () => void) => (
     <button type="button" onClick={onClick} className={cn("h-8 rounded-md border-2 px-2 text-[12px] font-medium transition-colors", activo ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50")}>{texto}</button>
   )
@@ -199,7 +230,7 @@ export function NpSinProgramarDialogo({
               </div>
               <div className="w-20 space-y-1">
                 <Label>m³</Label>
-                <Input inputMode="decimal" value={m3} onChange={(e) => setM3(e.target.value)} placeholder="40" />
+                <Input inputMode="decimal" value={m3} onChange={(e) => cambiarM3(e.target.value)} placeholder="40" />
               </div>
               <div className="space-y-1">
                 <Label>Remito</Label>
@@ -278,6 +309,49 @@ export function NpSinProgramarDialogo({
                 </div>
               )}
             </div>
+            {/* Bombeo en la NP (spec 2026-12-09, 7.3): tipo, bombas a cobrar y m³ bombeados */}
+            {conBombeo && (
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="space-y-1">
+                    <Label>Tipo de bomba *</Label>
+                    <div className="flex gap-1">
+                      {([["arrastre", "De arrastre"], ["pluma", "Pluma"]] as const).map(([v, l]) => (
+                        <span key={v}>{boton(bombaTipo === v, l, () => {
+                          setBombaTipo(v)
+                          if (!bombas.trim()) setBombas("1")
+                          if (!bombaM3.trim() && m3n > 0) setBombaM3(String(m3n))
+                        })}</span>
+                      ))}
+                    </div>
+                  </div>
+                  {bombaTipo && (
+                    <div className="w-28 space-y-1">
+                      <Label className="flex items-center gap-1">
+                        Bombas a cobrar
+                        <span className="cursor-help rounded-full border px-1.5 text-[11px] font-normal text-muted-foreground" title={MSJ_SIN_PROGRAMAR.bomba_ayuda}>?</span>
+                      </Label>
+                      <Input type="number" step="0.5" min="0" max={BOMBA_MAX_UNIDADES_NP} className="w-24" value={bombas} onChange={(e) => setBombas(e.target.value)} />
+                    </div>
+                  )}
+                  {bombaTipo && (
+                    <div className="w-28 space-y-1">
+                      <Label>m³ bombeados</Label>
+                      <Input type="number" step="0.5" min="0" className="w-24" value={bombaM3} onChange={(e) => setBombaM3(e.target.value)} />
+                    </div>
+                  )}
+                </div>
+                {bombaTipo && <p className="text-[11px] text-muted-foreground">Si una parte va por canaleta, poné solo lo bombeado.</p>}
+                {!bombaTipo && <p className="text-[12px] text-muted-foreground">{MSJ_FALTA_TIPO_BOMBA}</p>}
+                {(errBombas || errBombaM3) && <p className="text-[12px] text-red-700">{errBombas || errBombaM3}</p>}
+                {bombeoNp && !errBombas && !errBombaM3 && bombeo?.plantas.includes(planta) && (bombeoNp.m3 > 0 || bombeoNp.unidades > 0 || bombeoNp.pluma > 0) && (
+                  <p className="text-[11px] text-muted-foreground">{MSJ_SIN_PROGRAMAR.bomba_lista(textoBombeoNp(bombeoNp))}</p>
+                )}
+                {bombeoNp && !errBombas && !errBombaM3 && bombeo?.plantas.includes(planta) && conPrecio && infoPrecio?.bombeo && (bombeoNp.m3 > 0 || bombeoNp.unidades > 0 || bombeoNp.pluma > 0) && (
+                  <LineaBombeo info={infoPrecio.bombeo} bombeo={bombeoNp} proyecto={tipo === "proyecto"} actualizando={actualizando} onActualizar={actualizarLista} />
+                )}
+              </div>
+            )}
             {errFibra && <p className="text-[12px] text-red-700">{errFibra}</p>}
             <div className="space-y-1">
               <Label>Observaciones</Label>
