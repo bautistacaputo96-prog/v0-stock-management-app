@@ -1975,8 +1975,13 @@ export async function bombeoParaAjuste(sb: SB, np: { id: string; plant_id?: stri
   }
 }
 
-/** ¿Hay que cambiar el bombeo de la NP? */
-export const bombeoCambia = (s: ServicioAjuste[] | null | undefined) => (s || []).some((x) => x.objetivo !== null && Math.abs(x.objetivo - (x.cantNp ?? 0)) > TOL_AJUSTE)
+/**
+ * ¿Hay que cambiar el bombeo de la NP? Solo cuentan los renglones que el sistema puso (`cantNp` no nulo): uno que la NP
+ * no tiene (o sin artículo) no se puede agregar y, si contara, pediría una edición en cada vuelta. Si hay otro cambio
+ * real (p. ej. la arrastre de 1 a 0 al pasar a pluma), ese viaja en la misma edición y sale el aviso de que falta.
+ */
+export const bombeoCambia = (s: ServicioAjuste[] | null | undefined) =>
+  (s || []).some((x) => x.objetivo !== null && x.cantNp !== null && !x.sinArticulo && Math.abs(x.objetivo - x.cantNp) > TOL_AJUSTE)
 
 /**
  * Guarda el bombeo que quedó en la NP (`zomatik_np.bombeo_m3` / `bomba_unidades` / `bomba_pluma_unidades`; 0 = sin

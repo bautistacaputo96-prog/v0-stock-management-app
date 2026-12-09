@@ -213,7 +213,8 @@ function bombeoPrecarga(d: DatosSinProgramar, libre: number, m3Form: string | nu
   // nulos, así una NP adicional lleva sus m³ bombeados). Una parte por canaleta: mín(los de la NP, m³ del pedido)
   const todoBombeado = d.bomba_m3 === null || d.bomba_m3 === undefined || d.bomba_m3 >= Number(d.m3) - TOL
   const conPedido = m3Pedido !== null && m3Pedido > 0
-  const bombeados = todoBombeado ? (conPedido ? m3Form0(m3Pedido!) : "") : m3Form0(conPedido ? Math.min(d.bomba_m3!, m3Pedido!) : d.bomba_m3!)
+  // Sin m³ en el formulario todavía: los m³ bombeados de la NP (los de la NP si va toda bombeada)
+  const bombeados = todoBombeado ? m3Form0(conPedido ? m3Pedido! : d.bomba_m3 ?? Number(d.m3)) : m3Form0(conPedido ? Math.min(d.bomba_m3!, m3Pedido!) : d.bomba_m3!)
   return { bomba_tipo: tipo, bomba_unidades: String(Math.round(bombas * 100) / 100), bomba_m3: bombeados }
 }
 const m3Form0 = (n: number) => String(Math.round(Number(n) * 1000) / 1000)
