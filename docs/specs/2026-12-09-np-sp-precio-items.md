@@ -109,7 +109,7 @@ Macro fibra        120 kg     lista $ …/kg     $ [__________]   ← con fibra 
 
 ## 7. Base de datos — `supabase/migrations/202612091600_np_sp_precio_items.sql` (SIN APLICAR)
 
-Va **después** de `202612091200_bombeo_pluma_sin_programar.sql` (también sin aplicar: se aplican juntas, en orden). Una
+Va **después** de `202612091200_bombeo_pluma_sin_programar.sql` (esa ya está aplicada en producción desde el 09/12: esta va sola). Una
 transacción, un `COMMIT`. Se puede correr dos veces. Sin funciones `rebucret_*` / `_rebucret_*`. Sin tablas ni RPC nuevas.
 
 ```sql

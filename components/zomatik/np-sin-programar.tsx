@@ -333,6 +333,7 @@ export function NpSinProgramarDialogo({
                     <div className="flex gap-1">
                       {([["arrastre", "De arrastre"], ["pluma", "Pluma"]] as const).map(([v, l]) => (
                         <span key={v}>{boton(bombaTipo === v, l, () => {
+                          if (v !== bombaTipo) setPrecioBomba("") // el precio de una bomba no vale para la otra
                           setBombaTipo(v)
                           if (!bombas.trim()) setBombas("1")
                           if (!bombaM3.trim() && m3n > 0) setBombaM3(String(m3n))

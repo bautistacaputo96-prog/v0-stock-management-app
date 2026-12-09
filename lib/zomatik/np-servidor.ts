@@ -2261,10 +2261,10 @@ async function precioDespuesDeOk(sb: SB, np: FilaNpDB, r: ResultadoNp, ctx: Cont
     // Los renglones extra con precio puesto a mano (spec 2026-12-09-np-sp-precio-items, D9): lo mandado y lo que quedó
     const nombreExtra: Record<string, string> = { fibra: "Fibra (por kg)", bombeo_m3: "m³ bombeados (por m³)", bomba_arrastre: "Bomba de arrastre (c/u)", bomba_pluma: "Bomba pluma (c/u)" }
     const extras = (r.controlExtras || []).map((e) => `${nombreExtra[e.paso] || e.paso}: mandado $ ${textoPrecio(e.mandado)} · en Zomatik ${precioValido(e.grabado) ? `$ ${textoPrecio(e.grabado)}` : "no se pudo leer"}`)
-    await actividadNp(sb, { usuario: ctx.usuario, pedidoId: np.scheduled_dispatch_id, plantId: np.plant_id, referencia: ref, detalle: { "Qué pasó": que, NP: r.numero, Mandado: `${mandado}/m³`, "En Zomatik": quedo, ...(extras.length ? { Renglones: extras.join(" · ") } : {}), Marca: np.marca } })
+    await actividadNp(sb, { usuario: ctx.usuario, pedidoId: np.scheduled_dispatch_id, plantId: np.plant_id, referencia: ref, detalle: { "Qué pasó": que, NP: r.numero, Hormigón: `${mandado}/m³`, "En Zomatik": quedo, ...(extras.length ? { Renglones: extras.join(" · ") } : {}), Marca: np.marca } })
     const aviso = await (ctx.dep.avisarError ?? avisarErrorZomatik)(sb, `${que} · ${r.numero || ref}`, [
       `${ref} · ${np.m3} m³ · ${np.fecha}`,
-      `Precio mandado: ${mandado} por m³ (sin IVA) · En Zomatik: ${quedo}`,
+      `Hormigón: ${mandado} por m³ (sin IVA) · En Zomatik: ${quedo}`,
       ...extras,
       "La NP quedó generada y autorizada: revisá el precio en Zomatik.",
       `Marca en observaciones: ${np.marca}`,
