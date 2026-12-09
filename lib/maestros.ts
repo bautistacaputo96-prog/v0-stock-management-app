@@ -63,16 +63,19 @@ type PedidoBomba = {
   bomba_empresa_id?: string | null
   bomba_hora?: string | null
   scheduled_arrival_time?: string
+  /** Bombeo en la NP (spec 2026-12-02): arrastre o pluma, con "Rebucret la contrata" */
+  bomba_tipo?: string | null
 }
 
-/** "BOMBA · Empresa X · 08:30", "BOMBA (cliente)" o "BOMBA". Nulo si el pedido no va con bomba. */
+/** "BOMBA arrastre · Empresa X · 08:30" (o sin el tipo si no lo tiene), "BOMBA (cliente)" o "BOMBA". Nulo si el pedido no va con bomba. */
 export function textoBomba(p: PedidoBomba, empresas: EmpresaBombeo[], prefijo = "BOMBA"): string | null {
   if (p.metodo_descarga !== "bomba") return null
   if (p.bomba_la_pone === "cliente") return `${prefijo} (cliente)`
   if (p.bomba_la_pone === "rebucret") {
     const emp = empresas.find((e) => e.id === p.bomba_empresa_id)?.nombre || "sin empresa"
     const hora = p.bomba_hora || p.scheduled_arrival_time
-    return `${prefijo} · ${emp}${hora ? ` · ${format(new Date(hora), "HH:mm")}` : ""}`
+    const cab = [prefijo, p.bomba_tipo === "arrastre" || p.bomba_tipo === "pluma" ? p.bomba_tipo : null].filter(Boolean).join(" ")
+    return `${cab} · ${emp}${hora ? ` · ${format(new Date(hora), "HH:mm")}` : ""}`
   }
   return prefijo
 }

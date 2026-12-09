@@ -19,7 +19,7 @@ import { sbServicio } from "@/lib/auth/servidor"
 import { CLAVE_BLOQUEO_LOGIN, discoverForm, fetchExport, navegadorLectura, navegadorNp, obtenerSesion, mensajeZomatik } from "@/lib/zomatik/cliente"
 import { renglonesRemitos } from "@/lib/zomatik/parseo"
 import { errorInterno } from "@/lib/zomatik/z1-robot"
-import { autorizarNp, buscarNpEnZomatik, generarNp, totalesDeAjuste, vaciarNp, type DatosNp, type LecturaNp, type LlaveAjuste, type LlaveNp, type NavegadorNp, type ResultadoAutorizar, type ResultadoNp } from "@/lib/zomatik/np-robot"
+import { autorizarNp, buscarNpEnZomatik, generarNp, totalesDeAjuste, vaciarNp, type DatosNp, type LecturaNp, type LlaveAjuste, type LlaveNp, type NavegadorNp, type ResultadoAutorizar, type ResultadoNp, type ServicioAjuste, type ServicioNp } from "@/lib/zomatik/np-robot"
 import { SUCURSAL_REBUCRET, esFaltaDeVinculo, quedaTiempo, trabajoPendiente } from "@/lib/zomatik/np"
 import {
   MIN_REINTENTO, PASOS_GRABADA, VIGENTES, comprobanteDe, puedeEstarGrabada, comprobanteDeNumero, diaAR, esSerieRebucret, hoyAR, marcaNp, modoNp, numeroNormalizado,
@@ -34,12 +34,13 @@ import { MAX_ESPERA_AUTORIZAR, MSJ_NI_AUTORIZAR_NI_REMITO, intentosAutorizar, ms
 import { msjResumenSaldo, msjUsaEquivalente, npsParaUsar } from "@/lib/zomatik/np"
 import { equivalentesDe, formulasEquivalentes, type FormulaEquiv } from "@/lib/zomatik/saldo-cliente"
 import { puedeVerPrecioNp, type UsuarioPermisos } from "@/lib/permisos"
-import { congelarPrecio, faltaMigracionPrecio, filaPrecio, guardarPrecio, guardarPrecioProyecto, limpiarPrecioOtraFormula, nombreLista, precioDeNp, preciosFibra } from "@/lib/zomatik/precio-servidor"
+import { congelarPrecio, faltaMigracionPrecio, filaPrecio, guardarPrecio, guardarPrecioProyecto, limpiarPrecioOtraFormula, nombreLista, precioDeNp, preciosArticulo } from "@/lib/zomatik/precio-servidor"
 import { kgDeFibra, kgFibraDeMateriales, objetivoFibra, textoKg } from "@/lib/fibra"
 import { candidatosAvisoNp, motivoDescarteValido, npsQueFrenan } from "@/lib/zomatik/np-aviso-saldo"
 import { disponibleCon, msjActividadNuevo, msjActividadViejo, msjNoSePudoPasar, reservaViejaDe, type PedidoViejo, type ReservaVieja } from "@/lib/zomatik/np-reservada"
 import { MSJ_SIN_PROGRAMAR, fechaParaZomatik, type DatosSinProgramarPublico } from "@/lib/zomatik/sin-programar"
 import { datosParaRobotSinProgramar, datosSinProgramar, haySinProgramar, refSinProgramar, rehacerSinProgramar } from "@/lib/zomatik/sin-programar-servidor"
+import { bombeoDelPedido, bombeoParaNp, bombeoYaRemitido, objetivoBombeo, textoBombas, textoNum, type Bombeo, type ClaveServicio, type PedidoBombeo } from "@/lib/bombeo"
 
 type SB = ReturnType<typeof sbServicio>
 
@@ -72,8 +73,13 @@ const COLUMNAS_PEDIDO =
   "id, status, quantity_m3, plant_id, client_id, construction_site_id, formula_id, scheduled_arrival_time, created_at, created_by, dispatched_m3"
 
 /** `editar_activo`: llave de la edición de la NP cuando el pedido cambia de m³ (spec 2026-11-18). Sin la migración, apagada.
- *  `fibra_activo` / `fibra_articulo`: la fibra del pedido va a la NP (spec 2026-11-25). Sin la migración, apagada. */
-export type PlantaNpDB = PlantaNp & { id: string; name: string; zomatik_deposito: number | null; editar_activo?: boolean; fibra_activo?: boolean; fibra_articulo?: number | null }
+ *  `fibra_activo` / `fibra_articulo`: la fibra del pedido va a la NP (spec 2026-11-25). Sin la migración, apagada.
+ *  `bombeo_activo` / `bombeo_m3_articulo` / `bomba_arrastre_articulo`: el bombeo del pedido va a la NP y al remito
+ *  (spec 2026-12-02). Sin la migración, apagada. */
+export type PlantaNpDB = PlantaNp & {
+  id: string; name: string; zomatik_deposito: number | null; editar_activo?: boolean; fibra_activo?: boolean; fibra_articulo?: number | null
+  bombeo_activo?: boolean; bombeo_m3_articulo?: number | null; bomba_arrastre_articulo?: number | null
+}
 
 /** ¿Falta la migración de Z2? (las rutas responden "apagado" en vez de romper). */
 export const faltaMigracion = (e: unknown) => /\b(zomatik_np(_config|_pedido|_excepciones)?|zomatik_np_tomar|zomatik_robot_tomar|zomatik_robot_soltar|zomatik_np_uso|zomatik_vendedores|saldo_decision|saldo_mensaje|saldo_desde|fecha_zomatik|vendedor_usuario_id|despachado_fijo|zomatik_np_reservar|zomatik_np_devolver|zomatik_np_desvincular|codigo_sistema|disponible_m3|disponible_articulo|disponible_at|zomatik_proyecto_codigo)\b/i.test(String((e as { message?: string })?.message || ""))
@@ -82,7 +88,10 @@ export const faltaMigracion = (e: unknown) => /\b(zomatik_np(_config|_pedido|_ex
 // Plantas y llave
 // ---------------------------------------------------------------------------
 
-type ConfigDB = { plant_id: string; activo: boolean; desde: string | null; deposito: number | null; exigir_np: string | null; aviso_hasta: string | null; editar_activo?: boolean | null; fibra_activo?: boolean | null; fibra_articulo?: number | null }
+type ConfigDB = {
+  plant_id: string; activo: boolean; desde: string | null; deposito: number | null; exigir_np: string | null; aviso_hasta: string | null; editar_activo?: boolean | null; fibra_activo?: boolean | null; fibra_articulo?: number | null
+  bombeo_activo?: boolean | null; bombeo_m3_articulo?: number | null; bomba_arrastre_articulo?: number | null
+}
 
 const COLUMNAS_CONFIG = "plant_id, activo, desde, deposito, exigir_np, aviso_hasta"
 
@@ -91,9 +100,11 @@ const COLUMNAS_CONFIG = "plant_id, activo, desde, deposito, exigir_np, aviso_has
  * la edición (no existe `editar_activo`, 42703): lo de siempre, con la edición apagada.
  */
 export async function plantasNp(sb: SB = sbServicio()): Promise<Record<string, PlantaNpDB>> {
-  // De la más nueva a la más vieja: sin la migración de la fibra (o de la edición) la columna no existe (42703) y se
-  // lee sin ella: esa llave queda apagada
-  let [pl, cfg] = await Promise.all([sb.from("plants").select("id, name"), sb.from("zomatik_np_config").select(`${COLUMNAS_CONFIG}, editar_activo, fibra_activo, fibra_articulo`)])
+  // De la más nueva a la más vieja: sin la migración del bombeo (o de la fibra, o de la edición) la columna no existe
+  // (42703) y se lee sin ella: esa llave queda apagada
+  const fibra = "editar_activo, fibra_activo, fibra_articulo"
+  let [pl, cfg] = await Promise.all([sb.from("plants").select("id, name"), sb.from("zomatik_np_config").select(`${COLUMNAS_CONFIG}, ${fibra}, bombeo_activo, bombeo_m3_articulo, bomba_arrastre_articulo`)])
+  if (cfg.error && (cfg.error as { code?: string }).code === "42703") cfg = await sb.from("zomatik_np_config").select(`${COLUMNAS_CONFIG}, ${fibra}`)
   if (cfg.error && (cfg.error as { code?: string }).code === "42703") cfg = await sb.from("zomatik_np_config").select(`${COLUMNAS_CONFIG}, editar_activo`)
   if (cfg.error && (cfg.error as { code?: string }).code === "42703") cfg = await sb.from("zomatik_np_config").select(COLUMNAS_CONFIG)
   if (cfg.error) {
@@ -105,7 +116,8 @@ export async function plantasNp(sb: SB = sbServicio()): Promise<Record<string, P
   return Object.fromEntries(
     ((pl.data as { id: string; name: string }[]) || []).map((p) => {
       const c = porPlanta.get(p.id)
-      return [p.id, { id: p.id, name: p.name, zomatik_np_activo: c?.activo === true, zomatik_np_desde: c?.desde ?? null, zomatik_deposito: c?.deposito ?? null, exigir_np: c?.exigir_np ?? "aviso", aviso_hasta: c?.aviso_hasta ?? null, editar_activo: c?.editar_activo === true, fibra_activo: c?.fibra_activo === true, fibra_articulo: c?.fibra_articulo ?? null }]
+      return [p.id, { id: p.id, name: p.name, zomatik_np_activo: c?.activo === true, zomatik_np_desde: c?.desde ?? null, zomatik_deposito: c?.deposito ?? null, exigir_np: c?.exigir_np ?? "aviso", aviso_hasta: c?.aviso_hasta ?? null, editar_activo: c?.editar_activo === true, fibra_activo: c?.fibra_activo === true, fibra_articulo: c?.fibra_articulo ?? null,
+        bombeo_activo: c?.bombeo_activo === true, bombeo_m3_articulo: c?.bombeo_m3_articulo ?? null, bomba_arrastre_articulo: c?.bomba_arrastre_articulo ?? null }]
     }),
   )
 }
@@ -126,6 +138,13 @@ export function llaveEdicion(planta: PlantaNpDB | undefined): LlaveAjuste | null
 /** El artículo de la fibra si la llave de la fibra está prendida en la planta (con la de la NP); si no, null. */
 export function fibraDe(planta: PlantaNpDB | undefined): { articulo: number } | null {
   return planta?.zomatik_np_activo === true && planta.fibra_activo === true && Number(planta.fibra_articulo) > 0 ? { articulo: Number(planta.fibra_articulo) } : null
+}
+
+/** Los artículos del bombeo si la llave del bombeo está prendida en la planta (con la de la NP); si no, null. */
+export function bombeoDe(planta: PlantaNpDB | undefined): { m3Articulo: number; arrastreArticulo: number } | null {
+  if (planta?.zomatik_np_activo !== true || planta.bombeo_activo !== true) return null
+  const m3 = Number(planta.bombeo_m3_articulo), arr = Number(planta.bomba_arrastre_articulo)
+  return m3 > 0 && arr > 0 ? { m3Articulo: m3, arrastreArticulo: arr } : null
 }
 
 export function modoDe(planta: PlantaNpDB | undefined): ModoNp {
@@ -711,22 +730,27 @@ async function aplicarEdiciones(
 }
 
 /**
- * Las NP del pedido a editar SOLO por la fibra (spec 2026-11-25): las que tienen fibra (`fibra_kg`), se pueden editar,
- * no tienen ya una edición por m³ y cuya fibra objetivo (`fibraParaAjuste`) no es la que tienen. Nunca corta.
+ * Las NP del pedido a editar SOLO por la fibra (spec 2026-11-25) o por el bombeo (spec 2026-12-02, 6.5): las que tienen
+ * fibra (`fibra_kg`) o bombeo nuestro (`bombeo_m3` / `bomba_unidades`), se pueden editar, no tienen ya una edición por m³
+ * y cuya fibra o bombeo objetivo no es el que tienen. Nunca corta.
  */
-async function edicionesPorFibra(sb: SB, ped: PedidoDB, usoPlan: UsoPlan[], yaEditar: { np_id: string }[]): Promise<{ uso_id: string; np_id: string; m3_uso: number; porFibra: true }[]> {
+async function edicionesPorFibra(sb: SB, ped: PedidoDB, usoPlan: UsoPlan[], yaEditar: { np_id: string }[], conBombeo: boolean): Promise<{ uso_id: string; np_id: string; m3_uso: number; porFibra: true }[]> {
   const out: { uso_id: string; np_id: string; m3_uso: number; porFibra: true }[] = []
   for (const u of usoPlan) {
     if (!u.editable || u.edicion?.fija || u.np.estado !== "ok" || yaEditar.some((e) => e.np_id === u.np.id)) continue
     try {
       const f0 = await fibraDeLaNp(sb, u.np as FilaNpDB)
-      if (!f0?.kgNp) continue // sin fibra: no se le agrega (lo avisa el despacho)
+      // Con la llave del bombeo apagada en la planta, el bombeo no arma ediciones (ni se consulta)
+      const b0 = conBombeo ? await bombeoDeLaNp(sb, u.np as FilaNpDB) : null
+      // sin fibra ni bombeo nuestro: no se le agregan (lo avisa el despacho / Programación)
+      if (!f0?.kgNp && !b0?.nuestro) continue
       const o = objetivoEdicion({ ...(await datosObjetivo(sb, u.np.id, ped.id)), m3Uso: u.m3 })
       if (!o.ok) continue
-      if (fibraCambia(await fibraParaAjuste(sb, u.np as FilaNpDB, { pedidoId: ped.id, m3Objetivo: o.m3_objetivo, m3Despachado: o.m3_despachado })))
-        out.push({ uso_id: u.uso_id, np_id: u.np.id, m3_uso: r3m(u.m3), porFibra: true })
+      const cambiaFibra = !!f0?.kgNp && fibraCambia(await fibraParaAjuste(sb, u.np as FilaNpDB, { pedidoId: ped.id, m3Objetivo: o.m3_objetivo, m3Despachado: o.m3_despachado }))
+      const cambiaBombeo = !cambiaFibra && !!b0?.nuestro && bombeoCambia(await bombeoParaAjuste(sb, u.np as FilaNpDB, { pedidoId: ped.id, m3Objetivo: o.m3_objetivo }))
+      if (cambiaFibra || cambiaBombeo) out.push({ uso_id: u.uso_id, np_id: u.np.id, m3_uso: r3m(u.m3), porFibra: true })
     } catch (e) {
-      console.error("[zomatik-np] edición por la fibra", ped.id, (e as Error)?.message)
+      console.error("[zomatik-np] edición por la fibra o el bombeo", ped.id, (e as Error)?.message)
     }
   }
   return out
@@ -1186,9 +1210,9 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
   // Editar la NP en Zomatik en vez de una NP adicional o de dejar saldo (spec 2026-11-18): queda "pendiente" 2 min
   let editadas = 0
   let edicion: { numero: string | null; m3: number } | null = null
-  // Cambió solo la fibra del pedido (Bautista 25/11, spec 2026-11-25 3.5): la NP con fibra también se edita, con la misma
-  // llave y el mismo camino que un cambio de m³
-  const editarFibra = conEdicion && !incompleto && ped.status !== "cancelled" ? await edicionesPorFibra(sb, ped, usoPlan, plan.editar) : []
+  // Cambió solo la fibra del pedido (Bautista 25/11, spec 2026-11-25 3.5) o su bombeo (spec 2026-12-02, 6.5): la NP con
+  // fibra o con bombeo nuestro también se edita, con la misma llave y el mismo camino que un cambio de m³
+  const editarFibra = conEdicion && !incompleto && ped.status !== "cancelled" ? await edicionesPorFibra(sb, ped, usoPlan, plan.editar, !!bombeoDe(planta)) : []
   const aEditar = [...plan.editar, ...editarFibra]
   if (conEdicion && !incompleto && aEditar.length) ({ editadas, ultima: edicion } = await aplicarEdiciones(sb, ped, aEditar, usoPlan, ctxEd.ajustes!, usuario, log))
   // Las ediciones abiertas que el plan ya no pide se anulan (salvo las fijas). Un pedido completo no: lo resuelve el robot
@@ -1720,6 +1744,9 @@ async function datosParaRobot(sb: SB, np: FilaNpDB, planta: PlantaNpDB | undefin
   const entrega = obra ? [`Obra: ${obra.name || ""}`, obra.address, obra.localidad].filter(Boolean).join(" · ") : ""
   // Fibra (spec 2026-11-25): con la llave de la fibra y un pedido con fibra, un renglón de fibra = kg/m³ × m³ de esta NP
   const fibra = await fibraParaNp(sb, planta, Number((ped as { fiber_kg_per_m3?: number | null } | null)?.fiber_kg_per_m3) || 0, Number(np.m3))
+  // Bombeo (spec 2026-12-02): con la llave del bombeo y un pedido con bomba de arrastre de Rebucret, los renglones de m3
+  // BOMBEADOS y BOMBA DE ARRASTRE de esta NP
+  const servicios = await serviciosBombeoParaNp(sb, planta, np)
   return {
     marca: np.marca,
     tipo: np.tipo,
@@ -1741,6 +1768,7 @@ async function datosParaRobot(sb: SB, np: FilaNpDB, planta: PlantaNpDB | undefin
     vendedorNombre: vendedor?.nombre ?? null,
     precioM3: precioInfo?.precio ?? null,
     fibra,
+    ...(servicios ? { servicios } : {}),
     precioInfo,
   }
 }
@@ -1756,10 +1784,164 @@ export async function fibraParaNp(sb: SB, planta: PlantaNpDB | undefined, kgM3: 
   if (!cfg || !(kgM3 > 0)) return null
   const [{ data: art }, precios] = await Promise.all([
     sb.from("zomatik_articulos").select("codigo, nombre, codigo_sistema").eq("codigo", cfg.articulo).maybeSingle(),
-    preciosFibra(sb, cfg.articulo),
+    preciosArticulo(sb, cfg.articulo),
   ])
   const a = art as { nombre?: string; codigo_sistema?: number | null } | null
   return { codigo: cfg.articulo, codigoSistema: a?.codigo_sistema ?? null, nombre: a?.nombre || "MACRO FIBRA", kgM3, kg: kgDeFibra(kgM3, m3), precios }
+}
+
+// ---------------------------------------------------------------------------
+// Bombeo (docs/specs/2026-12-02-bombeo-en-np.md)
+// ---------------------------------------------------------------------------
+
+/** Las columnas del pedido que hacen falta para el bombeo (solo existen con la migración del bombeo). */
+const COLUMNAS_BOMBEO_PEDIDO = "metodo_descarga, bomba_la_pone, bomba_tipo, bomba_unidades, bomba_m3, quantity_m3"
+
+/** El bombeo del pedido (`bombeoDelPedido`), leído de la base. null si no lleva o no se pudo leer. */
+async function bombeoDePedido(sb: SB, pedidoId: string | null): Promise<Bombeo | null> {
+  if (!pedidoId) return null
+  const { data, error } = await sb.from("scheduled_dispatches").select(COLUMNAS_BOMBEO_PEDIDO).eq("id", pedidoId).maybeSingle()
+  if (error) throw error
+  return bombeoDelPedido(data as PedidoBombeo | null)
+}
+
+/** Lo que ya tienen las OTRAS NP del pedido (`zomatik_np.bombeo_m3` / `bomba_unidades`), sin las anuladas ni vaciadas. */
+async function bombeoOtrasNp(sb: SB, pedidoId: string, npId: string): Promise<Bombeo[]> {
+  const { data, error } = await sb.from("zomatik_np").select("id, estado, bombeo_m3, bomba_unidades").eq("scheduled_dispatch_id", pedidoId)
+  if (error) throw error
+  return ((data as { id: string; estado: string; bombeo_m3: number | string | null; bomba_unidades: number | string | null }[]) || [])
+    .filter((x) => x.id !== npId && !["anulada", "vaciada"].includes(x.estado))
+    .map((x) => ({ m3: Number(x.bombeo_m3) || 0, unidades: Number(x.bomba_unidades) || 0 }))
+}
+
+/** Los dos artículos del bombeo (código visible, nombre y código de sistema de la copia). */
+async function articulosBombeo(sb: SB, cfg: { m3Articulo: number; arrastreArticulo: number }): Promise<Record<ClaveServicio, { codigo: number; nombre: string; codigoSistema: number | null }>> {
+  const { data } = await sb.from("zomatik_articulos").select("codigo, nombre, codigo_sistema").in("codigo", [cfg.m3Articulo, cfg.arrastreArticulo])
+  const filas = (data as { codigo: number; nombre?: string; codigo_sistema?: number | null }[]) || []
+  const uno = (codigo: number, porDefecto: string) => {
+    const a = filas.find((x) => Number(x.codigo) === codigo)
+    return { codigo, nombre: a?.nombre || porDefecto, codigoSistema: a?.codigo_sistema ?? null }
+  }
+  return { bombeo_m3: uno(cfg.m3Articulo, "m3 BOMBEADOS"), bomba_arrastre: uno(cfg.arrastreArticulo, "BOMBA DE ARRASTRE") }
+}
+
+/**
+ * Los renglones de bombeo que van en una NP que se genera (6.3): solo con la llave del bombeo de la planta y un pedido
+ * con bomba de arrastre de Rebucret. Cantidades con `bombeoParaNp` de lib/bombeo (lo del pedido menos lo que ya tienen las otras NP
+ * del pedido); los precios, de la copia de TODAS las listas (el robot usa el de la lista con que sale la NP). null = la
+ * NP sin bombeo (como siempre). Si no se puede leer el pedido, tira (la NP se reintenta: no sale sin el bombeo).
+ */
+export async function serviciosBombeoParaNp(sb: SB, planta: PlantaNpDB | undefined, np: { id: string; scheduled_dispatch_id: string | null; m3: number }): Promise<ServicioNp[] | null> {
+  const cfg = bombeoDe(planta)
+  if (!cfg || !np.scheduled_dispatch_id) return null
+  const pedido = await bombeoDePedido(sb, np.scheduled_dispatch_id)
+  if (!pedido) return null
+  const b = bombeoParaNp({ pedido, m3Np: Number(np.m3), otras: await bombeoOtrasNp(sb, np.scheduled_dispatch_id, np.id) })
+  if (!(b.m3 > 0) && !(b.unidades > 0)) return null
+  const [arts, pm3, parr] = await Promise.all([articulosBombeo(sb, cfg), preciosArticulo(sb, cfg.m3Articulo), preciosArticulo(sb, cfg.arrastreArticulo)])
+  return [
+    { clave: "bombeo_m3", ...arts.bombeo_m3, cantidad: b.m3, precios: pm3 },
+    { clave: "bomba_arrastre", ...arts.bomba_arrastre, cantidad: b.unidades, precios: parr },
+  ]
+}
+
+/**
+ * El bombeo de una NP ya grabada, para el ajuste y la edición (6.5): los artículos de la planta (aunque la llave se haya
+ * apagado después) y lo que el sistema cree que tiene (`bombeo_m3` / `bomba_unidades`, null = no lo puso el sistema).
+ * null si no van (llave apagada y la NP sin bombeo nuestro, o sin la migración): la NP sigue como siempre.
+ */
+export async function bombeoDeLaNp(sb: SB, np: { id: string; plant_id?: string | null }): Promise<{ arts: Record<ClaveServicio, { codigo: number; nombre: string }>; m3Np: number | null; unidadesNp: number | null; nuestro: boolean } | null> {
+  try {
+    if (!np.plant_id) return null
+    const [{ data, error }, { data: c, error: ec }] = await Promise.all([
+      sb.from("zomatik_np").select("bombeo_m3, bomba_unidades").eq("id", np.id).maybeSingle(),
+      sb.from("zomatik_np_config").select("activo, bombeo_activo, bombeo_m3_articulo, bomba_arrastre_articulo").eq("plant_id", np.plant_id).maybeSingle(),
+    ])
+    if (error || ec || !c) return null
+    const cf = c as { activo?: boolean; bombeo_activo?: boolean; bombeo_m3_articulo?: number | null; bomba_arrastre_articulo?: number | null }
+    const m3Np = Number((data as { bombeo_m3?: unknown } | null)?.bombeo_m3) > 0 ? Number((data as { bombeo_m3: unknown }).bombeo_m3) : null
+    const unidadesNp = Number((data as { bomba_unidades?: unknown } | null)?.bomba_unidades) > 0 ? Number((data as { bomba_unidades: unknown }).bomba_unidades) : null
+    const nuestro = m3Np !== null || unidadesNp !== null
+    const llave = cf.activo === true && cf.bombeo_activo === true
+    const m3Art = Number(cf.bombeo_m3_articulo) || 0, arrArt = Number(cf.bomba_arrastre_articulo) || 0
+    if (!(llave || nuestro) || !m3Art || !arrArt) return null
+    const arts = await articulosBombeo(sb, { m3Articulo: m3Art, arrastreArticulo: arrArt })
+    return { arts: { bombeo_m3: { codigo: m3Art, nombre: arts.bombeo_m3.nombre }, bomba_arrastre: { codigo: arrArt, nombre: arts.bomba_arrastre.nombre } }, m3Np, unidadesNp, nuestro }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Los remitos grabados contra una NP o de un pedido (como `remitidoNp`): m³ bombeados y bombas que llevaron.
+ * `conservador` (para el próximo remito del pedido, 6.6): con `bombeoYaRemitido`, un remito del que no se sabe qué
+ * bombeo llevó (un corte, uno hecho a mano) cuenta como que llevó todo, así la bomba nunca se manda dos veces. Sin él
+ * (piso del ajuste / la edición), solo lo que se sabe.
+ */
+export async function bombeoRemitido(sb: SB, campo: "np_id" | "scheduled_dispatch_id", id: string, sinRemito?: string, conservador = false): Promise<Bombeo & { sinDato?: boolean; unidadesConocidas?: number }> {
+  const { data, error } = await sb.from("zomatik_remitos").select("id, estado, remito_estado, paso, m3, bombeo_m3, bomba_unidades").eq(campo, id).neq("estado", "anulado")
+  if (error) throw error
+  type F = { id: string; estado: string | null; remito_estado: string | null; paso: string | null; m3: number | string | null; bombeo_m3: number | string | null; bomba_unidades: number | string | null }
+  const contado = (r: F) => r.remito_estado === "ok" || (r.estado !== "error" && PASOS_REMITO_GRABADO.includes(r.paso || ""))
+  const todas = ((data as F[]) || []).filter((r) => r.id !== sinRemito)
+  if (conservador) return bombeoYaRemitido(todas.map((r) => ({ m3: r.m3, bombeo_m3: r.bombeo_m3, bomba_unidades: r.bomba_unidades, contado: contado(r), aMano: r.remito_estado === "a_mano" })))
+  const filas = todas.filter(contado)
+  return { m3: filas.reduce((t, r) => t + (Number(r.bombeo_m3) || 0), 0), unidades: filas.reduce((t, r) => t + (Number(r.bomba_unidades) || 0), 0) }
+}
+
+/**
+ * El bombeo para el robot del ajuste / la edición (`DatosAjuste.servicios`, 6.5). Con bombeo nuestro en la NP, el
+ * objetivo (`objetivoBombeo`: lo del pedido para esta NP, nunca menos de lo remitido contra ella); con renglones que el
+ * sistema no puso (NP traída o de antes), objetivo null: el bombeo no se toca. Si no se puede calcular, no se toca.
+ */
+export async function bombeoParaAjuste(sb: SB, np: { id: string; plant_id?: string | null }, o: { pedidoId: string | null; m3Objetivo: number }): Promise<ServicioAjuste[] | null> {
+  const b = await bombeoDeLaNp(sb, np)
+  if (!b) return null
+  const sin = (objetivo: Bombeo | null): ServicioAjuste[] => [
+    { clave: "bombeo_m3", ...b.arts.bombeo_m3, cantNp: b.m3Np, objetivo: objetivo ? objetivo.m3 : null },
+    { clave: "bomba_arrastre", ...b.arts.bomba_arrastre, cantNp: b.unidadesNp, objetivo: objetivo ? objetivo.unidades : null },
+  ]
+  if (!b.nuestro || !o.pedidoId) return sin(null)
+  try {
+    const [pedido, otras, remitido] = await Promise.all([bombeoDePedido(sb, o.pedidoId), bombeoOtrasNp(sb, o.pedidoId, np.id), bombeoRemitido(sb, "np_id", np.id)])
+    return sin(objetivoBombeo({ pedido, m3Objetivo: o.m3Objetivo, otras, remitido }))
+  } catch (e) {
+    console.error("[zomatik-np] bombeo para ajustar", np.id, (e as Error)?.message)
+    return sin(null)
+  }
+}
+
+/** ¿Hay que cambiar el bombeo de la NP? */
+export const bombeoCambia = (s: ServicioAjuste[] | null | undefined) => (s || []).some((x) => x.objetivo !== null && Math.abs(x.objetivo - (x.cantNp ?? 0)) > TOL_AJUSTE)
+
+/** Guarda el bombeo que quedó en la NP (`zomatik_np.bombeo_m3` / `bomba_unidades`; 0 = sin renglón = nulo). Nunca corta. */
+export async function guardarBombeoNp(sb: SB, npId: string, b: { m3?: number | null; unidades?: number | null }): Promise<void> {
+  const v = (x: number | null | undefined, d: number) => (x !== null && x !== undefined && x > 0 ? Math.round(x * 10 ** d) / 10 ** d : null)
+  try {
+    const { error } = await sb.from("zomatik_np").update({ bombeo_m3: v(b.m3, 3), bomba_unidades: v(b.unidades, 2) } as never).eq("id", npId)
+    if (error) console.error("[zomatik-np] bombeo de la NP:", error.message)
+  } catch (e) {
+    console.error("[zomatik-np] bombeo de la NP:", (e as Error)?.message)
+  }
+}
+
+/** Lo que el robot dice que quedó en los renglones del bombeo → { m3, unidades } para `guardarBombeoNp`. */
+export function bombeoDeServicios(xs: { clave: ClaveServicio; cantidad: number | null }[] | null | undefined): { m3: number | null; unidades: number | null } {
+  const c = (k: ClaveServicio) => xs?.find((x) => x.clave === k)?.cantidad ?? null
+  return { m3: c("bombeo_m3"), unidades: c("bomba_arrastre") }
+}
+
+/** El bombeo en la Actividad de "NP generada" (con los precios: Actividad es de gerenciales). */
+function detalleBombeo(r: ResultadoNp, np: { tipo: string }): Record<string, unknown> {
+  const xs = (r.servicios || []).filter((x) => (x.cantidad ?? 0) > 0)
+  if (!xs.length) return {}
+  const de = np.tipo === "proyecto" ? "del proyecto" : "de la lista"
+  const pr = (p: number | null) => (precioValido(p) ? ` ($ ${textoPrecio(p)}` : null)
+  const partes = xs.map((x) => {
+    const p = pr(x.precio)
+    return x.clave === "bombeo_m3" ? `${textoNum(x.cantidad!)} m³ bombeados${p ? `${p}/m³)` : ""}` : `${textoBombas(x.cantidad!)}${p ? `${p})` : ""}`
+  })
+  return { Bombeo: `${partes.join(" + ")}, ${de}` }
 }
 
 /** ¿La NP tiene remitos? (reporte de remitos de venta, solo lectura). Si no se puede leer, null. */
@@ -1950,21 +2132,50 @@ export async function guardarFibraNp(sb: SB, npId: string, kg: number | null): P
   }
 }
 
+type AvisoNp = { npId: string; numero: string | null; marca: string; usuario: string; pedidoId: string | null; plantId: string | null; titulo: string; mensaje: string; lineas?: string[] }
+
 /**
  * Un problema con la fibra de una NP (spec 2026-11-25): Actividad y mail a Bautista UNA sola vez por NP
  * (`zomatik_np.fibra_aviso_at`, se marca antes de avisar). Nunca corta.
  */
-export async function avisarFibraNp(sb: SB, avisar: AvisarFn, o: { npId: string; numero: string | null; marca: string; usuario: string; pedidoId: string | null; plantId: string | null; titulo: string; mensaje: string; lineas?: string[] }): Promise<boolean> {
+export async function avisarFibraNp(sb: SB, avisar: AvisarFn, o: AvisoNp): Promise<boolean> {
+  return avisarUnaVezNp(sb, avisar, o, "fibra_aviso_at", "fibra")
+}
+
+/**
+ * Lo mismo para el bombeo (spec 2026-12-02): una sola vez por NP. Sin `motivo` (el renglón que falta o no entra, el
+ * ajuste o la edición), con `zomatik_np.bombeo_aviso_at`. Con `motivo` (otro problema distinto, que no tiene que quedar
+ * tapado por aquel): una vez por NP y motivo, con la marca `AvisoBombeo` = "<motivo>:<NP>" en Actividad (sin columna nueva).
+ */
+export async function avisarBombeoNp(sb: SB, avisar: AvisarFn, o: AvisoNp, motivo?: "calculo" | "bomba_sin_dato"): Promise<boolean> {
+  if (!motivo) return avisarUnaVezNp(sb, avisar, o, "bombeo_aviso_at", "bombeo")
   try {
-    const { data, error } = await sb.from("zomatik_np").update({ fibra_aviso_at: new Date().toISOString() } as never).eq("id", o.npId).is("fibra_aviso_at", null).select("id")
+    const clave = `${motivo}:${o.npId}`
+    const { data, error } = await sb.from("activity_log").select("id").eq("entity", "zomatik_np").eq("details->>AvisoBombeo", clave).limit(1)
+    if (error || ((data as unknown[]) || []).length) return false
+    const ref = `Pedido ${(o.pedidoId || "").slice(0, 8)}`
+    await actividadNp(sb, { usuario: o.usuario, pedidoId: o.pedidoId, plantId: o.plantId, referencia: ref, detalle: { "Qué pasó": o.titulo, Mensaje: o.mensaje, NP: o.numero, Marca: o.marca, AvisoBombeo: clave } })
+    const r = await avisar(sb, `${o.titulo} · ${o.numero || ref}`, [ref, o.mensaje, ...(o.lineas || []), `NP: ${o.numero || "?"}`, `Marca: ${o.marca}`, "Este aviso llega una sola vez por NP."])
+    if (!r.enviado) console.error("[zomatik-np] aviso del bombeo:", r.motivo)
+    return true
+  } catch (e) {
+    console.error("[zomatik-np] aviso del bombeo", o.npId, (e as Error)?.message)
+    return false
+  }
+}
+
+/** Actividad y mail a Bautista UNA sola vez por NP: se marca `columna` (si estaba vacía) antes de avisar. Nunca corta. */
+async function avisarUnaVezNp(sb: SB, avisar: AvisarFn, o: AvisoNp, columna: "fibra_aviso_at" | "bombeo_aviso_at", que: string): Promise<boolean> {
+  try {
+    const { data, error } = await sb.from("zomatik_np").update({ [columna]: new Date().toISOString() } as never).eq("id", o.npId).is(columna, null).select("id")
     if (error || !((data as unknown[]) || []).length) return false
     const ref = `Pedido ${(o.pedidoId || "").slice(0, 8)}`
     await actividadNp(sb, { usuario: o.usuario, pedidoId: o.pedidoId, plantId: o.plantId, referencia: ref, detalle: { "Qué pasó": o.titulo, Mensaje: o.mensaje, NP: o.numero, Marca: o.marca } })
     const r = await avisar(sb, `${o.titulo} · ${o.numero || ref}`, [ref, o.mensaje, ...(o.lineas || []), `NP: ${o.numero || "?"}`, `Marca: ${o.marca}`, "Este aviso llega una sola vez por NP."])
-    if (!r.enviado) console.error("[zomatik-np] aviso de la fibra:", r.motivo)
+    if (!r.enviado) console.error(`[zomatik-np] aviso de${que === "fibra" ? " la fibra" : "l bombeo"}:`, r.motivo)
     return true
   } catch (e) {
-    console.error("[zomatik-np] aviso de la fibra", o.npId, (e as Error)?.message)
+    console.error(`[zomatik-np] aviso de${que === "fibra" ? " la fibra" : "l bombeo"}`, o.npId, (e as Error)?.message)
     return false
   }
 }
@@ -2038,7 +2249,9 @@ async function trabajarGenerar(sb: SB, np: FilaNpDB, ctx: Contexto, previo: { es
     if (guardo) {
       if (np.scheduled_dispatch_id) await sb.from("zomatik_np_excepciones").update({ regularizado_at: ahora } as never).eq("scheduled_dispatch_id", np.scheduled_dispatch_id).is("regularizado_at", null)
       if (r.fibraKg !== undefined && r.fibraKg !== null) await guardarFibraNp(sb, np.id, r.fibraKg)
-      await actividadNp(sb, { usuario: ctx.usuario, action: "crear", pedidoId: np.scheduled_dispatch_id, plantId: np.plant_id, referencia: ref, detalle: { "Qué pasó": `NP generada en Zomatik: ${r.numero}`, "m³": np.m3, Tipo: np.tipo === "proyecto" ? `Proyecto ${np.proyecto_codigo}` : "NP nueva", ...(await detallePrecio(sb, np, r, datos.precioInfo)), ...detalleFibra(r, datos.fibra) } })
+      // El bombeo que quedó en la NP (spec 2026-12-02, 6.3): nunca 0 (sin renglón = nulo)
+      if (r.servicios?.length) await guardarBombeoNp(sb, np.id, bombeoDeServicios(r.servicios))
+      await actividadNp(sb, { usuario: ctx.usuario, action: "crear", pedidoId: np.scheduled_dispatch_id, plantId: np.plant_id, referencia: ref, detalle: { "Qué pasó": `NP generada en Zomatik: ${r.numero}`, "m³": np.m3, Tipo: np.tipo === "proyecto" ? `Proyecto ${np.proyecto_codigo}` : "NP nueva", ...(await detallePrecio(sb, np, r, datos.precioInfo)), ...detalleFibra(r, datos.fibra), ...detalleBombeo(r, np) } })
       await precioDespuesDeOk(sb, np, r, ctx, ref)
       // Generada y verificada con la marca: se autoriza en el momento (03/11), si no el remito no la ve
       if (r.codigo && r.sucursal === SUCURSAL_REBUCRET) {
@@ -2584,6 +2797,8 @@ export type EstadoPedidoNp = {
   editar: boolean
   /** La llave de la fibra de la planta (spec 2026-11-25): con ella, el despacho avisa si la NP no tiene la fibra. */
   fibra?: boolean
+  /** La llave del bombeo de la planta (spec 2026-12-02): con ella, Programación avisa si la NP no tiene el bombeo. */
+  bombeo?: boolean
   modo: ModoNp
   /** El pedido entra en la NP automática (cargado después de prender la llave). */
   entra: boolean
@@ -2591,7 +2806,7 @@ export type EstadoPedidoNp = {
    * Las NP que usa el pedido (con los m³ que reserva de cada una, lo libre de la NP y si es traída de Zomatik). Con la
    * llave de la edición: si se puede editar cuando el pedido cambia y su última edición (spec 2026-11-18).
    */
-  nps: (FilaNpDB & { m3_uso: number; libre: number; traida: boolean; editable?: boolean; edicion?: EdicionNpEstado | null; fibra_kg?: number | null })[]
+  nps: (FilaNpDB & { m3_uso: number; libre: number; traida: boolean; editable?: boolean; edicion?: EdicionNpEstado | null; fibra_kg?: number | null; bombeo_m3?: number | null; bomba_unidades?: number | null })[]
   /** El pedido está cancelado o completo: sus NP con saldo van a "NP con saldo". */
   cerrado: boolean
   excepcion: { autorizado_por: string; motivo_tipo: string; motivo: string | null } | null
@@ -2606,9 +2821,10 @@ export type EdicionNpEstado = {
   m3_np: number | null; m3_objetivo: number | null; m3_uso_objetivo: number | null
 }
 
-export async function estadoPedidos(ids: string[], sb: SB = sbServicio()): Promise<{ porPedido: Record<string, EstadoPedidoNp>; plantas: Record<string, { activo: boolean; modo: ModoNp; aviso_hasta: string | null; editar: boolean }> }> {
+export async function estadoPedidos(ids: string[], sb: SB = sbServicio()): Promise<{ porPedido: Record<string, EstadoPedidoNp>; plantas: Record<string, { activo: boolean; modo: ModoNp; aviso_hasta: string | null; editar: boolean; bombeo?: boolean }> }> {
   const plantas = await plantasNp(sb)
-  const resumen = Object.fromEntries(Object.values(plantas).map((p) => [p.id, { activo: !!p.zomatik_np_activo, modo: modoDe(p), aviso_hasta: p.aviso_hasta ?? null, editar: !!llaveEdicion(p) }]))
+  // `bombeo` solo con la llave del bombeo (así, sin ella, la respuesta es la de siempre)
+  const resumen = Object.fromEntries(Object.values(plantas).map((p) => [p.id, { activo: !!p.zomatik_np_activo, modo: modoDe(p), aviso_hasta: p.aviso_hasta ?? null, editar: !!llaveEdicion(p), ...(bombeoDe(p) ? { bombeo: true } : {}) }]))
   if (!ids.length || !Object.values(plantas).some((p) => p.zomatik_np_activo)) {
     return { porPedido: {}, plantas: resumen }
   }
@@ -2637,6 +2853,12 @@ export async function estadoPedidos(ids: string[], sb: SB = sbServicio()): Promi
     const { data: fk, error: efk } = await sb.from("zomatik_np").select("id, fibra_kg").in("id", nps.map((x) => x.id))
     if (!efk) for (const x of (fk as { id: string; fibra_kg: number | string | null }[]) || []) fibraKg.set(x.id, Number(x.fibra_kg) > 0 ? Number(x.fibra_kg) : null)
   }
+  // El bombeo de cada NP (spec 2026-12-02): igual, aparte y solo con alguna planta con la llave del bombeo
+  const bombeoNp = new Map<string, { bombeo_m3: number | null; bomba_unidades: number | null }>()
+  if (nps.length && Object.values(plantas).some((p) => !!bombeoDe(p))) {
+    const { data: bk, error: ebk } = await sb.from("zomatik_np").select("id, bombeo_m3, bomba_unidades").in("id", nps.map((x) => x.id))
+    if (!ebk) for (const x of (bk as { id: string; bombeo_m3: number | string | null; bomba_unidades: number | string | null }[]) || []) bombeoNp.set(x.id, { bombeo_m3: Number(x.bombeo_m3) > 0 ? Number(x.bombeo_m3) : null, bomba_unidades: Number(x.bomba_unidades) > 0 ? Number(x.bomba_unidades) : null })
+  }
   const num = (n: number | null) => (n === null || n === undefined ? null : Number(n))
   const ultimaEdicion = (npId: string, pedidoId: string): EdicionNpEstado | null => {
     const a = (ctxEd.ajustes || []).filter((x) => x.np_id === npId && x.scheduled_dispatch_id === pedidoId && esEdicion(x) && x.estado !== "anulado").sort((x, y) => y.created_at.localeCompare(x.created_at))[0]
@@ -2651,7 +2873,7 @@ export async function estadoPedidos(ids: string[], sb: SB = sbServicio()): Promi
       .map((u) => {
         const x = nps.find((n) => n.id === u.np_id)
         if (!x) return null
-        const base = { ...x, m3_uso: Number(u.m3), libre: Math.max(0, saldos.get(x.id)?.libre ?? 0), traida: esNpTraida(x.marca), fibra_kg: fibraKg.get(x.id) ?? null }
+        const base = { ...x, m3_uso: Number(u.m3), libre: Math.max(0, saldos.get(x.id)?.libre ?? 0), traida: esNpTraida(x.marca), fibra_kg: fibraKg.get(x.id) ?? null, ...(bombeoNp.get(x.id) || {}) }
         if (ctxEd.ajustes === null) return base
         return { ...base, editable: !!llaveEdicion(planta) && editableDe(planta, x, p.id, ctxEd).editable, edicion: ultimaEdicion(x.id, p.id) }
       })
@@ -2662,6 +2884,7 @@ export async function estadoPedidos(ids: string[], sb: SB = sbServicio()): Promi
       activo: !!planta?.zomatik_np_activo,
       editar: !!llaveEdicion(planta),
       fibra: !!fibraDe(planta),
+      ...(bombeoDe(planta) ? { bombeo: true } : {}),
       modo,
       entra,
       nps: suyas,

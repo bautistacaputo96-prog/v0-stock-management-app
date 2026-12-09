@@ -23,6 +23,8 @@ export type PedidoAccion = {
   metodo_descarga?: "bomba" | "directo" | null
   bomba_hora?: string | null
   bomba_la_pone?: string | null
+  /** Bombeo en la NP (spec 2026-12-02): solo existe con su migración */
+  bomba_tipo?: string | null
   status?: string
   confirmado_at?: string | null
   suspendido_at?: string | null
@@ -75,12 +77,14 @@ export function errorCantidadPedido(m3: number, antes?: { quantity_m3: number | 
 }
 
 /**
- * El método de descarga. Al pasar a directo no queda nada de bomba (si la base ya tiene esas columnas).
+ * El método de descarga. Al pasar a directo no queda nada de bomba (si la base ya tiene esas columnas): tampoco el tipo,
+ * las bombas a cobrar ni los m³ bombeados (spec 2026-12-02), si el pedido las trae (migración del bombeo aplicada).
  * `actividad`: deja la línea en Actividad (Guardar y confirmar); la vista de siempre no la dejaba (la deja el rearmado).
  */
 export async function guardarMetodoPedido(sb: any, p: PedidoAccion, metodo: "bomba" | "directo", actividad = false): Promise<{ error: string | null; cambios: Record<string, unknown> }> {
   const limpiarBomba = metodo === "directo" && "bomba_la_pone" in p ? { bomba_la_pone: null, bomba_empresa_id: null, bomba_hora: null } : {}
-  const cambios = { metodo_descarga: metodo, ...limpiarBomba }
+  const limpiarBombeo = metodo === "directo" && "bomba_tipo" in p ? { bomba_tipo: null, bomba_unidades: null, bomba_m3: null } : {}
+  const cambios = { metodo_descarga: metodo, ...limpiarBomba, ...limpiarBombeo }
   const { error } = await sb.from("scheduled_dispatches").update(cambios).eq("id", p.id)
   if (error) return { error: error.message || "No se pudo guardar el método", cambios }
   if (actividad && (p.metodo_descarga || null) !== metodo) {
