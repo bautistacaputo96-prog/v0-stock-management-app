@@ -575,8 +575,8 @@ export function chipNp(e: EstadoPedidoNp | undefined | null): { texto: string; c
   const sinAut = vivas.filter((x) => x.estado === "ok" && (x.paso === "sin_autorizar" || x.paso === "autorizar_revisar"))
   if (!malas.length && sinAut.length) return { texto: "NP sin autorizar en Zomatik", clase: "aviso", titulo: sinAut.map((x) => `${x.numero || "NP"}: ${x.mensaje || "sin autorizar"}`).join("\n") }
   if (!malas.length) return { texto: `${vivas.map((x) => corto(x.numero)).join(" + ")} ✓`, clase: "ok", titulo }
-  // Un error de verdad pesa más que una NP esperando vínculo (10/12/2026: esa sale sola cuando alguien vincula)
-  const peor = malas.find((x) => x.estado === "error" && !esperandoVinculo(x)) || malas.find((x) => x.estado === "error") || malas.find((x) => x.estado === "revisar") || malas[0]
+  // Un error de verdad y una NP para revisar pesan más que una NP esperando vínculo (10/12/2026: esa sale sola cuando alguien vincula)
+  const peor = malas.find((x) => x.estado === "error" && !esperandoVinculo(x)) || malas.find((x) => x.estado === "revisar") || malas.find((x) => x.estado === "error") || malas[0]
   if (esperandoVinculo(peor)) return { texto: "NP: falta vincular", clase: "aviso", titulo }
   const t = peor.estado === "error" ? "NP con error" : peor.estado === "revisar" ? "NP: revisar" : peor.estado === "generando" ? "Generando NP…" : "NP pendiente"
   return { texto: t, clase: peor.estado === "revisar" || peor.estado === "generando" ? "aviso" : "mal", titulo }

@@ -432,7 +432,7 @@ export function VincularCartel({
                 {confirmarOtra && (
                   <div className="space-y-1.5 rounded border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900">
                     <p>
-                      <span className="font-medium">{confirmarOtra.nombre} · {confirmarOtra.codigo}.</span> {f.planta || "Esta planta"} va a usar el artículo de {confirmarOtra.otra}. La NP sale con su precio de lista. Queda para los próximos pedidos con esta fórmula.
+                      <span className="font-medium">{confirmarOtra.nombre} · {confirmarOtra.codigo}.</span> {f.planta || "Esta planta"} va a usar el artículo de {confirmarOtra.otra}. La NP sale con su precio de lista y la OF sale con ese artículo; los materiales que descuenta la OF salen de la fórmula del sistema. Queda para los próximos pedidos con esta fórmula.
                     </p>
                     <div className="flex gap-2">
                       <Button type="button" size="sm" className="h-6 px-2 text-[11px]" disabled={!!grabando} onClick={() => elegir("formula", confirmarOtra.codigo, confirmarOtra.nombre, true)}>

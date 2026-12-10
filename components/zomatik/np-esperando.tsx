@@ -50,6 +50,8 @@ export function NpEsperando({ visible, plantId, puedeVincular, puedeOtraPlanta, 
   const lista = filas || []
 
   async function generar(x: Fila) {
+    // Fecha pasada: pudo hacerse a mano en Zomatik; generarla otra vez duplicaría la NP
+    if (x.fecha_pasada && !window.confirm(`El pedido es del ${ddmm(x.fecha)}. ¿No se hizo a mano en Zomatik? Si ya está hecha, no la generes.`)) return
     setTrabajando(x.pedido_id)
     const r = await generarNpAhora(x.pedido_id)
     setMsg((m) => ({ ...m, [x.pedido_id]: { texto: r.texto, ok: r.ok } }))

@@ -2296,11 +2296,14 @@ export async function avisoEsperandoVinculo(sb: SB, np: FilaNpDB, datos: Pick<Da
   const titulo = ["NP esperando vínculo", plantaNombre, ddmm(fecha), datos.clienteNombre].filter(Boolean).join(" · ")
   let formula = ""
   let sugerido: string | null = null
+  // La fórmula tiene artículo, pero ese artículo no tiene código de sistema: no se arregla eligiendo, lo corrige un gerencial
+  let sinCodigoSistema = false
   try {
-    const { data: f0 } = np.formula_id ? await sb.from("formulas").select("id, name, code, plant_id").eq("id", np.formula_id).maybeSingle() : { data: null }
-    const f = f0 as { id: string; name: string; code: string | null; plant_id: string | null } | null
+    const { data: f0 } = np.formula_id ? await sb.from("formulas").select("id, name, code, plant_id, zomatik_articulo_codigo").eq("id", np.formula_id).maybeSingle() : { data: null }
+    const f = f0 as { id: string; name: string; code: string | null; plant_id: string | null; zomatik_articulo_codigo?: number | null } | null
     formula = f ? f.code || f.name : ""
-    if (f && datos.clienteCodigo && mensaje.startsWith(MSJ_SIN_ARTICULO)) {
+    sinCodigoSistema = !!f && f.zomatik_articulo_codigo != null && !!datos.clienteCodigo && mensaje.startsWith(MSJ_SIN_ARTICULO)
+    if (f && !sinCodigoSistema && datos.clienteCodigo && mensaje.startsWith(MSJ_SIN_ARTICULO)) {
       const arts: ArticuloSug[] = []
       for (let desde = 0; ; desde += 1000) {
         const { data, error } = await sb.from("zomatik_articulos").select("codigo, nombre, linea, codigo_sistema").range(desde, desde + 999)
@@ -2316,7 +2319,9 @@ export async function avisoEsperandoVinculo(sb: SB, np: FilaNpDB, datos: Pick<Da
     console.error("[zomatik-np] sugerencia para el aviso:", e)
   }
   const porCliente = mensaje.startsWith(MSJ_SIN_CLIENTE)
-  const dondeVincular = !np.scheduled_dispatch_id
+  const dondeVincular = sinCodigoSistema
+    ? "La fórmula está vinculada con un artículo sin código de sistema: lo corrige un gerencial en Vínculos con Zomatik y la NP sale sola en 10 minutos."
+    : !np.scheduled_dispatch_id
     ? "Vinculalo (Fórmulas o Vínculos con Zomatik) y tocá «Generar ahora» en NP sin programar."
     : porCliente
     ? "Vinculalo en Programación › NP esperando vínculo o en el pedido (⋯): la NP sale sola en 10 minutos."

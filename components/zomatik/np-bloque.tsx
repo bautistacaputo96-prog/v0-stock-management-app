@@ -474,6 +474,9 @@ export function NpBloque({
   const esperaTexto = errorPorVinculo
     ? faltaTexto || (yaTiene.some((x) => x.estado === "error" && String(x.mensaje || "").startsWith(MSJ_SIN_CLIENTE)) ? "el cliente" : "la fórmula")
     : ""
+  // Ya está vinculado (en este cartel, en Fórmulas, en Vínculos o por script) y la NP sigue esperando: no sale sola
+  // (por ejemplo, fecha pasada o vinculado desde este mismo pedido): hay que tocar «Generar NP ahora»
+  const yaVinculada = errorPorVinculo && !!faltan && !faltaTexto
   // Una sola NP y editable: al cambiar los m³ se edita en Zomatik. Misma cuenta que el servidor (lo de los otros pedidos
   // + máx(m³ del pedido, lo despachado)); si lo libre de la NP alcanza, no cambia
   const pasaA = (() => {
@@ -559,9 +562,11 @@ export function NpBloque({
       {(avisoVinculo || errorPorVinculo) && (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900">
           <span className="min-w-0 flex-1">
-            {errorPorVinculo ? `La NP espera que se vincule ${esperaTexto}. Sale sola cuando se vincule.` : `Falta vincular con Zomatik: ${faltaTexto}. Sin eso la NP no sale.`}
+            {yaVinculada
+              ? "Ya está vinculada: tocá Generar NP ahora."
+              : errorPorVinculo ? `La NP espera que se vincule ${esperaTexto}. Sale sola cuando se vincule.` : `Falta vincular con Zomatik: ${faltaTexto}. Sin eso la NP no sale.`}
           </span>
-          {botonVincular}
+          {!yaVinculada && botonVincular}
         </div>
       )}
       {avisoProyecto && (

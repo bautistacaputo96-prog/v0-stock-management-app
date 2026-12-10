@@ -220,7 +220,8 @@ export async function aplicarDesdePedido(it: Item, o: { usuario: string; pedidoI
     const detalle = `${z.razon_social} (${codigo})`
     await actividad(sb, { usuario: o.usuario, entity: "cliente", entityId: it.id, reference: c.name, details: { "Vínculo con Zomatik": detalle, Desde: desde, Antes: antesDe(c.zomatik_vinculo) } })
     if (ped) await actividadNp(sb, { usuario: o.usuario, pedidoId: ped.id, plantId: ped.plant_id, referencia: `Pedido ${ped.id.slice(0, 8)}`, detalle: { "Qué pasó": `Vinculó el cliente «${c.name}» con ${detalle}` } })
-    const reencolados = await reencolarEsperandoVinculo(sb, { clientId: it.id }, o.usuario)
+    // Las NP de ESTE pedido no: las cubren el Guardar del formulario o «Generar NP ahora» del cartel (alTerminar "generar")
+    const reencolados = await reencolarEsperandoVinculo(sb, { clientId: it.id, excluirPedido: ped?.id ?? pedidoId }, o.usuario)
     return { ok: true, tipo: "cliente", id: it.id, codigo, nombre: z.razon_social, antes: antesDe(c.zomatik_vinculo), reencolados }
   }
 
@@ -257,7 +258,8 @@ export async function aplicarDesdePedido(it: Item, o: { usuario: string; pedidoI
     details: { "Artículo de Zomatik": detalle, Desde: desde, Antes: antesDe(f.zomatik_vinculo), ...(otra ? { "Artículo de otra planta": `${otra} — confirmó ${o.usuario}` } : {}) },
   })
   if (ped) await actividadNp(sb, { usuario: o.usuario, pedidoId: ped.id, plantId: ped.plant_id, referencia: `Pedido ${ped.id.slice(0, 8)}`, detalle: { "Qué pasó": `Vinculó la fórmula «${nombreF}» con ${detalle}` } })
-  const reencolados = await reencolarEsperandoVinculo(sb, { formulaId: it.id }, o.usuario)
+  // Las NP de ESTE pedido no: las cubren el Guardar del formulario o «Generar NP ahora» del cartel (alTerminar "generar")
+  const reencolados = await reencolarEsperandoVinculo(sb, { formulaId: it.id, excluirPedido: ped?.id ?? pedidoId }, o.usuario)
   return { ok: true, tipo: "formula", id: it.id, codigo, nombre: a.nombre, antes: antesDe(f.zomatik_vinculo), reencolados }
 }
 
@@ -269,13 +271,18 @@ export async function aplicarDesdePedido(it: Item, o: { usuario: string; pedidoI
 type NpErrorV = { id: string; scheduled_dispatch_id: string | null; plant_id: string | null; client_id: string | null; formula_id: string | null; fecha: string; mensaje: string | null }
 type PedidoE = { id: string; status: string | null; client_id: string | null; formula_id: string | null; plant_id: string | null; quantity_m3?: number | null }
 
-/** Las NP en "error" por vínculo (con pedido), del filtro dado. */
+/** Hasta cuántos días para atrás se mira (las NP en error más viejas no entran en la lista ni se reencolan). */
+export const DIAS_ESPERANDO = 60
+
+const diasAntes = (dia: string, n: number) => new Date(Date.parse(`${dia}T12:00:00Z`) - n * 86400_000).toISOString().slice(0, 10)
+
+/** Las NP en "error" por vínculo (con pedido), del filtro dado: de los últimos 60 días, las más nuevas primero. */
 async function npsEnErrorPorVinculo(sb: SB, filtro: { formulaId?: string | null; clientId?: string | null; plantId?: string | null }): Promise<NpErrorV[]> {
-  let q = sb.from("zomatik_np").select("id, scheduled_dispatch_id, plant_id, client_id, formula_id, fecha, mensaje").eq("estado", "error")
+  let q = sb.from("zomatik_np").select("id, scheduled_dispatch_id, plant_id, client_id, formula_id, fecha, mensaje").eq("estado", "error").gte("fecha", diasAntes(hoyAR(), DIAS_ESPERANDO))
   if (filtro.formulaId) q = q.eq("formula_id", filtro.formulaId)
   if (filtro.clientId) q = q.eq("client_id", filtro.clientId)
   if (filtro.plantId) q = q.eq("plant_id", filtro.plantId)
-  const { data, error } = await q.limit(500)
+  const { data, error } = await q.order("fecha", { ascending: false }).limit(500)
   if (error) throw error
   return ((data as unknown as NpErrorV[]) || []).filter((x) => !!x.scheduled_dispatch_id && esFaltaDeVinculo(x.mensaje))
 }
@@ -316,10 +323,11 @@ async function faltasDe(sb: SB, clientIds: string[], formulaIds: string[]): Prom
  * `proximo_intento = ahora` (salen en la próxima pasada, ≤ 10 min). Solo si la NP está en "error" por vínculo, es de esa
  * fórmula o ese cliente, el pedido no está cancelado ni completo, la fecha es de hoy en adelante y ya no le falta nada
  * (cliente y artículo con código de sistema; si falta el otro, se quedaría esperando igual y mandaría otro mail). Las de
- * fecha pasada no se tocan (pudieron hacerse a mano): quedan en la lista con «Generar NP ahora». Devuelve cuántas.
+ * fecha pasada no se tocan (pudieron hacerse a mano): quedan en la lista con «Generar NP ahora». `excluirPedido`: el
+ * pedido desde el que se vincula (lo cubren el Guardar del formulario o «Generar NP ahora» del cartel). Devuelve cuántas.
  * Nunca corta el vínculo: si falla, se registra y devuelve 0.
  */
-export async function reencolarEsperandoVinculo(sb: SB, o: { formulaId?: string | null; clientId?: string | null }, usuario: string): Promise<number> {
+export async function reencolarEsperandoVinculo(sb: SB, o: { formulaId?: string | null; clientId?: string | null; excluirPedido?: string | null }, usuario: string): Promise<number> {
   if (!o.formulaId && !o.clientId) return 0
   try {
     const hoy = hoyAR()
@@ -333,6 +341,7 @@ export async function reencolarEsperandoVinculo(sb: SB, o: { formulaId?: string 
     for (const np of nps) {
       const ped = peds.get(np.scheduled_dispatch_id!)
       if (!ped || ped.status === "cancelled" || ped.status === "completed") continue
+      if (o.excluirPedido && ped.id === o.excluirPedido) continue
       if (!np.client_id || !f.cliente.get(np.client_id)?.ok) continue
       const form = np.formula_id ? f.formula.get(np.formula_id) : undefined
       if (!form || form.falta !== null) continue
@@ -375,14 +384,14 @@ export type NpEsperando = {
   fecha_pasada: boolean
 }
 
-/** La lista «NP esperando vínculo con Zomatik»: NP en "error" por vínculo con pedido no cancelado, una por pedido. Sin montos. */
+/** La lista «NP esperando vínculo con Zomatik»: NP en "error" por vínculo con pedido activo (ni cancelado ni completo), una por pedido. Sin montos. */
 export async function npEsperandoVinculo(sb: SB = sbServicio(), o: { plantId?: string | null } = {}): Promise<NpEsperando[]> {
   const nps = await npsEnErrorPorVinculo(sb, { plantId: o.plantId && UUID.test(o.plantId) ? o.plantId : null })
   if (!nps.length) return []
   const peds = await pedidosDe(sb, [...new Set(nps.map((x) => x.scheduled_dispatch_id!))])
   const vivas = nps.filter((x) => {
     const p = peds.get(x.scheduled_dispatch_id!)
-    return !!p && p.status !== "cancelled"
+    return !!p && p.status !== "cancelled" && p.status !== "completed"
   })
   const f = await faltasDe(sb, [...new Set(vivas.map((x) => x.client_id).filter((x): x is string => !!x))], [...new Set(vivas.map((x) => x.formula_id).filter((x): x is string => !!x))])
   const { data: pls } = await sb.from("plants").select("id, name")

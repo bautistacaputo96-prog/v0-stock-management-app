@@ -15,13 +15,14 @@
  *     mismas reglas): solo `vincular` un cliente o una fórmula que no tiene vínculo (o "No está en Zomatik"); 1 o 2 ítems.
  *
  *   POST /api/zomatik/vincular {desde: "formulas", items}   Fórmulas (10/12/2026, docs/specs/2026-12-10-formula-sin-articulo.md):
- *     lo mismo que desde el pedido, para una fórmula sin artículo, con `puedeVincularFormula`.
+ *     lo mismo que desde el pedido, para una fórmula sin artículo, con `puedeVincularFormula` (quien vincula desde el
+ *     pedido o un gerencial: los mismos que pueden usar el cartel).
  *   En los dos, `otraPlanta: true` en el ítem = confirmó el artículo de la otra planta (solo `puedeVincularOtraPlanta`).
  *   Al vincular, las NP que esperaban ese vínculo vuelven a "pendiente" (`reencolados` en cada resultado).
  *
  *   GET /api/zomatik/vincular?client_id=&formula_id=           qué falta vincular del pedido, con sugerencias
  *   GET /api/zomatik/vincular?buscar=cliente|articulo&q=       buscador del cartel (sin teléfonos ni mails)
- *     (con la misma permisión que el cartel o Fórmulas, o gerencial)
+ *     (con la misma permisión que el cartel, o gerencial)
  *   GET /api/zomatik/vincular?esperando=1&plant_id=            NP esperando vínculo (con programacion.ver; sin montos)
  */
 import { NextResponse } from "next/server"
@@ -46,7 +47,7 @@ export async function GET(req: Request) {
       res.headers.set("Cache-Control", "no-store")
       return res
     }
-    if (!puedeVincularFormula(u) && tipoDe(u) !== "gerencial") return NextResponse.json({ error: "Es de Programación." }, { status: 403 })
+    if (!puedeVincularDesdePedido(u) && tipoDe(u) !== "gerencial") return NextResponse.json({ error: "Es de Programación." }, { status: 403 })
     const buscar = p.get("buscar")
     const clientId = uuid(p.get("client_id"))
     const formulaId = uuid(p.get("formula_id"))
@@ -74,7 +75,7 @@ export async function POST(req: Request) {
       const u = r.sesion.usuario
       const deFormulas = body.desde === "formulas"
       if (deFormulas ? !puedeVincularFormula(u) : !puedeVincularDesdePedido(u))
-        return NextResponse.json({ error: deFormulas ? "Vincular la fórmula es de quien edita fórmulas o programa." : "Vincular desde el pedido es de Programación." }, { status: 403 })
+        return NextResponse.json({ error: deFormulas ? "Vincular la fórmula es de Programación o de un gerencial." : "Vincular desde el pedido es de Programación." }, { status: 403 })
       if (items.length === 0) return NextResponse.json({ error: "Nada para vincular" }, { status: 400 })
       if (items.length > 2) return NextResponse.json({ error: "Desde el pedido, un cliente y una fórmula como mucho" }, { status: 400 })
       if (deFormulas && items.some((it) => it?.tipo !== "formula")) return NextResponse.json({ error: "Desde Fórmulas solo se vincula una fórmula" }, { status: 400 })

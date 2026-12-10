@@ -331,9 +331,13 @@ export function puedeVincularOtraPlanta(usuario: UsuarioPermisos): boolean {
   return tipoDe(usuario) === "gerencial" || puedeCon(usuario, "programacion", "editar")
 }
 
-/** Vincular el artículo de una fórmula sin artículo desde Fórmulas (10/12/2026): quien vincula desde el pedido o `formulas.editar`. */
+/**
+ * Vincular el artículo de una fórmula sin artículo desde Fórmulas (10/12/2026): los mismos que pueden usar el cartel
+ * (quien vincula desde el pedido o un gerencial). `formulas.editar` solo no alcanza (revisión del 10/12).
+ */
 export function puedeVincularFormula(usuario: UsuarioPermisos): boolean {
-  return puedeVincularDesdePedido(usuario) || puedeCon(usuario, "formulas", "editar")
+  if (!usuario) return false
+  return puedeVincularDesdePedido(usuario) || tipoDe(usuario) === "gerencial"
 }
 
 export type Diferencia = { seccion: SeccionClave; accion: Accion; valor: boolean; plantilla: boolean }
