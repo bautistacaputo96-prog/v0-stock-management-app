@@ -18,6 +18,8 @@ import {
   type EstadoMail, type Amanecer, type ContenidoArmado, type Desaparecido,
 } from "@/lib/armado-dia"
 import { aHora } from "@/lib/planificador"
+import { npEsperandoVinculo } from "@/lib/zomatik/vincular-servidor"
+import { lineasSinNp } from "@/lib/armado-dia"
 
 type Sb = any
 
@@ -130,6 +132,15 @@ async function desaparecidosDe(sb: Sb, ant: ContenidoArmado | null, act: Conteni
   }))
 }
 
+/** Pedidos del día sin NP porque falta vincular con Zomatik (10/12/2026). Si no se puede leer, nada (el mail sale igual). */
+async function sinNpDe(sb: Sb, fecha: string): Promise<string[]> {
+  try {
+    return lineasSinNp(fecha, await npEsperandoVinculo(sb))
+  } catch {
+    return []
+  }
+}
+
 type Armado = { asunto: string; html: string; contenido: ContenidoArmado; huella: string; aviso: string | null; error: string | null; to: string[]; cc: string[] }
 
 /** Arma el mail de una fecha con la vista dada (con los escenarios +1/+2 para el resumen) */
@@ -146,6 +157,7 @@ async function armarMail(sb: Sb, datos: DatosDia, vista: VistaDia, o: { estado: 
     armadoEl: o.ahora, tipo: o.tipo, n: o.tipo === "actualizacion" ? Math.max(1, o.estado.envios) : 0, cambios, prueba: o.prueba, aviso: dest.aviso,
     mas1, mas2, arranque: arranque.length ? arranque : [{ mixer_id: "", plant_id: null, fuente: "sin_dato", estado_gps: null, lat: null, lng: null, km_planta: null, posicion_at: null, texto: o.gpsNota || "Todavía no se tomó el GPS: se toma dónde duermen según el reparto de hoy." }],
     gpsCaido: !!o.toma?.gpsCaido, gpsHora: o.toma?.hora ?? null, conviene: await convieneDeHoy(sb, vista.fecha), guardado: guardadoDe(datos),
+    sinNp: await sinNpDe(sb, vista.fecha),
   }))
   return { asunto, html, contenido, huella, aviso: dest.aviso, error: dest.error, to: dest.to, cc: dest.cc }
 }

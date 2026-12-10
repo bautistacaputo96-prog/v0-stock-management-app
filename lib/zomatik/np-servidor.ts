@@ -20,7 +20,8 @@ import { CLAVE_BLOQUEO_LOGIN, discoverForm, fetchExport, navegadorLectura, naveg
 import { renglonesRemitos } from "@/lib/zomatik/parseo"
 import { errorInterno } from "@/lib/zomatik/z1-robot"
 import { autorizarNp, buscarNpEnZomatik, generarNp, totalesDeAjuste, vaciarNp, type DatosNp, type LecturaNp, type LlaveAjuste, type LlaveNp, type NavegadorNp, type ResultadoAutorizar, type ResultadoNp, type ServicioAjuste, type ServicioNp } from "@/lib/zomatik/np-robot"
-import { SUCURSAL_REBUCRET, esFaltaDeVinculo, quedaTiempo, trabajoPendiente } from "@/lib/zomatik/np"
+import { MSJ_SIN_ARTICULO, MSJ_SIN_CLIENTE, SUCURSAL_REBUCRET, esFaltaDeVinculo, quedaTiempo, trabajoPendiente } from "@/lib/zomatik/np"
+import { otraPlantaDelArticulo, sugerenciasArticulo, type ArticuloSug } from "@/lib/zomatik/vinculos"
 import {
   MIN_REINTENTO, PASOS_GRABADA, VIGENTES, comprobanteDe, puedeEstarGrabada, comprobanteDeNumero, diaAR, esSerieRebucret, hoyAR, marcaNp, modoNp, numeroNormalizado,
   pedidoConNp, planificarNp, saldoProyectoEnUso, controlDespacho, npConSaldo, saldoNp, esNpTraida, esNpSinProgramar, msjTraidaDevolver, MSJ_TRAER, msjHaySaldo, type EstadoNp, type FilaNp, type ModoNp, type PlantaNp, type SaldoNp, type TipoNp, type UsoPlan, type UsoSaldo,
@@ -2275,6 +2276,62 @@ async function precioDespuesDeOk(sb: SB, np: FilaNpDB, r: ResultadoNp, ctx: Cont
   }
 }
 
+/** El paso de una NP frenada antes de entrar a Zomatik porque falta vincular el cliente o la fórmula (spec 2026-12-10). */
+export const PASO_VINCULO = "vinculo"
+
+/** El mismo texto que el robot (`generarNp`) cuando falta el cliente o el artículo con código de sistema; null si no falta. */
+export function msjFaltaVinculo(d: Pick<DatosNp, "clienteCodigo" | "articuloCodigoSistema" | "articuloNombre">): string | null {
+  if (!d.clienteCodigo) return `${MSJ_SIN_CLIENTE} (Vínculos con Zomatik).`
+  if (!d.articuloCodigoSistema) return `${MSJ_SIN_ARTICULO}${d.articuloNombre ? ` (${d.articuloNombre})` : ""}.`
+  return null
+}
+
+/**
+ * Título y líneas del mail «NP esperando vínculo» a los gerenciales (spec 2026-12-10, 8): pedido, m³, fecha, fórmula y,
+ * si falta el artículo, la primera sugerencia que se puede usar en la NP (puede ser la de la otra planta). Sin montos.
+ */
+export async function avisoEsperandoVinculo(sb: SB, np: FilaNpDB, datos: Pick<DatosNp, "clienteNombre" | "clienteCodigo">, plantaNombre: string, mensaje: string): Promise<[string, string[]]> {
+  const ref = refNp(np)
+  const fecha = String(np.fecha || "").slice(0, 10)
+  const titulo = ["NP esperando vínculo", plantaNombre, ddmm(fecha), datos.clienteNombre].filter(Boolean).join(" · ")
+  let formula = ""
+  let sugerido: string | null = null
+  try {
+    const { data: f0 } = np.formula_id ? await sb.from("formulas").select("id, name, code, plant_id").eq("id", np.formula_id).maybeSingle() : { data: null }
+    const f = f0 as { id: string; name: string; code: string | null; plant_id: string | null } | null
+    formula = f ? f.code || f.name : ""
+    if (f && datos.clienteCodigo && mensaje.startsWith(MSJ_SIN_ARTICULO)) {
+      const arts: ArticuloSug[] = []
+      for (let desde = 0; ; desde += 1000) {
+        const { data, error } = await sb.from("zomatik_articulos").select("codigo, nombre, linea, codigo_sistema").range(desde, desde + 999)
+        if (error) break
+        arts.push(...((data as ArticuloSug[]) || []))
+        if (!data || data.length < 1000) break
+      }
+      const s = sugerenciasArticulo({ id: f.id, name: f.name, code: f.code, planta: plantaNombre }, plantaNombre, arts).find((x) => !x.sin_codigo_sistema)
+      const otra = s ? otraPlantaDelArticulo(s.nombre, plantaNombre) : null
+      if (s) sugerido = `Sugerido: ${s.codigo} ${s.nombre}${otra ? ` (de ${otra})` : ""}`
+    }
+  } catch (e) {
+    console.error("[zomatik-np] sugerencia para el aviso:", e)
+  }
+  const porCliente = mensaje.startsWith(MSJ_SIN_CLIENTE)
+  const dondeVincular = !np.scheduled_dispatch_id
+    ? "Vinculalo (Fórmulas o Vínculos con Zomatik) y tocá «Generar ahora» en NP sin programar."
+    : porCliente
+    ? "Vinculalo en Programación › NP esperando vínculo o en el pedido (⋯): la NP sale sola en 10 minutos."
+    : "Vinculalo en Programación › NP esperando vínculo, en el pedido (⋯) o en Fórmulas: la NP sale sola en 10 minutos."
+  const lineas = [
+    `${ref}${datos.clienteNombre ? ` · ${datos.clienteNombre}` : ""} · ${np.m3} m³ · ${fecha}${plantaNombre ? ` · ${plantaNombre}` : ""}`,
+    ...(formula ? [`Fórmula: ${formula}`] : []),
+    `Falta: ${mensaje}`,
+    ...(sugerido ? [sugerido] : []),
+    dondeVincular,
+    ...(np.scheduled_dispatch_id ? ["El pedido está guardado."] : []),
+  ]
+  return [titulo, lineas]
+}
+
 async function trabajarGenerar(sb: SB, np: FilaNpDB, ctx: Contexto, previo: { estado: string; paso: string | null }) {
   const G: EstadoNp = "generando"
   const planta = ctx.plantas[np.plant_id || ""]
@@ -2299,16 +2356,26 @@ async function trabajarGenerar(sb: SB, np: FilaNpDB, ctx: Contexto, previo: { es
     return { estado: "anulada", mensaje: null }
   }
   const datos = await datosParaRobot(sb, np, planta, buscarAntes)
-  if (!ctx.nav) ctx.nav = await ctx.abrir(llave)
-  const r: ResultadoNp = await generarNp(ctx.nav, datos, {
-    hoy: hoyAR(),
-    alPaso: async (paso) => {
-      ctx.paso = paso
-      await ctx.renovar()
-      // Antes de cada paso (y sobre todo antes de "grabar") la NP tiene que seguir siendo nuestra
-      if (!(await guardarSi(sb, np.id, G, { paso }))) throw new NpCambio("La NP cambió mientras se generaba")
-    },
-  })
+  // Falta vincular el cliente o la fórmula (spec 2026-12-10, decisión 4): se frena antes de entrar a Zomatik, con el mismo
+  // texto que el robot y `paso = "vinculo"`. Con `buscarAntes` (un corte al grabar) se entra igual: primero se busca la marca
+  const faltaVinculo = buscarAntes ? null : msjFaltaVinculo(datos)
+  let r: ResultadoNp
+  // El navegador abierto (null = no se entró a Zomatik: solo con falta de vínculo, y ahí no hay NP para autorizar)
+  let nav: NavegadorNp | null = null
+  if (faltaVinculo) r = { estado: "error", mensaje: faltaVinculo, paso: PASO_VINCULO, reintentar: false, grabado: false }
+  else {
+    if (!ctx.nav) ctx.nav = await ctx.abrir(llave)
+    nav = ctx.nav
+    r = await generarNp(nav, datos, {
+      hoy: hoyAR(),
+      alPaso: async (paso) => {
+        ctx.paso = paso
+        await ctx.renovar()
+        // Antes de cada paso (y sobre todo antes de "grabar") la NP tiene que seguir siendo nuestra
+        if (!(await guardarSi(sb, np.id, G, { paso }))) throw new NpCambio("La NP cambió mientras se generaba")
+      },
+    })
+  }
   const ahora = new Date().toISOString()
   const comunes = { en_curso_desde: null, mensaje: r.mensaje, disponible_m3: r.disponible ?? np.disponible_m3 ?? null }
   const ref = refNp(np)
@@ -2323,8 +2390,8 @@ async function trabajarGenerar(sb: SB, np: FilaNpDB, ctx: Contexto, previo: { es
       await actividadNp(sb, { usuario: ctx.usuario, action: "crear", pedidoId: np.scheduled_dispatch_id, plantId: np.plant_id, referencia: ref, detalle: { "Qué pasó": `NP generada en Zomatik: ${r.numero}`, "m³": np.m3, Tipo: np.tipo === "proyecto" ? `Proyecto ${np.proyecto_codigo}` : "NP nueva", ...(await detallePrecio(sb, np, r, datos.precioInfo)), ...detalleFibra(r, datos.fibra), ...detalleBombeo(r, np, datos.servicios) } })
       await precioDespuesDeOk(sb, np, r, ctx, ref)
       // Generada y verificada con la marca: se autoriza en el momento (03/11), si no el remito no la ve
-      if (r.codigo && r.sucursal === SUCURSAL_REBUCRET) {
-        const a = await (ctx.dep.autorizar ?? autorizarNp)(ctx.nav, { codigo: r.codigo, numero: r.numero ?? null, marca: np.marca }, { latir: ctx.renovar })
+      if (r.codigo && r.sucursal === SUCURSAL_REBUCRET && nav) {
+        const a = await (ctx.dep.autorizar ?? autorizarNp)(nav, { codigo: r.codigo, numero: r.numero ?? null, marca: np.marca }, { latir: ctx.renovar })
         await registrarAutorizacion(sb, { ...np, numero: r.numero ?? np.numero, paso: "ok" }, a, { usuario: ctx.usuario, avisar: ctx.dep.avisar })
       }
     }
@@ -2342,19 +2409,21 @@ async function trabajarGenerar(sb: SB, np: FilaNpDB, ctx: Contexto, previo: { es
   } else {
     guardo = await guardarSi(sb, np.id, G, { ...comunes, estado: "error", paso: r.paso, proximo_intento: r.reintentar ? despuesDe(MIN_REINTENTO) : null })
     // Con un recorte de lo que respondió Zomatik (~2 KB), para diagnosticar sin capturarlo a mano
-    if (guardo) await actividadNp(sb, { usuario: ctx.usuario, pedidoId: np.scheduled_dispatch_id, plantId: np.plant_id, referencia: ref, detalle: { "Qué pasó": "Zomatik no generó la NP", Mensaje: r.mensaje, Paso: r.paso, Marca: np.marca, ...(r.recorte ? { "Respuesta de Zomatik (recorte)": r.recorte } : {}) } })
-    // Aviso a Bautista, un solo mail por episodio: si ya estaba en "error" (reintento con el botón), no se repite
-    if (guardo && previo.estado !== "error") {
+    const porVinculo = esFaltaDeVinculo(r.mensaje)
+    if (guardo) await actividadNp(sb, { usuario: ctx.usuario, pedidoId: np.scheduled_dispatch_id, plantId: np.plant_id, referencia: ref, detalle: { "Qué pasó": porVinculo ? "NP esperando vínculo con Zomatik" : "Zomatik no generó la NP", Mensaje: r.mensaje, Paso: r.paso, Marca: np.marca, ...(r.recorte ? { "Respuesta de Zomatik (recorte)": r.recorte } : {}) } })
+    // Falta vincular (spec 2026-12-10, decisión 6): un mail a los gerenciales con la sugerencia de artículo, uno por
+    // episodio (si ya estaba en "error", no se repite). Los demás errores siguen yendo solo a Bautista
+    if (guardo && porVinculo && previo.estado !== "error") {
+      const aviso = await ctx.dep.avisar(sb, ...(await avisoEsperandoVinculo(sb, np, datos, planta?.name || "", r.mensaje || "")))
+      if (!aviso.enviado) console.error("[zomatik-np] aviso de NP esperando vínculo:", aviso.motivo)
+    } else if (guardo && previo.estado !== "error") {
       const aviso = await (ctx.dep.avisarError ?? avisarErrorZomatik)(sb, `Zomatik no generó la NP · ${ref}`, [
         `${ref}${datos.clienteNombre ? ` · ${datos.clienteNombre}` : ""} · ${np.m3} m³ · ${np.fecha}${planta?.name ? ` · ${planta.name}` : ""}`,
         `Mensaje: ${r.mensaje || "(sin mensaje)"}`,
         `Paso: ${r.paso || "?"}`,
         `Marca en observaciones: ${np.marca}`,
         // Una NP en "error" no la vuelve a tomar la pasada (solo el botón): el mail dice la verdad
-        // Falta vincular el cliente o la fórmula: quien programa lo vincula desde el pedido y la NP se reintenta (04/11)
-        esFaltaDeVinculo(r.mensaje)
-          ? "Vinculalo desde el pedido (⋯ › Vincular con Zomatik) y la NP se reintenta sola; si lo vincula un gerencial en Vínculos, tocá Generar NP ahora."
-          : "No se reintenta sola: corregilo y tocá \"Generar NP ahora\" en el pedido.",
+        "No se reintenta sola: corregilo y tocá \"Generar NP ahora\" en el pedido.",
         "El pedido está guardado.",
         ...(r.recorte ? [`Respuesta de Zomatik (recorte): ${r.recorte}`] : []),
       ])

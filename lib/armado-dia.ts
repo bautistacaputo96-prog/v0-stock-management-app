@@ -381,11 +381,23 @@ export type DatosMail = {
   gpsCaido: boolean
   gpsHora: string | null
   conviene: string | null
+  /** Pedidos del día sin NP porque falta vincular con Zomatik (10/12/2026): una línea cada uno, en Avisos */
+  sinNp?: string[]
   traslados: string
   trasladoAConfirmar: boolean
   noche: string
   diagrama: FilaDiagrama[]
   plantas: { id: string; nombre: string }[]
+}
+
+/**
+ * Recordatorio en el mail de las 17:00 (10/12/2026, docs/specs/2026-12-10-formula-sin-articulo.md, B.6): un pedido del día
+ * del armado cuya NP espera que se vincule el cliente o la fórmula con Zomatik. Solo los de esa fecha.
+ */
+export function lineasSinNp(fecha: string, xs: { fecha: string; cliente: string; formula: string; falta: string | null }[]): string[] {
+  return xs
+    .filter((x) => x.fecha === fecha && x.falta !== null)
+    .map((x) => `Sin NP (falta vincular): Pedido ${x.cliente || "sin cliente"} · fórmula ${x.formula || "—"}${x.falta === "cliente" ? " (falta el cliente)" : ""}`)
 }
 
 /** Asunto y HTML del mail (estilos en línea, sin imágenes ni CSS externo, ancho máx. 680 px) */
@@ -414,7 +426,8 @@ export function armarMailArmado(d: DatosMail): { asunto: string; html: string } 
     + ["Pedido", "Viajes", "Camiones", "Comienza", "Termina", "Llega a obra", "Estado", "Conf."].map((h) => `<th ${th}>${h}</th>`).join("")
     + `</tr>${filas}</table>`
   const seccion = (t: string, cuerpo: string) => `<h3 style="font-size:14px;margin:18px 0 6px">${t}</h3>${cuerpo}`
-  const avisos = d.avisos.length ? seccion("Avisos", d.avisos.map((a) => `<div style="font-size:12px;color:${a.nivel === "rojo" ? "#b91c1c" : a.nivel === "ambar" ? "#b45309" : "#6b7280"}">${esc(a.texto)}</div>`).join("")) : ""
+  const sinNp = (d.sinNp || []).map((t) => `<div style="font-size:12px;color:#b45309">${esc(t)}</div>`).join("")
+  const avisos = d.avisos.length || sinNp ? seccion("Avisos", sinNp + d.avisos.map((a) => `<div style="font-size:12px;color:${a.nivel === "rojo" ? "#b91c1c" : a.nivel === "ambar" ? "#b45309" : "#6b7280"}">${esc(a.texto)}</div>`).join("")) : ""
   const arranque = seccion(`Arrancan${d.gpsHora ? ` (GPS de las ${esc(d.gpsHora)})` : ""}`,
     (d.gpsCaido ? `<div style="font-size:12px">${esc(TEXTO_GPS_CAIDO)}</div>` : d.arranque.map((x) => `<div style="font-size:12px">${esc(x)}</div>`).join(""))
     + (d.conviene ? `<div style="font-size:12px;margin-top:4px">${esc(d.conviene)}</div>` : ""))
@@ -448,6 +461,8 @@ export function datosMailDeVista(v: VistaDia, o: {
   armadoEl: number; tipo: "dia" | "actualizacion"; n: number; cambios: string[]; prueba: boolean; aviso: string | null
   mas1: VistaDia["resultado"] | null; mas2: VistaDia["resultado"] | null; arranque: Amanecer[]; gpsCaido: boolean; gpsHora: string | null
   conviene: string | null; guardado: { por: string | null; at: string | null } | null
+  /** Líneas «Sin NP (falta vincular)» (ver `lineaSinNp`) */
+  sinNp?: string[]
 }): DatosMail {
   const pendientes = v.pedidos.filter((p) => p.status !== "completed")
   const conf = pendientes.filter((p) => p.confirmado_at).length
@@ -460,7 +475,7 @@ export function datosMailDeVista(v: VistaDia, o: {
     resumen: textoResumenDia(v.camiones.length, v.resultado, o.mas1, o.mas2).texto,
     numeros: v.numeros, estado, filas: v.filas,
     avisos: v.avisos.filter((a) => a.nivel !== "info" || !/^Traslado a confirmar/.test(a.texto)),
-    arranque: o.arranque.map((a) => a.texto), gpsCaido: o.gpsCaido, gpsHora: o.gpsHora, conviene: o.conviene,
+    arranque: o.arranque.map((a) => a.texto), gpsCaido: o.gpsCaido, gpsHora: o.gpsHora, conviene: o.conviene, sinNp: o.sinNp || [],
     traslados: lineaTraslados(v.resultado, conteo, v.traslado, v.nombres, v.patentes), trasladoAConfirmar: v.traslado.aConfirmar,
     noche: textoNoche(duermeDe(v), v.plantas),
     diagrama: bloquesDiagrama(v.resultado, v.camiones, v.nombres, v.obraDe),

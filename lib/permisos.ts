@@ -322,6 +322,20 @@ export function puedeVincularDesdePedido(usuario: UsuarioPermisos): boolean {
   return puedeCon(usuario, "programacion", "cargar") || puedeCon(usuario, "programacion", "editar")
 }
 
+/**
+ * Elegir para una fórmula el artículo de Zomatik de la otra planta (10/12/2026, docs/specs/2026-12-10-formula-sin-articulo.md,
+ * decisión 1): quien corrige pedidos (`programacion.editar`) o un gerencial. Con solo `programacion.cargar`, no.
+ */
+export function puedeVincularOtraPlanta(usuario: UsuarioPermisos): boolean {
+  if (!usuario) return false
+  return tipoDe(usuario) === "gerencial" || puedeCon(usuario, "programacion", "editar")
+}
+
+/** Vincular el artículo de una fórmula sin artículo desde Fórmulas (10/12/2026): quien vincula desde el pedido o `formulas.editar`. */
+export function puedeVincularFormula(usuario: UsuarioPermisos): boolean {
+  return puedeVincularDesdePedido(usuario) || puedeCon(usuario, "formulas", "editar")
+}
+
 export type Diferencia = { seccion: SeccionClave; accion: Accion; valor: boolean; plantilla: boolean }
 
 /** Casillas distintas de la plantilla del tipo ("agregado a mano" / "quitado a mano"; en gerencial, solo quitado). */

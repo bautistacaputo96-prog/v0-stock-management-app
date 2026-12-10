@@ -20,6 +20,8 @@ export type FormulaTabla = {
   yield_m3?: number | null
   updated_at?: string | null
   updated_by?: string | null
+  /** El artículo de Zomatik (null = sin vincular; 10/12/2026: filtro «Sin artículo Zomatik») */
+  zomatik_articulo_codigo?: number | null
   formula_materials?: { id?: string; quantity: number | string; materials: { id: string; name: string; unit?: string } | null }[] | null
 }
 
@@ -109,6 +111,8 @@ export type FilaMatriz = {
   piedras: string[]
   usos: number
   editado: string | null
+  /** Sin artículo de Zomatik (la NP no sale hasta que se vincule) */
+  sinArticulo: boolean
 }
 
 export type Matriz = { columnas: MaterialTabla[]; filas: FilaMatriz[] }
@@ -132,7 +136,7 @@ export function armarMatriz(formulas: FormulaTabla[], materiales: MaterialTabla[
     const piedras = Object.keys(valores).map((id) => (porId.get(id) ? piedraDe(porId.get(id)!) : null)).filter((x): x is string => !!x)
     return {
       id: f.id, code: f.code, name: f.name, leido: leerCodigo(f.code), valores, piedras: [...new Set(piedras)],
-      usos: usos[f.id] || 0, editado: f.updated_at || null,
+      usos: usos[f.id] || 0, editado: f.updated_at || null, sinArticulo: f.zomatik_articulo_codigo == null,
     }
   })
   return { columnas: ordenarMateriales(materiales.filter((m) => usados.has(m.id))), filas }
@@ -154,6 +158,8 @@ export type Filtros = {
   piedra?: string | null
   metodo?: "B" | "C" | null
   soloUsadas?: boolean
+  /** Solo las que no tienen artículo de Zomatik (10/12/2026) */
+  sinArticulo?: boolean
 }
 
 export function filtrar(filas: FilaMatriz[], f: Filtros): FilaMatriz[] {
@@ -166,6 +172,7 @@ export function filtrar(filas: FilaMatriz[], f: Filtros): FilaMatriz[] {
     if (f.piedra && !r.piedras.includes(f.piedra)) return false
     if (f.metodo && r.leido.metodo !== f.metodo) return false
     if (f.soloUsadas && !(r.usos > 0)) return false
+    if (f.sinArticulo && !r.sinArticulo) return false
     return true
   })
 }

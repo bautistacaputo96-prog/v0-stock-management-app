@@ -4,8 +4,8 @@
  * Nunca habla con Zomatik: todo pasa por /api/zomatik/np (servidor, con la llave de la planta).
  */
 import { useCallback, useEffect, useRef, useState } from "react"
-import { MSJ_TRAER, type CandidataFormula, type ControlDespacho, type EstadoNp, type ModoNp, type MotivoTraer, type TipoNp } from "@/lib/zomatik/np"
-import type { EstadoCliente, EstadoFormula, HitArticuloVincular, HitClienteVincular } from "@/lib/zomatik/vincular-servidor"
+import { MSJ_TRAER, esperandoVinculo, type CandidataFormula, type ControlDespacho, type EstadoNp, type ModoNp, type MotivoTraer, type TipoNp } from "@/lib/zomatik/np"
+import type { EstadoCliente, EstadoFormula, HitArticuloVincular, HitClienteVincular, NpEsperando } from "@/lib/zomatik/vincular-servidor"
 import type { NpPendienteZomatik } from "@/lib/zomatik/np-aviso-saldo"
 import type { NpSaldoCliente } from "@/lib/zomatik/saldo-cliente"
 import type { ReservaVieja } from "@/lib/zomatik/np-reservada"
@@ -385,21 +385,39 @@ export async function actualizarCopiaZomatik(tipo: "clientes" | "articulos" | "p
   }
 }
 
-export type ItemVincular = { tipo: "cliente" | "formula"; id: string; codigo: number }
+/** `otraPlanta`: confirmó usar el artículo de la otra planta (10/12/2026; el servidor exige el permiso). */
+export type ItemVincular = { tipo: "cliente" | "formula"; id: string; codigo: number; otraPlanta?: boolean }
 
-/** Vincula desde el pedido (solo lo que falta). `pedidoId` = el pedido guardado; sin él, "pedido nuevo". */
-export async function vincularDesdePedido(items: ItemVincular[], pedidoId?: string | null): Promise<{ ok: boolean; errores: string[]; resultados: { ok: boolean; tipo?: string; codigo?: number; nombre?: string; error?: string }[] }> {
+/**
+ * Vincula desde el pedido (solo lo que falta). `pedidoId` = el pedido guardado; sin él, "pedido nuevo". `desde: "formulas"`:
+ * desde Fórmulas (10/12/2026). `reencolados` en cada resultado: NP que esperaban ese vínculo y salen en la próxima pasada.
+ */
+export async function vincularDesdePedido(items: ItemVincular[], pedidoId?: string | null, desde: "pedido" | "formulas" = "pedido"): Promise<{ ok: boolean; errores: string[]; resultados: { ok: boolean; tipo?: string; codigo?: number; nombre?: string; error?: string; reencolados?: number }[] }> {
   try {
     const r = await fetch("/api/zomatik/vincular", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ desde: "pedido", pedido_id: pedidoId || undefined, items: items.map((x) => ({ ...x, accion: "vincular" })) }),
+      body: JSON.stringify({ desde, pedido_id: desde === "pedido" ? pedidoId || undefined : undefined, items: items.map((x) => ({ ...x, accion: "vincular" })) }),
     })
     const j = await json(r)
     if (!j?.resultados) return { ok: false, errores: [j?.error || `Error ${r.status}`], resultados: [] }
     return { ok: !!j.ok, errores: (j.errores || []).filter(Boolean), resultados: j.resultados }
   } catch {
     return { ok: false, errores: ["Sin conexión"], resultados: [] }
+  }
+}
+
+/** «NP esperando vínculo con Zomatik» de Programación (10/12/2026), de la planta elegida ("all" = todas). null si no respondió. */
+export async function cargarNpEsperando(plantId: string | null): Promise<NpEsperando[] | null> {
+  try {
+    const q = new URLSearchParams({ esperando: "1" })
+    if (plantId && plantId !== "all") q.set("plant_id", plantId)
+    const r = await fetch(`/api/zomatik/vincular?${q}`, { cache: "no-store" })
+    if (!r.ok) return null
+    const j = await json(r)
+    return (j?.nps as NpEsperando[]) || []
+  } catch {
+    return null
   }
 }
 
@@ -557,7 +575,9 @@ export function chipNp(e: EstadoPedidoNp | undefined | null): { texto: string; c
   const sinAut = vivas.filter((x) => x.estado === "ok" && (x.paso === "sin_autorizar" || x.paso === "autorizar_revisar"))
   if (!malas.length && sinAut.length) return { texto: "NP sin autorizar en Zomatik", clase: "aviso", titulo: sinAut.map((x) => `${x.numero || "NP"}: ${x.mensaje || "sin autorizar"}`).join("\n") }
   if (!malas.length) return { texto: `${vivas.map((x) => corto(x.numero)).join(" + ")} ✓`, clase: "ok", titulo }
-  const peor = malas.find((x) => x.estado === "error") || malas.find((x) => x.estado === "revisar") || malas[0]
+  // Un error de verdad pesa más que una NP esperando vínculo (10/12/2026: esa sale sola cuando alguien vincula)
+  const peor = malas.find((x) => x.estado === "error" && !esperandoVinculo(x)) || malas.find((x) => x.estado === "error") || malas.find((x) => x.estado === "revisar") || malas[0]
+  if (esperandoVinculo(peor)) return { texto: "NP: falta vincular", clase: "aviso", titulo }
   const t = peor.estado === "error" ? "NP con error" : peor.estado === "revisar" ? "NP: revisar" : peor.estado === "generando" ? "Generando NP…" : "NP pendiente"
   return { texto: t, clase: peor.estado === "revisar" || peor.estado === "generando" ? "aviso" : "mal", titulo }
 }
