@@ -44,7 +44,7 @@ import { actualizarCopiaZomatik, cargarNpSaldos, cargarNpSaldosConVieja, leerPre
 import { NpChip } from "@/components/zomatik/np-chip"
 import { usePermisos } from "@/lib/current-user"
 import { puedeCon, puedeVincularDesdePedido } from "@/lib/permisos"
-import { MSJ_LISTA_SIN_REMITO, MSJ_PRECIO_INVALIDO, MSJ_TRAER, candidatasParaElegir, diferenciaConLista, puedeBuscarNp, esFaltaDeVinculo, precioDeTexto, precioValido, textoPrecio, type CandidataFormula, type PrecioNpForm } from "@/lib/zomatik/np"
+import { MSJ_LISTA_SIN_REMITO, MSJ_PRECIO_INVALIDO, MSJ_SIN_CLIENTE, MSJ_TRAER, candidatasParaElegir, diferenciaConLista, puedeBuscarNp, esFaltaDeVinculo, esperandoVinculo, precioDeTexto, precioValido, textoPrecio, type CandidataFormula, type PrecioNpForm } from "@/lib/zomatik/np"
 import { fibraValida, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
 import { FibraNpAviso } from "@/components/despacho/fibra-np-aviso"
 import { BombeoNpAviso } from "@/components/despacho/bombeo-np-aviso"
@@ -469,6 +469,11 @@ export function NpBloque({
   const faltaTexto = [faltan?.cliente && `el cliente «${faltan.cliente}»`, faltan?.formula && `la fórmula «${faltan.formula}»`].filter(Boolean).join(" y ")
   const avisoVinculo = !!faltaTexto && !(estado && !estado.entra) && valor.tipo !== "saldo"
   const errorPorVinculo = yaTiene.some((x) => x.estado === "error" && esFaltaDeVinculo(x.mensaje))
+  // La NP espera el vínculo (10/12/2026, docs/specs/2026-12-10-formula-sin-articulo.md): el pedido está guardado y sale sola
+  // cuando alguien vincula. Lo que falta: lo que se ve en memoria o, si no, lo que dijo el robot
+  const esperaTexto = errorPorVinculo
+    ? faltaTexto || (yaTiene.some((x) => x.estado === "error" && String(x.mensaje || "").startsWith(MSJ_SIN_CLIENTE)) ? "el cliente" : "la fórmula")
+    : ""
   // Una sola NP y editable: al cambiar los m³ se edita en Zomatik. Misma cuenta que el servidor (lo de los otros pedidos
   // + máx(m³ del pedido, lo despachado)); si lo libre de la NP alcanza, no cambia
   const pasaA = (() => {
@@ -551,9 +556,11 @@ export function NpBloque({
 
   return (
     <div className="space-y-1.5">
-      {avisoVinculo && (
+      {(avisoVinculo || errorPorVinculo) && (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900">
-          <span className="min-w-0 flex-1">Falta vincular con Zomatik: {faltaTexto}. Sin eso la NP no sale.</span>
+          <span className="min-w-0 flex-1">
+            {errorPorVinculo ? `La NP espera que se vincule ${esperaTexto}. Sale sola cuando se vincule.` : `Falta vincular con Zomatik: ${faltaTexto}. Sin eso la NP no sale.`}
+          </span>
           {botonVincular}
         </div>
       )}
@@ -754,8 +761,7 @@ export function NpBloque({
         <div className="flex flex-wrap items-center gap-1 text-xs">
           <span className="text-muted-foreground">Ya tiene:</span>
           <NpChip estado={estado} />
-          {yaTiene.filter((x) => x.mensaje && x.estado !== "ok").map((x) => <span key={x.id} className="text-red-700">{x.mensaje}</span>)}
-          {errorPorVinculo && !avisoVinculo && botonVincular}
+          {yaTiene.filter((x) => x.mensaje && x.estado !== "ok" && !esperandoVinculo(x)).map((x) => <span key={x.id} className="text-red-700">{x.mensaje}</span>)}
         </div>
       )}
       {pasaA && (

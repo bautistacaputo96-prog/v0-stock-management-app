@@ -52,10 +52,11 @@ import { NpAlertaSaldo } from "@/components/zomatik/np-alerta-saldo"
 import { NpCancelarPregunta, npDespuesDeCancelar, npsEnZomatik, type DecisionNpCancelar } from "@/components/zomatik/np-cancelar"
 import { avisarNp, cargarNpSaldos, cargarNpSinProgramar, edicionesTrabadas, estadoNpDePedido, generarNpAhora, resolverEdicionNp, tieneEdicionPorHacer, useNp, usePasadaNp, type EdicionNp, type EleccionNp, type EstadoPedidoNp, type NpFila, type NpSaldo, type NpSinProgramar, type BombeoSinProgramar } from "@/lib/zomatik/np-cliente"
 import { VincularCartel } from "@/components/zomatik/vincular-cartel"
+import { NpEsperando } from "@/components/zomatik/np-esperando"
 import { PRECIO_NP_VACIO, VIGENTES, comprobanteDeNumero, completarConNpTraida, esFaltaDeVinculo, fechaDelPedidoPorNp, precioParaEnviar, type PrecioNpForm } from "@/lib/zomatik/np"
 import { descarteCubre, msjNoGuardaHaySaldo, type BloqueoSaldo, type DescarteSaldoForm } from "@/lib/zomatik/np-aviso-saldo"
 import { FILTRO_NO_PENDIENTES, rangoPendientesAnteriores } from "@/lib/zomatik/np-reservada"
-import { puedeGenerarNpSinProgramar, puedeVincularDesdePedido } from "@/lib/permisos"
+import { puedeGenerarNpSinProgramar, puedeVincularDesdePedido, puedeVincularOtraPlanta } from "@/lib/permisos"
 import { normalizarLocalidad } from "@/lib/geo-direccion"
 import { BOLSITA_FIBRA_KG, errorFibraKgM3, fibraKgM3, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
 import { FIBRA_AVISO_ULTIMOS, avisoPedidoSinFibra, type AvisoSinFibra } from "@/lib/fibra-aviso"
@@ -311,6 +312,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   const { puede, ajustaPedido, esGerencial, usuario } = usePermisos()
   // Vincular con Zomatik desde el pedido (04/11): programacion.cargar o editar
   const puedeVincular = puedeVincularDesdePedido(usuario)
+  // El artículo de la otra planta (10/12/2026): quien corrige pedidos o un gerencial, con confirmación
+  const puedeOtraPlanta = puedeVincularOtraPlanta(usuario)
   // Viaje y descarga los calcula el sistema (GPS, ruta o planta): quien programa no los toca; solo un gerencial los corrige
   const corrigeTiempos = esGerencial
   const puedeCrear = puede("programacion", "cargar")
@@ -1813,6 +1816,16 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
         <p className="text-xs text-muted-foreground md:hidden">Desliza horizontalmente para ver toda la semana</p>
       </div>
 
+      {/* NP esperando vínculo con Zomatik (10/12/2026): el pedido está guardado; sale sola cuando alguien vincula */}
+      <NpEsperando
+        visible={hayNpActiva} plantId={selectedPlant} puedeVincular={puedeVincular} puedeOtraPlanta={puedeOtraPlanta} recargarCon={npSaldosVersion}
+        onCambio={() => np.recargar()}
+        onVinculado={(tipo, id, codigo) => {
+          if (tipo === "cliente") setClients((cs) => cs.map((c) => (c.id === id ? { ...c, zomatik_codigo: codigo } : c)))
+          else setFormulas((fs) => fs.map((f) => (f.id === id ? { ...f, zomatik_articulo_codigo: codigo, zomatik_vinculo: f.zomatik_vinculo && f.zomatik_vinculo !== "sin_par" ? f.zomatik_vinculo : "manual" } : f)))
+        }}
+      />
+
       {/* Weekly Calendar */}
       <div className="overflow-x-auto -mx-4 md:mx-0">
         <Card className="min-w-[700px] mx-4 md:mx-0">
@@ -2814,6 +2827,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
           conVinculos={vincular.conVinculos !== false}
           obraSinLocalidad={obraSinLocalidad}
           guardarLocalidad={guardarLocalidadObra}
+          puedeOtraPlanta={puedeOtraPlanta}
           onVinculado={(tipo, codigo, _nombre, hecho) => alVincular(tipo, codigo, hecho)}
           onUsarCliente={(c) => {
             if (!clients.some((x) => x.id === c.id)) setClients((cs) => [...cs, { id: c.id, name: c.name, zomatik_codigo: c.zomatik_codigo, construction_sites: [] }])
@@ -2844,6 +2858,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
           plantId={vincular.pedido.plant_id}
           pedidoId={vincular.pedido.id}
           alTerminar="generar"
+          puedeOtraPlanta={puedeOtraPlanta}
           onVinculado={(tipo, codigo) => alVincular(tipo, codigo, false)} // fuera del formulario: no hay diálogo que reintentar
           onCerrar={() => {
             setVincular(null)

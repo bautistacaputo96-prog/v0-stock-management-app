@@ -8,6 +8,9 @@
  * En el formulario también pide la localidad de la obra si no la tiene (10/11/2026: Zomatik la exige en el remito).
  * Se guarda en la obra; sin ella no se puede guardar el pedido (tampoco con «Guardar sin vincular»). Con
  * `conVinculos: false` el cartel es solo para la localidad (no consulta Zomatik).
+ * Fórmula sin artículo (10/12/2026, docs/specs/2026-12-10-formula-sin-articulo.md): con `puedeOtraPlanta` (quien corrige
+ * pedidos o un gerencial) se puede elegir el artículo de la otra planta, con una confirmación. `desde: "formulas"`: el
+ * mismo cartel solo para la fórmula, desde la pantalla Fórmulas (sin pie de Guardar).
  */
 import { useEffect, useRef, useState } from "react"
 import { Check, ChevronsUpDown, Loader2 } from "lucide-react"
@@ -143,7 +146,7 @@ function Buscador<T extends { codigo: number }>({
 
 export function VincularCartel({
   open, clientId, formulaId, plantId, pedidoId, onVinculado, onUsarCliente, alTerminar, onGuardar, onGuardarSinVincular, onCerrar,
-  conVinculos = true, obraSinLocalidad = null, guardarLocalidad,
+  conVinculos = true, obraSinLocalidad = null, guardarLocalidad, puedeOtraPlanta = false, desde = "pedido",
 }: {
   open: boolean
   clientId: string | null
@@ -151,8 +154,9 @@ export function VincularCartel({
   plantId: string | null
   /** El pedido guardado (para la Actividad del pedido y para reintentar la NP); sin él, "pedido nuevo". */
   pedidoId?: string | null
-  /** `hecho` = se vinculó en este cartel; false = ya estaba vinculado (solo se actualiza la pantalla de atrás). */
-  onVinculado: (tipo: "cliente" | "formula", codigo: number, nombre: string, hecho: boolean) => void
+  /** `hecho` = se vinculó en este cartel; false = ya estaba vinculado (solo se actualiza la pantalla de atrás).
+   *  `reencolados`: NP que esperaban este vínculo y salen en la próxima pasada. */
+  onVinculado: (tipo: "cliente" | "formula", codigo: number, nombre: string, hecho: boolean, reencolados?: number) => void
   /** Solo dentro del formulario: usar en el pedido el cliente nuestro que ya tiene ese código de Zomatik. */
   onUsarCliente?: (c: { id: string; name: string; zomatik_codigo: number }) => void
   alTerminar: "generar" | "nada"
@@ -166,6 +170,10 @@ export function VincularCartel({
   obraSinLocalidad?: { id: string; name: string } | null
   /** Guarda la localidad (ya normalizada) en la obra; devuelve el error o null */
   guardarLocalidad?: (localidad: string) => Promise<string | null>
+  /** Puede elegir el artículo de la otra planta (`puedeVincularOtraPlanta`: programacion.editar o gerencial) */
+  puedeOtraPlanta?: boolean
+  /** "formulas": desde la pantalla Fórmulas, solo la fórmula (sin cliente ni pedido) */
+  desde?: "pedido" | "formulas"
 }) {
   const { toast } = useToast()
   const [estado, setEstado] = useState<EstadoVinculosPedido | null>(null)
@@ -177,6 +185,8 @@ export function VincularCartel({
   // Localidad de la obra: lo que se escribe y lo que quedó guardado
   const [localidad, setLocalidad] = useState("")
   const [localidadHecha, setLocalidadHecha] = useState<{ obra: { id: string; name: string }; localidad: string } | null>(null)
+  // El artículo de la otra planta elegido, esperando «Sí, usar el de …» (10/12/2026)
+  const [confirmarOtra, setConfirmarOtra] = useState<{ codigo: number; nombre: string; otra: string } | null>(null)
 
   useEffect(() => {
     if (!open) return
@@ -187,6 +197,7 @@ export function VincularCartel({
     setNp(null)
     setLocalidad("")
     setLocalidadHecha(null)
+    setConfirmarOtra(null)
     generada.current = false
     if (!conVinculos) {
       setEstado({ cliente: null, formula: null })
@@ -226,21 +237,30 @@ export function VincularCartel({
     generarNpAhora(pedidoId).then((r) => setNp({ generando: false, texto: r.texto, ok: r.ok }))
   }, [open, listo, alTerminar, pedidoId])
 
-  async function elegir(tipo: "cliente" | "formula", codigo: number, nombreZ: string) {
+  async function elegir(tipo: "cliente" | "formula", codigo: number, nombreZ: string, otraPlanta = false) {
     const id = tipo === "cliente" ? estado?.cliente?.id : estado?.formula?.id
     if (!id) return
     setGrabando(`${tipo}:${codigo}`)
-    const r = await vincularDesdePedido([{ tipo, id, codigo }], pedidoId)
+    const r = await vincularDesdePedido([{ tipo, id, codigo, ...(otraPlanta ? { otraPlanta: true } : {}) }], pedidoId, desde)
     setGrabando(null)
     if (!r.ok) {
       toast({ title: "No se vinculó", description: r.errores[0] || "No se pudo vincular", variant: "destructive" })
       return
     }
+    setConfirmarOtra(null)
     const nombreNuestro = tipo === "cliente" ? estado?.cliente?.name : estado?.formula?.code || estado?.formula?.name
     const nombre = r.resultados[0]?.nombre || nombreZ
-    toast({ title: `Vinculado: ${nombreNuestro} → ${nombre} (${codigo})` })
+    // Desde Fórmulas el aviso lo da la pantalla (con los pedidos que esperaban)
+    if (desde !== "formulas") toast({ title: `Vinculado: ${nombreNuestro} → ${nombre} (${codigo})` })
     setHecho((h) => ({ ...h, [tipo]: `${nombre} (${codigo})` }))
-    onVinculado(tipo, codigo, nombre, true)
+    onVinculado(tipo, codigo, nombre, true, r.resultados[0]?.reencolados || 0)
+  }
+
+  /** Un artículo de la otra planta: con permiso, primero la confirmación en línea; sin permiso, no se elige. */
+  function elegirArticulo(a: { codigo: number; nombre: string; otra_planta: boolean }) {
+    if (!a.otra_planta) return elegir("formula", a.codigo, a.nombre)
+    if (!puedeOtraPlanta) return
+    setConfirmarOtra({ codigo: a.codigo, nombre: a.nombre, otra: otraPlantaDelArticulo(a.nombre, estado?.formula?.planta || "") || "otra planta" })
   }
 
   async function grabarLocalidad() {
@@ -266,7 +286,10 @@ export function VincularCartel({
   // Una vez guardada, la obra ya tiene localidad en la pantalla de atrás: se sigue mostrando la que se guardó
   const obraLoc = obraSinLocalidad || localidadHecha?.obra || null
   const conLocalidad = !!obraLoc
-  const titulo = !conLocalidad ? "Falta vincular con Zomatik" : conVinculos ? "Falta completar el pedido" : "Falta la localidad de la obra"
+  const titulo = desde === "formulas" ? "Artículo de Zomatik" : !conLocalidad ? "Falta vincular con Zomatik" : conVinculos ? "Falta completar el pedido" : "Falta la localidad de la obra"
+  // «Guardar sin vincular»: lo que queda esperando (spec 2026-12-10, 8)
+  const queFalta = [faltaCliente && "el cliente", faltaFormula && "la fórmula"].filter(Boolean).join(" y ") || "la fórmula"
+  const sinPermisoOtra = (otra: string) => `es de ${otra}: lo elige quien corrige pedidos o un gerencial`
   const partes = f ? interpretarNombre(f.code || f.name) : null
 
   return (
@@ -383,26 +406,45 @@ export function VincularCartel({
             ) : (
               <>
                 {f.problema === "sin_par" && <p className="text-[11px] text-muted-foreground">Estaba marcada «No está en Zomatik».</p>}
-                {f.sugerencias.map((s) => (
-                  <div key={s.codigo} className={cn("flex flex-wrap items-center gap-x-2 gap-y-1 rounded border px-2 py-1 text-xs", (s.otra_planta || s.sin_codigo_sistema) && "opacity-70")}>
-                    <span className="min-w-0 flex-1">
-                      <span className="font-medium">{s.nombre}</span> · {s.codigo} · {s.motivo}
-                    </span>
-                    {s.otra_planta ? (
-                      <span className="text-[11px] text-amber-700">
-                        es de {otraPlantaDelArticulo(s.nombre, f.planta) || "otra planta"}{" "}
-                        <span className="cursor-help rounded-full border px-1" title="Desde el pedido no se vincula con un artículo de otra planta.">?</span>
+                {f.sugerencias.map((s) => {
+                  const otra = s.otra_planta ? otraPlantaDelArticulo(s.nombre, f.planta) || "otra planta" : null
+                  return (
+                    <div key={s.codigo} className={cn("flex flex-wrap items-center gap-x-2 gap-y-1 rounded border px-2 py-1 text-xs", ((otra && !puedeOtraPlanta) || s.sin_codigo_sistema) && "opacity-70")}>
+                      <span className="min-w-0 flex-1">
+                        <span className="font-medium">{s.nombre}</span> · {s.codigo} · {s.motivo}
                       </span>
-                    ) : s.sin_codigo_sistema ? (
-                      <span className="text-[11px] text-amber-700">no se puede usar en la NP</span>
-                    ) : (
-                      <Button type="button" size="sm" className="h-6 px-2 text-[11px]" disabled={!!grabando} onClick={() => elegir("formula", s.codigo, s.nombre)}>
-                        {grabando === `formula:${s.codigo}` ? "Vinculando…" : "Es este"}
+                      {otra && !puedeOtraPlanta ? (
+                        <span className="text-[11px] text-amber-700">{sinPermisoOtra(otra)}</span>
+                      ) : s.sin_codigo_sistema ? (
+                        <span className="text-[11px] text-amber-700">no se puede usar en la NP</span>
+                      ) : otra ? (
+                        <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={!!grabando || confirmarOtra?.codigo === s.codigo} onClick={() => elegirArticulo(s)}>
+                          Usar este
+                        </Button>
+                      ) : (
+                        <Button type="button" size="sm" className="h-6 px-2 text-[11px]" disabled={!!grabando} onClick={() => elegir("formula", s.codigo, s.nombre)}>
+                          {grabando === `formula:${s.codigo}` ? "Vinculando…" : "Es este"}
+                        </Button>
+                      )}
+                    </div>
+                  )
+                })}
+                {confirmarOtra && (
+                  <div className="space-y-1.5 rounded border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900">
+                    <p>
+                      <span className="font-medium">{confirmarOtra.nombre} · {confirmarOtra.codigo}.</span> {f.planta || "Esta planta"} va a usar el artículo de {confirmarOtra.otra}. La NP sale con su precio de lista. Queda para los próximos pedidos con esta fórmula.
+                    </p>
+                    <div className="flex gap-2">
+                      <Button type="button" size="sm" className="h-6 px-2 text-[11px]" disabled={!!grabando} onClick={() => elegir("formula", confirmarOtra.codigo, confirmarOtra.nombre, true)}>
+                        {grabando === `formula:${confirmarOtra.codigo}` ? "Vinculando…" : `Sí, usar el de ${confirmarOtra.otra}`}
                       </Button>
-                    )}
+                      <Button type="button" size="sm" variant="outline" className="h-6 bg-white px-2 text-[11px]" disabled={!!grabando} onClick={() => setConfirmarOtra(null)}>
+                        No
+                      </Button>
+                    </div>
                   </div>
-                ))}
-                {!f.sugerencias.some((s) => !s.otra_planta) && (
+                )}
+                {!f.sugerencias.some((s) => !s.otra_planta || puedeOtraPlanta) && (
                   <p className="text-xs text-amber-800">
                     {partes ? `No hay un artículo ${partes.resistencia}${f.planta ? ` de ${f.planta}` : ""} en Zomatik.` : "No hay un artículo parecido en Zomatik."} Buscalo a mano o seguí sin vincular.
                   </p>
@@ -412,8 +454,15 @@ export function VincularCartel({
                   vacio="No aparece en la copia de Zomatik."
                   deshabilitado={!!grabando}
                   buscar={async (q) => (await buscarParaVincular("articulo", q, { formulaId: f.id })).articulos || []}
-                  fila={(a) => ({ texto: `${a.nombre} · ${a.codigo}`, bloqueado: a.otra_planta ? `es de ${otraPlantaDelArticulo(a.nombre, f.planta) || "otra planta"}` : a.sin_codigo_sistema ? "no se puede usar en la NP" : null })}
-                  onElegir={(a) => elegir("formula", a.codigo, a.nombre)}
+                  fila={(a) => {
+                    const otra = a.otra_planta ? otraPlantaDelArticulo(a.nombre, f.planta) || "otra planta" : null
+                    return {
+                      texto: `${a.nombre} · ${a.codigo}`,
+                      nota: otra ? `es de ${otra}: pide confirmación` : undefined,
+                      bloqueado: otra && !puedeOtraPlanta ? sinPermisoOtra(otra) : a.sin_codigo_sistema ? "no se puede usar en la NP" : null,
+                    }
+                  }}
+                  onElegir={(a) => elegirArticulo(a)}
                   actualizar={{
                     tipo: "articulos",
                     sigueSinAparecer: "Ese artículo no existe en Zomatik. Hay que crearlo (con su composición) o vincular la fórmula a uno equivalente.",
@@ -430,11 +479,11 @@ export function VincularCartel({
             {np?.generando ? <><Loader2 className="mr-1 inline h-3 w-3 animate-spin" />Generando la NP en Zomatik…</> : np?.texto}
           </p>
         )}
-        {listo && alTerminar === "nada" && <p className="text-xs text-green-800">Ya no falta nada: tocá Guardar.</p>}
+        {listo && alTerminar === "nada" && onGuardar && <p className="text-xs text-green-800">Ya no falta nada: tocá Guardar.</p>}
 
         <DialogFooter className="gap-2 sm:items-center">
           {alTerminar === "nada" && onGuardarSinVincular && !listo && !faltaLocalidad && (
-            <span className="mr-auto text-[11px] text-muted-foreground">«Guardar sin vincular»: se guarda y la NP queda pendiente; le llega un mail a Bautista.</span>
+            <span className="mr-auto text-[11px] text-muted-foreground">«Guardar sin vincular»: se guarda; la NP queda esperando y sale sola cuando alguien vincule {queFalta}.</span>
           )}
           <Button type="button" variant="outline" size="sm" onClick={onCerrar} disabled={np?.generando}>
             {alTerminar === "generar" ? "Cerrar" : "Volver"}
