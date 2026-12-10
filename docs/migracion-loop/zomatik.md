@@ -2262,3 +2262,27 @@ Spec: `docs/specs/2026-12-04-saldo-cliente.md`. Motivo: un pedido usó 1 m³ de 
   ella, «Tiene remitos de antes» y no se usan.
 - Aparte: despacho atrasado colgado de un pedido (fase 2).
 - Descartado: guardar la lista de NP del pedido; abrir cada NP para el saldo; tabla de grupos de hormigones equivalentes.
+
+## 37. NP sin programar (08/12/2026) — se suma a 22–25 y 33
+
+Spec: `docs/specs/2026-12-08-np-sin-programar.md`.
+
+- Botón «NP sin programar» en Programación (gerenciales y quien tiene «Precio en la NP»): genera la NP en Zomatik sin
+  pedido. Marca `Sistema Rebucret - NP sin programar <id8>`. Datos del pedido (obra, R/X, precio, fibra, descarga, bomba,
+  observaciones, fecha tentativa) en `zomatik_np_sin_programar` (solo servidor).
+- La genera el robot de siempre, sin pedido. La fecha de entrega en Zomatik es la tentativa (o la de hoy).
+- Sección «NP sin programar» en Programación hasta que se use o se devuelva (sin aviso de días: decisión del dueño del
+  08/12).
+- Programarla = usar NP con saldo, con todo precargado. Toma la fecha del pedido en el sistema.
+- Al terminar un pedido, su saldo NO se baja (salvo que quede menos de 1 m³): cambia la decisión 16 solo para estas NP.
+- Migración `202612081500_np_sin_programar.sql`; sin ella no hay botón ni sección y todo sigue igual.
+
+## 38. Bombeo en la NP: arrastre, pluma y NP sin programar (09/12/2026) — se suma a 27 y 37
+
+Specs: `docs/specs/2026-12-02-bombeo-en-np.md` (sin su 6.6) y `docs/specs/2026-12-09-np-sp-bombeo.md`.
+
+- El pedido y la NP sin programar dicen tipo de bomba (arrastre o pluma), bombas a cobrar y m³ bombeados.
+- Con la llave `bombeo_activo` de la planta, la NP sale con m³ BOMBEADOS (10099003) + BOMBA DE ARRASTRE (10099004) o
+  BOMBA PLUMA (10099001), a precio de lista (en la de proyecto, los del proyecto).
+- El remito de Z1 deja el bombeo en 0: lo remite «Remitir bombeo» (remito aparte).
+- El ajuste y la edición no tocan el bombeo de una NP sin programar.

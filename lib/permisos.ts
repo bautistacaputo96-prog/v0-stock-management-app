@@ -130,7 +130,7 @@ export const SECCIONES: Seccion[] = [
     nombre: "Precio en la NP",
     acciones: ["editar"],
     rutas: [],
-    descripcion: { editar: "Ver y cambiar el precio por m³ al programar (va a la NP de Zomatik)" },
+    descripcion: { editar: "Ver y cambiar los precios de la NP: hormigón, bombeo y fibra (al programar y en la NP sin programar)" },
   },
   {
     clave: "laboratorio",
@@ -372,4 +372,12 @@ export function seccionesCon(usuario: UsuarioPermisos, accion: Accion): string[]
 export function puedeVerPrecioNp(usuario: UsuarioPermisos, pedido?: { created_by?: string | null } | null): boolean {
   if (!puedeCon(usuario, "precios_np", "editar") || !puedeCon(usuario, "programacion", "ver")) return false
   return pedido ? puedeAjustarPedido(usuario, pedido) : true
+}
+
+/**
+ * NP sin programar (08/12/2026, docs/specs/2026-12-08-np-sin-programar.md, D16 y decisión del dueño): la generan los
+ * gerenciales y quien tiene «Precio en la NP» (precios_np.editar). Programarla es programacion.cargar, como siempre.
+ */
+export function puedeGenerarNpSinProgramar(usuario: UsuarioPermisos): boolean {
+  return tipoDe(usuario) === "gerencial" || puedeCon(usuario, "precios_np", "editar")
 }

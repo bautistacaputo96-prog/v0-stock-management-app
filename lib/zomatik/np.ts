@@ -12,6 +12,7 @@
  *     NP adicional por la diferencia; si se cancela, vaciar).
  *   - Control del despacho: modo aviso (2 semanas) y modo duro.
  */
+import type { PreciosItems } from "@/lib/bombeo"
 
 /**
  * Lo que dice el robot cuando el renglón de la NP nueva quedaría en costo 0: la lista no tiene precio para el artículo
@@ -42,6 +43,18 @@ export const msjProyectoSinFibra = (articulo: string) =>
   `El proyecto no tiene ${articulo || "la fibra"} y el pedido lleva fibra. Agregala al proyecto en Zomatik (o sacá la fibra del pedido) y tocá «Generar NP ahora».`
 export const msjProyectoPocaFibra = (articulo: string, queda: number, kg: number) =>
   `Al proyecto le quedan ${String(queda).replace(".", ",")} kg de ${articulo || "fibra"} y el pedido necesita ${String(kg).replace(".", ",")} kg. Agrandá la fibra del proyecto en Zomatik o mandá el resto a una NP nueva.`
+
+// ── Bombeo en la NP (docs/specs/2026-12-02-bombeo-en-np.md y 2026-12-09): m3 BOMBEADOS y BOMBA DE ARRASTRE o BOMBA PLUMA ──
+// Sin precio en la copia de la lista: el mismo mensaje que la fibra (`msjSinPrecioFibra`, con el nombre del artículo).
+
+/** El artículo del bombeo no está en la copia de artículos (sin código de sistema no se puede agregar). */
+export const msjServicioSinArticulo = (codigo: number) =>
+  `Falta ${codigo} en la copia de artículos: tocá «Actualizar desde Zomatik» en Vínculos.`
+/** El proyecto no tiene el artículo del bombeo (spec 2026-12-09, 6.2): con el tipo de bomba y, en una NP sin programar, qué hacer. */
+export const msjProyectoSinBombeo = (articulo: string, tipo: "arrastre" | "pluma" = "arrastre", sinProgramar = false) =>
+  `El proyecto no tiene ${articulo || "el bombeo"} y el pedido lleva bomba ${tipo === "pluma" ? "pluma" : "de arrastre"} de Rebucret. Agregalo al proyecto en Zomatik ${sinProgramar ? "(o anulala y generala con «La trae el cliente»)." : "(o cambiá el pedido a «La trae el cliente»)."}`
+export const msjProyectoPocoBombeo = (articulo: string, queda: number, cantidad: number, unidad: string) =>
+  `Al proyecto le quedan ${String(queda).replace(".", ",")} ${unidad} de ${articulo || "bombeo"} y el pedido necesita ${String(cantidad).replace(".", ",")} ${unidad}. Agrandalo en el proyecto en Zomatik o mandá el resto a una NP nueva.`
 
 /**
  * Lo que dice `autorizarNp` cuando la fila de la NP no trae ni el ícono Autorizar ni el link REMITO (quedó en $0, ya
@@ -185,6 +198,19 @@ export function comprobanteDeNumero(s: unknown): "15" | "16" | null {
  */
 export function marcaNp(pedidoId: string, n: number): string {
   return `Sistema Rebucret - pedido ${String(pedidoId).replace(/-/g, "").slice(0, 8)} - NP ${n}`
+}
+
+/**
+ * NP sin programar (08/12/2026, docs/specs/2026-12-08-np-sin-programar.md, D3): «Sistema Rebucret - NP sin programar
+ * 1a2b3c4d» (los 8 primeros del id de la NP, ASCII). Única (la marca es UNIQUE) y el robot la busca como cualquier otra.
+ */
+export const PREFIJO_SIN_PROGRAMAR = "Sistema Rebucret - NP sin programar "
+export function marcaSinProgramar(npId: string): string {
+  return `${PREFIJO_SIN_PROGRAMAR}${String(npId).replace(/-/g, "").slice(0, 8)}`
+}
+/** ¿La NP se generó sin pedido desde «NP sin programar»? (por la marca). */
+export function esNpSinProgramar(marca: string | null | undefined): boolean {
+  return String(marca ?? "").startsWith(PREFIJO_SIN_PROGRAMAR)
 }
 
 const plano = (s: unknown) =>
@@ -599,6 +625,27 @@ export const MSJ_PRECIO_BLOQUEADO = "El precio ya está en la NP: no se cambió.
 export const MSJ_PRECIO_DISTINTO = "La NP quedó con otro precio en Zomatik: revisala."
 export const MSJ_PRECIO_SIN_CONTROL = "No se pudo controlar el precio de la NP en Zomatik: revisala."
 export const MSJ_PRECIO_INVALIDO = "El precio tiene que ser mayor a 0"
+
+/**
+ * Los precios por renglón que manda la pantalla de la NP sin programar (`precios_items: { bombeo_m3?, bomba?, fibra_kg? }`,
+ * spec 2026-12-09-np-sp-precio-items): cada uno un precio válido, `null` (= la lista) o ausente. Sin el permiso, nada
+ * (se ignoran). Algo que no es un precio → el error.
+ */
+export function preciosItemsDelCuerpo(body: unknown, conPermiso: boolean): PreciosItems | { error: string } {
+  if (!conPermiso || !body || typeof body !== "object" || !("precios_items" in body)) return {}
+  const pi = (body as { precios_items?: unknown }).precios_items
+  if (pi === null || pi === undefined) return {}
+  if (typeof pi !== "object" || Array.isArray(pi)) return { error: MSJ_PRECIO_INVALIDO }
+  const out: PreciosItems = {}
+  for (const k of ["bombeo_m3", "bomba", "fibra_kg"] as const) {
+    if (!(k in pi)) continue
+    const v = (pi as Record<string, unknown>)[k]
+    if (v === null) out[k] = null
+    else if (precioValido(v)) out[k] = v
+    else return { error: MSJ_PRECIO_INVALIDO }
+  }
+  return out
+}
 /** Sin R/X elegido y con una lista distinta para la NP y la NP2: no se sabe cuál. */
 export const MSJ_LISTA_SIN_REMITO = "Elegí R o X para saber la lista."
 
@@ -1545,9 +1592,10 @@ export function msjOtroDepositoPlanta(deLaNp: { id: string; name: string; activo
 }
 
 /** ¿Las observaciones de la NP traen la marca de una NP del sistema ("Sistema Rebucret - pedido …", también la vieja
- *  con "·")? Esa NP no se trae: es del sistema. */
+ *  con "·", o la de una NP sin programar, 08/12)? Esa NP no se trae: es del sistema. */
 export function tieneMarcaDelSistema(texto: unknown): boolean {
-  return ` ${plano(texto)} `.includes(" sistema rebucret pedido ")
+  const t = ` ${plano(texto)} `
+  return t.includes(" sistema rebucret pedido ") || t.includes(" sistema rebucret np sin programar ")
 }
 
 /** "Devolver el saldo" de una NP traída: el sistema no la vacía (no tiene su marca). */

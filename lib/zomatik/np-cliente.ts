@@ -9,6 +9,8 @@ import type { EstadoCliente, EstadoFormula, HitArticuloVincular, HitClienteVincu
 import type { NpPendienteZomatik } from "@/lib/zomatik/np-aviso-saldo"
 import type { NpSaldoCliente } from "@/lib/zomatik/saldo-cliente"
 import type { ReservaVieja } from "@/lib/zomatik/np-reservada"
+import type { DatosSinProgramarPublico } from "@/lib/zomatik/sin-programar"
+import type { PreciosItems } from "@/lib/bombeo"
 
 export type NpFila = {
   id: string; n: number; estado: EstadoNp; tipo: TipoNp; m3: number; numero: string | null; zomatik_codigo: number | null
@@ -21,6 +23,10 @@ export type NpFila = {
   traida?: boolean
   /** kg de fibra de la NP en Zomatik (null = sin fibra). */
   fibra_kg?: number | null
+  /** El bombeo que el sistema puso en la NP (spec 2026-12-02 y 2026-12-09; null = sin ese renglón). */
+  bombeo_m3?: number | null
+  bomba_unidades?: number | null
+  bomba_pluma_unidades?: number | null
   /** Con la llave de la edición (spec 2026-11-18): si se edita en Zomatik cuando el pedido cambia, y su último cambio. */
   editable?: boolean
   edicion?: EdicionNp | null
@@ -36,6 +42,8 @@ export type EstadoPedidoNp = {
   editar?: boolean
   /** La llave de la fibra de la planta (spec 2026-11-25): con ella se avisa si la NP no tiene la fibra del pedido. */
   fibra?: boolean
+  /** La llave del bombeo de la planta (spec 2026-12-02): con ella se avisa si la NP no tiene el bombeo del pedido. */
+  bombeo?: boolean
   /** Pedido cancelado o completo: sus NP con saldo quedan pendientes en Programación. */
   cerrado: boolean
   excepcion: { autorizado_por: string; motivo_tipo: string; motivo: string | null } | null
@@ -43,7 +51,9 @@ export type EstadoPedidoNp = {
   /** NP nueva o de un proyecto, guardada en el servidor (null = todavía no se eligió). */
   eleccion: { tipo: TipoNp | "saldo"; proyecto_codigo: number | null; tope_m3: number | null; np_id: string | null } | null
 }
-export type PlantaNpResumen = { activo: boolean; modo: ModoNp; aviso_hasta: string | null; editar?: boolean }
+/** `bombeo`: la llave del bombeo de la planta (spec 2026-12-02): el pedido dice qué va a la NP. */
+/** `bombeo_pluma`: la planta tiene el artículo de la pluma (spec 2026-12-09; sin la migración, la pluma no va a la NP). */
+export type PlantaNpResumen = { activo: boolean; modo: ModoNp; aviso_hasta: string | null; editar?: boolean; bombeo?: boolean; bombeo_pluma?: boolean }
 export type EleccionNp = { tipo: TipoNp | "saldo"; proyecto_codigo: number | null; tope_m3: number | null; np_id?: string | null }
 
 /** Una NP del sistema con saldo (lista de Programación y opción "Traer NP de Zomatik"). */
@@ -64,6 +74,70 @@ export type NpSaldo = {
   planta?: string | null
   /** Con cliente (08/12): lo reservado por pedidos de días pasados que no se despacharon (o null). `libre` es el de verdad. */
   reservada_vieja?: ReservaVieja | null
+  /** NP sin programar (08/12): los datos para precargar el pedido (sin precio). */
+  sin_programar?: DatosSinProgramarPublico | null
+}
+
+/** Una fila de «NP sin programar» de Programación (sin montos). */
+export type NpSinProgramar = NpSaldo & {
+  estado: EstadoNp; paso: string | null; mensaje: string | null; desde: string; anulable: boolean; sin_programar: DatosSinProgramarPublico | null
+}
+
+/** El bombeo de la NP sin programar (spec 2026-12-09): ¿la base tiene sus columnas? y las plantas con la llave del bombeo. */
+export type BombeoSinProgramar = { campos: boolean; plantas: string[] }
+
+/** La sección «NP sin programar» (null si falló o falta la migración: la sección no aparece). */
+export async function cargarNpSinProgramar(): Promise<{ nps: NpSinProgramar[]; puedeGenerar: boolean; activo: boolean; bombeo: BombeoSinProgramar; preciosItems: boolean } | null> {
+  try {
+    const r = await fetch("/api/zomatik/np/sin-programar", { cache: "no-store" })
+    if (!r.ok) return null
+    const j = await json(r)
+    if (j?.sinMigracion) return null
+    const b = j?.bombeo as Partial<BombeoSinProgramar> | undefined
+    return {
+      nps: (j?.nps as NpSinProgramar[]) || [], puedeGenerar: j?.puedeGenerar === true, activo: j?.activo === true,
+      bombeo: { campos: b?.campos === true, plantas: Array.isArray(b?.plantas) ? b!.plantas : [] },
+      // La base tiene las columnas de los precios por renglón (spec 2026-12-09-np-sp-precio-items)
+      preciosItems: j?.preciosItems === true,
+    }
+  } catch {
+    return null
+  }
+}
+
+/** Lo que contesta «Generar NP» del diálogo. `freno`: el cliente ya tiene NP con saldo de ese hormigón (D7). */
+export type RespuestaCrearSinProgramar =
+  | { ok: true; np_id: string }
+  | { ok: false; error: string; freno?: { id: string; numero: string | null; libre: number }[] }
+
+/** «Generar NP» del diálogo «NP sin programar». `precio`: undefined = no se manda (sin permiso o sin tocar). */
+export async function crearNpSinProgramar(o: { id: string; datos: Record<string, unknown>; precio?: number | null; motivo?: string | null; preciosItems?: PreciosItems | null }): Promise<RespuestaCrearSinProgramar> {
+  try {
+    const r = await fetch("/api/zomatik/np/sin-programar", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        accion: "crear", id: o.id, datos: o.datos, ...(o.precio !== undefined ? { precio_m3: o.precio } : {}), ...(o.motivo ? { descarte: { motivo: o.motivo } } : {}),
+        ...(o.preciosItems && Object.keys(o.preciosItems).length ? { precios_items: o.preciosItems } : {}),
+      }),
+    })
+    const j = await json(r)
+    if (r.ok && j?.ok) return { ok: true, np_id: String(j.np_id) }
+    return { ok: false, error: j?.error || `Error ${r.status}`, ...(j?.freno ? { freno: j.saldo || [] } : {}) }
+  } catch {
+    return { ok: false, error: "Sin conexión" }
+  }
+}
+
+/** «Generar ahora» o «Anular» de una NP sin programar. */
+export async function accionNpSinProgramar(npId: string, accion: "generar" | "anular"): Promise<{ ok: boolean; texto: string }> {
+  try {
+    const r = await fetch("/api/zomatik/np/sin-programar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accion, np_id: npId }) })
+    const j = await json(r)
+    return r.ok ? { ok: true, texto: accion === "anular" ? "Anulada" : "Se está generando en Zomatik…" } : { ok: false, texto: j?.error || `Error ${r.status}` }
+  } catch {
+    return { ok: false, texto: "Sin conexión" }
+  }
 }
 
 type FiltroSaldos = { clientId?: string; formulaId?: string; plantId?: string; equivalentes?: boolean; pedidoId?: string | null }
@@ -210,7 +284,13 @@ export type PrecioNp = {
   aviso?: string | null
   /** Con la llave de la fibra (spec 2026-11-25): el artículo y su precio por kg en la lista (null = no está). */
   fibra?: { articulo: number; nombre: string; precio_kg: number | null } | null
+  /** Con la llave del bombeo (spec 2026-12-02 y 2026-12-09): los artículos y su precio en la lista (precio null = no
+   *  está; `pluma` null sin el artículo de la pluma). */
+  bombeo?: { m3: PrecioServicioNp; arrastre: PrecioServicioNp; pluma?: PrecioServicioNp | null } | null
 }
+
+/** Un artículo del bombeo con su precio en la lista (neto). */
+export type PrecioServicioNp = { articulo: number; nombre: string; precio: number | null }
 
 /** El precio por m³ de la NP para la línea del formulario. null si no respondió (o no hay permiso): la línea no aparece. */
 export async function leerPrecioNp(o: { formulaId: string; plantId: string; remito: string | null; pedidoId?: string | null }): Promise<PrecioNp | null> {

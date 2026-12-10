@@ -45,15 +45,17 @@ import { NpBloque } from "@/components/zomatik/np-bloque"
 import { coincideBusqueda } from "@/lib/buscar-texto"
 import { NpChip } from "@/components/zomatik/np-chip"
 import { NpSaldos } from "@/components/zomatik/np-saldos"
+import { NpSinProgramarDialogo } from "@/components/zomatik/np-sin-programar"
+import { MSJ_SIN_PROGRAMAR, precargaDeNp } from "@/lib/zomatik/sin-programar"
 import { NpPregunta, type ProyectoAlta } from "@/components/zomatik/np-pregunta"
 import { NpAlertaSaldo } from "@/components/zomatik/np-alerta-saldo"
 import { NpCancelarPregunta, npDespuesDeCancelar, npsEnZomatik, type DecisionNpCancelar } from "@/components/zomatik/np-cancelar"
-import { avisarNp, cargarNpSaldos, edicionesTrabadas, estadoNpDePedido, generarNpAhora, resolverEdicionNp, tieneEdicionPorHacer, useNp, usePasadaNp, type EdicionNp, type EleccionNp, type EstadoPedidoNp, type NpFila, type NpSaldo } from "@/lib/zomatik/np-cliente"
+import { avisarNp, cargarNpSaldos, cargarNpSinProgramar, edicionesTrabadas, estadoNpDePedido, generarNpAhora, resolverEdicionNp, tieneEdicionPorHacer, useNp, usePasadaNp, type EdicionNp, type EleccionNp, type EstadoPedidoNp, type NpFila, type NpSaldo, type NpSinProgramar, type BombeoSinProgramar } from "@/lib/zomatik/np-cliente"
 import { VincularCartel } from "@/components/zomatik/vincular-cartel"
 import { PRECIO_NP_VACIO, VIGENTES, comprobanteDeNumero, completarConNpTraida, esFaltaDeVinculo, fechaDelPedidoPorNp, precioParaEnviar, type PrecioNpForm } from "@/lib/zomatik/np"
 import { descarteCubre, msjNoGuardaHaySaldo, type BloqueoSaldo, type DescarteSaldoForm } from "@/lib/zomatik/np-aviso-saldo"
 import { FILTRO_NO_PENDIENTES, rangoPendientesAnteriores } from "@/lib/zomatik/np-reservada"
-import { puedeVincularDesdePedido } from "@/lib/permisos"
+import { puedeGenerarNpSinProgramar, puedeVincularDesdePedido } from "@/lib/permisos"
 import { normalizarLocalidad } from "@/lib/geo-direccion"
 import { BOLSITA_FIBRA_KG, errorFibraKgM3, fibraKgM3, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
 import { FIBRA_AVISO_ULTIMOS, avisoPedidoSinFibra, type AvisoSinFibra } from "@/lib/fibra-aviso"
@@ -62,8 +64,11 @@ import {
   type AvisoHabitual, type CampoPrecarga, type PedidoHabitual,
 } from "@/lib/pedido-habitual"
 import { avisoRemitoPedido, tipoEsperado, type AvisoRemitoPedido, type NpDelPedido, type ProyectoObraRemito, type TipoRx } from "@/lib/remito-aviso"
+import { AYUDA_BOMBA_UNIDADES, bombeoAdicional, bombeoDelPedido, bombeoParaGuardar, errorBombaUnidades, revisarBombaM3, faltanColumnasBombeo, m3BombeadosAlCambiar, numeroBomba, sinColumnasBombeo, textoBombeo, textoBombeoNp } from "@/lib/bombeo"
 
 type Plant = { id: string; name: string }
+/** Lo que la precarga no pisa si lo tocó la persona o lo trajo una NP: lo habitual y el bombeo (spec 2026-12-09, 7.4). */
+type CampoTocado = CampoPrecarga | "bomba_tipo" | "bomba_unidades" | "bomba_m3"
 /** Un proyecto abierto del cliente, como lo devuelve /api/zomatik/np/proyectos (para el R/X) */
 type ProyectoHab = { codigo: number; numero: string; obra: string | null; remito?: "R" | "X" | null; de_la_obra?: boolean }
 type Client = { id: string; name: string; cuit?: string | null; construction_sites?: ConstructionSite[]; remito_tipo?: "R" | "X" | null; zomatik_codigo?: number | null }
@@ -84,6 +89,8 @@ type ScheduledDispatch = {
   created_by?: string | null;
   // Fase 1 (nulos hasta aplicar la migración)
   finalidad?: string | null; bomba_la_pone?: "rebucret" | "cliente" | null; bomba_empresa_id?: string | null; bomba_hora?: string | null;
+  // Bombeo en la NP (spec 2026-12-02; no existen hasta aplicar la migración)
+  bomba_tipo?: "arrastre" | "pluma" | null; bomba_unidades?: number | null; bomba_m3?: number | null;
   // Fase 2 (nulos hasta aplicar la migración)
   m3_por_viaje?: number | null; espaciado_min?: number | null; confirmado_at?: string | null; confirmado_por?: string | null;
   viaje_min?: number | null; descarga_min?: number | null; // fase 2b
@@ -288,6 +295,16 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     }
   }, [plants, newDispatchPlant])
   const [saving, setSaving] = useState(false)
+  // ¿La base tiene las columnas del bombeo (spec 2026-12-02, migración 202612021200)? null = todavía no se sabe (se
+  // asume que sí y, si al guardar faltan, se guarda sin ellas). Sin ellas, el formulario no pide el tipo de bomba
+  const [columnasBombeo, setColumnasBombeo] = useState<boolean | null>(null)
+  useEffect(() => {
+    let vivo = true
+    createClient().from("scheduled_dispatches").select("bomba_tipo").limit(1).then(({ error }: { error: { code?: string; message?: string } | null }) => {
+      if (vivo) setColumnasBombeo(!(error && (error.code === "42703" || /bomba_tipo/.test(error.message || ""))))
+    })
+    return () => { vivo = false }
+  }, [])
   const [cuitPrompt, setCuitPrompt] = useState("")
   const { toast } = useToast()
   // Fase 0c-1: permisos. Ajustar un pedido = programacion.editar, o cargar y que el pedido sea propio
@@ -307,6 +324,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   // Zomatik Z2: NP nueva o de un proyecto (la guarda el servidor al avisar el pedido)
   const NP_NUEVA: EleccionNp = { tipo: "nueva", proyecto_codigo: null, tope_m3: null }
   const [npEleccion, setNpEleccion] = useState<EleccionNp>(NP_NUEVA)
+  // La NP con saldo (o sin programar) elegida: para la línea «Va a la NP» del bombeo (lo que va a la NP adicional)
+  const [npSaldoElegida, setNpSaldoElegida] = useState<NpSaldo | null>(null)
   // Al editar: la elección guardada llega con el estado de la NP de ESE pedido (se pide aparte, máx. 5 s). Hasta que
   // llegue no se manda (no se pisa lo guardado). Guardar NUNCA espera esto: sin la lectura, se guarda sin la elección.
   const [npEleccionLista, setNpEleccionLista] = useState(true)
@@ -330,6 +349,16 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   const [npVinculoHecho, setNpVinculoHecho] = useState(false)
   // Para volver a leer la lista "NP con saldo" después de guardar o cancelar
   const [npSaldosVersion, setNpSaldosVersion] = useState(0)
+  // NP sin programar (08/12/2026): la sección (null = falta la migración: ni sección ni botón), el diálogo y la línea
+  // «Datos de la NP sin programar: …» del pedido que la usa
+  const [npSinProg, setNpSinProg] = useState<NpSinProgramar[] | null>(null)
+  // El bombeo de la NP sin programar (spec 2026-12-09): columnas en la base y plantas con la llave
+  const [npSinProgBombeo, setNpSinProgBombeo] = useState<BombeoSinProgramar | null>(null)
+  // ¿La base tiene las columnas de los precios por renglón? (spec 2026-12-09-np-sp-precio-items)
+  const [npSinProgPrecios, setNpSinProgPrecios] = useState(false)
+  const [vueltaSinProg, setVueltaSinProg] = useState(0)
+  const [dlgSinProg, setDlgSinProg] = useState(false)
+  const [precargaNpTexto, setPrecargaNpTexto] = useState<string | null>(null)
   // Pedido sin fibra en una obra que siempre lleva (26/11/2026): la pregunta antes de guardar y para qué obra / cliente
   // + fórmula ya se contestó "Sí, va sin fibra" en este diálogo (ref: Guardar se vuelve a llamar en el mismo clic)
   const [avisoFibra, setAvisoFibra] = useState<AvisoSinFibra | null>(null)
@@ -350,8 +379,9 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   // R/X que puso la precarga (mientras nadie lo toque, el bloque de la NP lo ve vacío y la NP puede poner el suyo)
   const precargaRx = useRef<"" | "R" | "X">("")
   // Campos que tocó la persona (botones) o la NP elegida: la precarga no los pisa
-  const tocados = useRef<Partial<Record<CampoPrecarga, boolean>>>({})
-  const tocar = (...campos: CampoPrecarga[]) => campos.forEach((c) => { tocados.current[c] = true })
+  // (y el bombeo que precargó una NP sin programar, spec 2026-12-09 7.4)
+  const tocados = useRef<Partial<Record<CampoTocado, boolean>>>({})
+  const tocar = (...campos: CampoTocado[]) => campos.forEach((c) => { tocados.current[c] = true })
   const [avisoHabitualDlg, setAvisoHabitualDlg] = useState<{ avisos: AvisoHabitual[]; clave: string } | null>(null)
   const [motivoHabitual, setMotivoHabitual] = useState("")
   const habitualConfirmado = useRef<string | null>(null)
@@ -360,6 +390,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   const [avisoRemitoVivo, setAvisoRemitoVivo] = useState<{ clave: string; aviso: AvisoRemitoPedido | null } | null>(null)
   // Formulario abierto en modo lectura (pedido ajeno sin permiso de editar)
   const soloLectura = !!editingDispatch && !ajustaPedido(editingDispatch)
+  // Bombeo (spec 2026-12-02): al editar, el pedido trae las columnas si la base las tiene (se lee con "*")
+  const hayColumnasBombeo = columnasBombeo !== false && (!editingDispatch || "bomba_tipo" in editingDispatch)
   // Fase 2: viajes, solo para los usuarios con el interruptor de funciones nuevas
   const ve = useFuncionesNuevas()
   // Zomatik Z2: NP de los pedidos de la semana y la llave de cada planta (apagada = "se carga a mano")
@@ -368,6 +400,30 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   const np = useNp(idsSemana)
   const hayNpActiva = Object.values(np.plantas).some((p) => p.activo)
   usePasadaNp(puedeCrear && hayNpActiva, np.recargar)
+  // NP sin programar: se lee con la NP prendida en alguna planta y cada vez que cambia algo de las NP con saldo
+  useEffect(() => {
+    if (!hayNpActiva) { setNpSinProg(null); return }
+    let vivo = true
+    cargarNpSinProgramar().then((r) => {
+      if (!vivo) return
+      setNpSinProg(r ? r.nps : null)
+      setNpSinProgBombeo(r ? r.bombeo : null)
+      setNpSinProgPrecios(!!r?.preciosItems)
+    })
+    return () => { vivo = false }
+  }, [hayNpActiva, npSaldosVersion, vueltaSinProg])
+  // Mientras alguna se está generando, se vuelve a leer sola cada 12 s (como mucho 25 veces: 5 min), así aparece el
+  // número de Zomatik sin recargar. Un cambio de la lista (o «Actualizar») vuelve a dar las 25
+  const generandoSinProg = (npSinProg || []).some((x) => x.estado === "pendiente" || x.estado === "generando")
+  const vueltasSinProg = useRef(0)
+  useEffect(() => { vueltasSinProg.current = 0 }, [npSaldosVersion])
+  useEffect(() => {
+    if (!generandoSinProg || vueltasSinProg.current >= 25) return
+    const t = setTimeout(() => { vueltasSinProg.current++; setVueltaSinProg((v) => v + 1) }, 12_000)
+    return () => clearTimeout(t)
+  }, [generandoSinProg, vueltaSinProg])
+  const plantasConNp = plants.filter((p) => np.plantas[p.id]?.activo)
+  const puedeSinProg = npSinProg !== null && plantasConNp.length > 0 && puedeGenerarNpSinProgramar(usuario)
   // Al abrir "Cancelar pedido": se lee la NP de ESE pedido (con la llave prendida) para preguntar qué hacer con ella
   useEffect(() => {
     setNpCancelarDecision(null)
@@ -415,6 +471,10 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     bomba_la_pone: "" as "" | "rebucret" | "cliente",
     bomba_empresa_id: "",
     bomba_hora: "", // HH:mm; por defecto, la hora de llegada del primer camión
+    // Bombeo en la NP (spec 2026-12-02): solo con "Rebucret la contrata"
+    bomba_tipo: "" as "" | "arrastre" | "pluma",
+    bomba_unidades: "",
+    bomba_m3: "",
     // Fase 2
     m3_por_viaje: "8",
     espaciado_min: "",
@@ -424,6 +484,17 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     // Fase 3: "" = según obra o cliente
     remito_tipo: "" as "" | "R" | "X",
   })
+  // La NP con saldo elegida en el pedido (solo con la llave del bombeo y bomba de Rebucret): su libre, para «Va a la NP
+  // adicional» (sus propias reservas, al editar, no cuentan)
+  const conLineaBombeo = isDialogOpen && npEleccion.tipo === "saldo" && !!npEleccion.np_id && !!form.client_id && form.metodo_descarga === "bomba" && form.bomba_la_pone === "rebucret" && !!np.plantas[form.plant_id]?.bombeo
+  useEffect(() => {
+    if (!conLineaBombeo) { setNpSaldoElegida(null); return }
+    let vivo = true
+    cargarNpSaldos({ clientId: form.client_id, pedidoId: editingDispatch?.id ?? null })
+      .then((xs) => { if (vivo) setNpSaldoElegida(xs.find((x) => x.id === npEleccion.np_id) ?? null) })
+      .catch(() => { if (vivo) setNpSaldoElegida(null) })
+    return () => { vivo = false }
+  }, [conLineaBombeo, npEleccion.np_id, form.client_id, editingDispatch?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Mapa de id de planta -> nombre, para mostrar referencia de planta en cada despacho
   const plantNameById = useMemo(() => {
@@ -698,15 +769,39 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   /** "Reprogramar" una NP con saldo: el formulario del pedido con esa NP, cliente, obra, fórmula y saldo precargados. */
   function reprogramarNp(x: NpSaldo) {
     const manana = addDays(new Date(), 1)
-    openNewDispatch(manana, 8, {
+    // NP sin programar (08/12, D9): todo lo que se cargó al generarla; la fecha, la tentativa si es futura (si no, mañana)
+    const sp = x.sin_programar
+    const tentativa = sp?.fecha_tentativa && sp.fecha_tentativa > format(new Date(), "yyyy-MM-dd") ? parseISO(`${sp.fecha_tentativa}T12:00:00`) : null
+    // Sin las columnas del bombeo en el pedido, el bombeo de la NP no se precarga
+    const pre = sp ? precargaDeNp({ datos: columnasBombeo === false ? { ...sp, bomba_tipo: null } : sp, libre: x.libre, actual: {}, desde: "programar" }) : null
+    openNewDispatch(tentativa || manana, 8, {
       ...(x.plant_id ? { plant_id: x.plant_id } : {}),
       client_id: x.client_id || "",
       construction_site_id: x.construction_site_id || "",
       formula_id: x.formula_id || "",
       quantity_m3: String(x.libre),
+      ...(pre ? pre.cambios : {}),
     })
     setNpEleccion({ tipo: "saldo", proyecto_codigo: null, tope_m3: null, np_id: x.id })
     setNpPreguntada(true)
+    if (pre) {
+      // Lo que trae la NP cuenta como tocado: lo habitual de la obra no lo pisa (lo que no trae, sí se puede precargar)
+      tocar(...(["metodo_descarga", "bomba_la_pone", "remito_tipo", "bomba_tipo", "bomba_unidades", "bomba_m3"] as CampoTocado[]).filter((k) => !!pre.cambios[k]))
+      setPrecargaNpTexto(pre.campos.length ? MSJ_SIN_PROGRAMAR.precarga(pre.campos) : null)
+      if (pre.cambios.observations) setMasDatos(true)
+    }
+  }
+
+  /** Se usó una NP sin programar desde el aviso, la caja o «Traer NP» (D9): completa solo lo que nadie tocó. */
+  function precargarDeNp(x: NpSaldo) {
+    const sp = x.sin_programar
+    if (!sp) return
+    const pre = precargaDeNp({ datos: hayColumnasBombeo ? sp : { ...sp, bomba_tipo: null }, libre: x.libre, actual: form, tocados: tocados.current, desde: "usar" })
+    if (!Object.keys(pre.cambios).length) return
+    tocar(...(Object.keys(pre.cambios).filter((k) => ["metodo_descarga", "bomba_la_pone", "remito_tipo", "bomba_tipo", "bomba_unidades", "bomba_m3"].includes(k)) as CampoTocado[]))
+    setForm((f) => ({ ...f, ...pre.cambios, ...(pre.cambios.metodo_descarga === "bomba" && !f.bomba_hora ? { bomba_hora: f.arrival_time } : {}) }))
+    setPrecargaNpTexto(MSJ_SIN_PROGRAMAR.precarga(pre.campos))
+    if (pre.cambios.observations) setMasDatos(true)
   }
 
   function openNewDispatch(date: Date, hour: number, precarga: Partial<typeof form> = {}) {
@@ -733,6 +828,9 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       bomba_la_pone: "",
       bomba_empresa_id: "",
       bomba_hora: "",
+      bomba_tipo: "",
+      bomba_unidades: "",
+      bomba_m3: "",
       m3_por_viaje: "8",
       espaciado_min: "",
       viaje_min: "",
@@ -764,6 +862,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     precargaRx.current = ""
     tocados.current = {}
     setPrecargaTexto(null)
+    setPrecargaNpTexto(null)
     pedidoAbierto.current = null
     setIsDialogOpen(true)
   }
@@ -790,6 +889,10 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       bomba_la_pone: dispatch.bomba_la_pone || "",
       bomba_empresa_id: dispatch.bomba_empresa_id || "",
       bomba_hora: dispatch.bomba_hora ? format(parseISO(dispatch.bomba_hora), "HH:mm") : "",
+      bomba_tipo: dispatch.bomba_tipo || "",
+      bomba_unidades: dispatch.bomba_unidades != null ? String(dispatch.bomba_unidades) : "",
+      // Sin m³ bombeados guardados (null = todos los del pedido): los del pedido
+      bomba_m3: dispatch.bomba_m3 != null ? String(dispatch.bomba_m3) : dispatch.bomba_tipo ? String(dispatch.quantity_m3) : "",
       m3_por_viaje: dispatch.m3_por_viaje != null ? String(dispatch.m3_por_viaje) : "8",
       espaciado_min: dispatch.espaciado_min != null ? String(dispatch.espaciado_min) : "",
       viaje_min: dispatch.viaje_min != null ? String(dispatch.viaje_min) : "",
@@ -818,6 +921,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     precargaRx.current = ""
     tocados.current = {}
     setPrecargaTexto(null)
+    setPrecargaNpTexto(null)
     const deLaSemana = np.porPedido[dispatch.id] || null
     const aplicar = (est: EstadoPedidoNp) => {
       const el = est.eleccion
@@ -881,6 +985,15 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       toast({ title: "Revisá la fibra", description: errFibra, variant: "destructive" })
       return
     }
+    // Bombeo (spec 2026-12-02): con "Rebucret la contrata", el tipo de bomba es obligatorio (también en los pedidos de
+    // antes, al abrirlos y guardar); con arrastre, las bombas a cobrar (0 a 3); con tipo, los m³ bombeados (≤ m³ del
+    // pedido; null = todos). Sin las columnas en la base (sin la migración) no se pide ni se manda nada
+    const bombeoGuardar = bombeoParaGuardar(form, parseFloat(form.quantity_m3) || 0, editingDispatch ? (editingDispatch as unknown as Record<string, unknown>) : null, hayColumnasBombeo)
+    if ("error" in bombeoGuardar) {
+      toast({ title: "Revisá la bomba", description: bombeoGuardar.error, variant: "destructive" })
+      return
+    }
+    if (bombeoGuardar.aviso) toast({ title: "Bomba", description: bombeoGuardar.aviso })
     // Precio por m³ de la NP: 0 o negativo no deja guardar
     const precioNp = precioParaEnviar(npPrecio)
     if ("error" in precioNp) {
@@ -983,6 +1096,10 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
         bomba_empresa_id: conBomba && form.bomba_la_pone === "rebucret" ? form.bomba_empresa_id || null : null,
         bomba_hora: conBomba ? new Date(`${form.arrival_date}T${form.bomba_hora || form.arrival_time}:00`).toISOString() : null,
       }
+      // Bombeo en la NP (spec 2026-12-02): las columnas que cambiaron (`bombeoParaGuardar`). Si la base no las tiene (sin la
+      // migración), se vuelve a guardar sin ellas (`faltanColumnasBombeo`): el pedido nunca deja de guardarse por el bombeo
+      const datosBombeo = bombeoGuardar.datos
+      const textoBombaForm = textoBombeo({ metodo_descarga: form.metodo_descarga, bomba_la_pone: form.bomba_la_pone, ...bombeoGuardar.valores, quantity_m3: parseFloat(form.quantity_m3) || 0 })
       // Fase 2: m³ por camión y espaciado (solo los manda quien tiene el interruptor; si no, quedan como estaban)
       const datosFase2 = ve
         ? {
@@ -1012,7 +1129,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
 
       if (editingDispatch) {
         // Editar despacho existente
-        const { error } = await supabase.from("scheduled_dispatches").update({
+        const cambiosPedido = {
           plant_id: plantToUse,
           client_id: form.client_id,
           construction_site_id: form.construction_site_id,
@@ -1026,9 +1143,15 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
           fiber_kg_per_m3: fibraKgM3(form.fiber_kg_per_m3) || null,
           metodo_descarga: form.metodo_descarga,
           ...datosFase1,
+          ...datosBombeo,
           ...datosFase2,
           ...datosFase3,
-        } as any).eq("id", editingDispatch.id)
+        }
+        let { error } = await supabase.from("scheduled_dispatches").update(cambiosPedido as any).eq("id", editingDispatch.id)
+        if (error && faltanColumnasBombeo(error)) {
+          setColumnasBombeo(false)
+          ;({ error } = await supabase.from("scheduled_dispatches").update(sinColumnasBombeo(cambiosPedido) as any).eq("id", editingDispatch.id))
+        }
         if (error) {
           toast({ title: "Error", description: "No se pudo actualizar", variant: "destructive" })
           setSaving(false)
@@ -1051,19 +1174,19 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
             formula: codigoForm(editingDispatch.formula_id), camion: patente(editingDispatch.mixer_id), m3: Number(editingDispatch.quantity_m3),
             llegada: hora(editingDispatch.scheduled_arrival_time), descarga: editingDispatch.metodo_descarga || "", fibra: editingDispatch.fiber_kg_per_m3 ?? "",
             urgente: editingDispatch.is_urgent, observaciones: editingDispatch.observations || "", finalidad: editingDispatch.finalidad || "",
-            remito: textoRemitoTipo(editingDispatch.remito_tipo || null),
+            remito: textoRemitoTipo(editingDispatch.remito_tipo || null), bomba: hayColumnasBombeo ? textoBombeo(editingDispatch) : "",
           },
           despues: {
             planta: plantNameById[plantToUse] || "-", cliente: nombreCli(form.client_id), obra: nombreObra(form.construction_site_id),
             formula: codigoForm(form.formula_id), camion: patente(form.mixer_id || null), m3: parseFloat(form.quantity_m3),
             llegada: hora(arrivalTime), descarga: form.metodo_descarga, fibra: form.fiber_kg_per_m3 ? parseFloat(form.fiber_kg_per_m3) : "",
             urgente: form.is_urgent, observaciones: form.observations || "", finalidad: form.finalidad || "",
-            remito: textoRemitoTipo(remitoTipo),
+            remito: textoRemitoTipo(remitoTipo), bomba: textoBombaForm,
           },
           etiquetas: {
             planta: "Planta", cliente: "Cliente", obra: "Obra", formula: "Fórmula", camion: "Camión", m3: "m³", llegada: "Llegada",
             descarga: "Descarga", fibra: "Fibra (kg/m³)", urgente: "Urgente", observaciones: "Observaciones", finalidad: "Finalidad",
-            remito: "Remito",
+            remito: "Remito", bomba: "Bomba",
           },
           motivo: motivo.trim(),
           extra: avisoRemitoActividad,
@@ -1091,11 +1214,16 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
           fiber_kg_per_m3: fibraKgM3(form.fiber_kg_per_m3) || null,
           metodo_descarga: form.metodo_descarga,
           ...datosFase1,
+          ...datosBombeo,
           ...datosFase2,
           ...datosFase3,
         }
         // Se pide el id para Actividad (fase 0c-1) y para armar los viajes (fase 2)
-        const { data: creado, error } = await supabase.from("scheduled_dispatches").insert(fila as any).select("id").single()
+        let { data: creado, error } = await supabase.from("scheduled_dispatches").insert(fila as any).select("id").single()
+        if (error && faltanColumnasBombeo(error)) {
+          setColumnasBombeo(false)
+          ;({ data: creado, error } = await supabase.from("scheduled_dispatches").insert(sinColumnasBombeo(fila) as any).select("id").single())
+        }
         pedidoId = (creado as any)?.id || null
         if (error) {
           toast({ title: "Error", description: "No se pudo crear", variant: "destructive" })
@@ -1118,6 +1246,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
             Planta: plantNameById[plantToUse] || "-",
             ...(remitoTipo ? { Remito: textoRemitoTipo(remitoTipo) } : {}),
             ...(avisoRemitoActividad || {}),
+            ...(textoBombaForm ? { Bomba: textoBombaForm } : {}),
           },
         })
       }
@@ -1516,14 +1645,18 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     }
   }
 
-  /** "Repetir el último pedido de esta obra": copia fórmula, m³, descarga, bomba, m³ por camión y fibra (spec 19.3.3). */
+  /**
+   * "Repetir el último pedido de esta obra": copia fórmula, m³, descarga, bomba, m³ por camión y fibra (spec 19.3.3). Del
+   * bombeo (spec 2026-12-02) copia el tipo y las bombas; los m³ bombeados arrancan en los m³ del pedido nuevo. Se lee con
+   * "*": las columnas del bombeo no existen hasta aplicar la migración.
+   */
   async function repetirUltimoPedido() {
     if (!form.construction_site_id) return
     setRepitiendo(true)
     try {
       const { data, error } = await createClient()
         .from("scheduled_dispatches")
-        .select("id, plant_id, formula_id, quantity_m3, metodo_descarga, bomba_la_pone, bomba_empresa_id, m3_por_viaje, fiber_kg_per_m3, finalidad, scheduled_arrival_time")
+        .select("*")
         .eq("construction_site_id", form.construction_site_id)
         .neq("status", "cancelled")
         .order("scheduled_arrival_time", { ascending: false })
@@ -1536,6 +1669,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       }
       const mismaPlanta = !form.plant_id || u.plant_id === form.plant_id
       tocar("metodo_descarga", "bomba_la_pone") // lo eligió la persona: la precarga no lo pisa
+      const m3Nuevo = u.quantity_m3 != null ? String(u.quantity_m3) : form.quantity_m3
+      const tipoBomba = u.metodo_descarga === "bomba" && u.bomba_la_pone === "rebucret" && (u.bomba_tipo === "arrastre" || u.bomba_tipo === "pluma") ? u.bomba_tipo : ""
       setForm((f) => ({
         ...f,
         plant_id: f.plant_id || u.plant_id,
@@ -1544,6 +1679,9 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
         metodo_descarga: u.metodo_descarga || f.metodo_descarga,
         bomba_la_pone: u.bomba_la_pone || "",
         bomba_empresa_id: u.bomba_empresa_id || "",
+        bomba_tipo: tipoBomba,
+        bomba_unidades: tipoBomba ? (u.bomba_unidades != null ? String(u.bomba_unidades) : "1") : "",
+        bomba_m3: tipoBomba ? m3Nuevo : "",
         bomba_hora: u.metodo_descarga === "bomba" ? f.bomba_hora || f.arrival_time : f.bomba_hora,
         m3_por_viaje: u.m3_por_viaje != null ? String(u.m3_por_viaje) : f.m3_por_viaje,
         fiber_kg_per_m3: u.fiber_kg_per_m3 != null ? String(u.fiber_kg_per_m3) : "",
@@ -1663,10 +1801,13 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
             <Button onClick={() => setCurrentWeekStart(startOfWeek(new Date(), { weekStartsOn: 1 }))} variant="outline" size="sm" className="ml-2">
               Hoy
             </Button>
-            <Button onClick={() => loadData()} variant="outline" size="sm" className="gap-2" disabled={loading}>
+            <Button onClick={() => { loadData(); setNpSaldosVersion((v) => v + 1) }} variant="outline" size="sm" className="gap-2" disabled={loading}>
               <RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />
               <span className="hidden sm:inline">Actualizar</span>
             </Button>
+            {puedeSinProg && (
+              <Button onClick={() => setDlgSinProg(true)} variant="outline" size="sm">{MSJ_SIN_PROGRAMAR.boton}</Button>
+            )}
           </div>
         </div>
         <p className="text-xs text-muted-foreground md:hidden">Desliza horizontalmente para ver toda la semana</p>
@@ -1900,6 +2041,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                     setForm((f) => ({
                       ...f, ...(x.plant_id ? { plant_id: x.plant_id } : {}), client_id: x.client_id || "", construction_site_id: x.construction_site_id || "",
                       formula_id: x.formula_id || "", quantity_m3: String(x.libre),
+                      // Los m³ bombeados siguen a los del pedido si eran los mismos (spec 2026-12-02)
+                      bomba_m3: f.bomba_tipo ? m3BombeadosAlCambiar(f.bomba_m3, f.quantity_m3, String(x.libre)) : f.bomba_m3,
                       // NP traída de Zomatik: si el formulario no tiene R/X, el de la NP (NP → R, NP2 → X)
                       ...(pisaRx && remito ? { remito_tipo: remito } : {}),
                       ...(entrega ? { arrival_date: entrega } : {}),
@@ -2141,7 +2284,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                 </div>
                 <div className="space-y-1">
                   <Label>m³ del pedido *</Label>
-                  <Input type="number" step="0.5" value={form.quantity_m3} onChange={(e) => setForm({ ...form, quantity_m3: e.target.value })} placeholder="Ej: 40" />
+                  <Input type="number" step="0.5" value={form.quantity_m3} onChange={(e) => setForm({ ...form, quantity_m3: e.target.value, bomba_m3: form.bomba_tipo ? m3BombeadosAlCambiar(form.bomba_m3, form.quantity_m3, e.target.value) : form.bomba_m3 })} placeholder="Ej: 40" />
                 </div>
                 {/* 7. Remito con factura (R) o sin factura (X), al lado de los m³. Por defecto, lo que diga la obra o el cliente */}
                 <div className="space-y-1">
@@ -2249,6 +2392,76 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                       <Input type="time" className="bg-background" value={form.bomba_hora || form.arrival_time} onChange={(e) => setForm({ ...form, bomba_hora: e.target.value })} />
                     </div>
                   </div>
+                  {/* Bombeo en la NP (spec 2026-12-02): tipo, bombas a cobrar y m³ bombeados, solo con "Rebucret la contrata" */}
+                  {form.bomba_la_pone === "rebucret" && hayColumnasBombeo && (() => {
+                    const m3Ped = parseFloat(form.quantity_m3) || 0
+                    const errU = form.bomba_tipo ? errorBombaUnidades(form.bomba_unidades) : null
+                    // Un pedido viejo con más m³ bombeados que los del pedido no frena: al guardar quedan todos (con aviso)
+                    const revM = form.bomba_tipo ? revisarBombaM3(form.bomba_m3, m3Ped, editingDispatch?.bomba_m3 ?? null) : null
+                    const errM = revM && "error" in revM ? revM.error : null
+                    const b = bombeoDelPedido({ metodo_descarga: "bomba", bomba_la_pone: "rebucret", bomba_tipo: form.bomba_tipo || null, bomba_unidades: numeroBomba(form.bomba_unidades), bomba_m3: numeroBomba(form.bomba_m3), quantity_m3: m3Ped })
+                    const llaveBombeo = !!np.plantas[form.plant_id]?.bombeo
+                    // Con pluma y sin el artículo de la pluma (sin la migración): la pluma todavía no va a la NP
+                    const plumaNoVa = form.bomba_tipo === "pluma" && !np.plantas[form.plant_id]?.bombeo_pluma
+                    // Con una NP que ya existe (con saldo o sin programar), el bombeo no se le agrega: solo lo que va a la
+                    // NP adicional (si el pedido es más grande que lo libre). Sin saber lo libre, nada
+                    const sp = npSaldoElegida?.sin_programar
+                    const bSp = sp ? bombeoDelPedido({ ...sp, quantity_m3: sp.m3 }) : null
+                    const bVa = npEleccion.tipo !== "saldo" ? b
+                      : npSaldoElegida && npSaldoElegida.id === npEleccion.np_id ? bombeoAdicional({ pedido: b, m3Pedido: m3Ped, libre: npSaldoElegida.libre, deLaNp: bSp }) : null
+                    return (
+                      <div className="mt-2 space-y-1 border-t border-sky-200 pt-2">
+                        <div className="grid gap-x-3 gap-y-2 md:grid-cols-3">
+                          <div className="space-y-1">
+                            <Label>Tipo de bomba *</Label>
+                            <div className="grid grid-cols-2 gap-1">
+                              {([["arrastre", "De arrastre"], ["pluma", "Pluma"]] as const).map(([v, l]) => (
+                                <button
+                                  key={v}
+                                  type="button"
+                                  disabled={soloLectura}
+                                  onClick={() => setForm({
+                                    ...form,
+                                    bomba_tipo: v,
+                                    // Las bombas, con los dos tipos (spec 2026-12-09, 6.5): vacío → 1; al cambiar de tipo se conservan
+                                    bomba_unidades: !form.bomba_unidades.trim() ? "1" : form.bomba_unidades,
+                                    bomba_m3: form.bomba_m3.trim() ? form.bomba_m3 : form.quantity_m3,
+                                  })}
+                                  className={cn(
+                                    "h-8 rounded-md border-2 px-1.5 text-left text-[12px] font-medium leading-tight transition-colors bg-background",
+                                    form.bomba_tipo === v ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50",
+                                  )}
+                                >
+                                  {l}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          {form.bomba_tipo && (
+                            <div className="space-y-1">
+                              <Label className="flex items-center gap-1">
+                                Bombas a cobrar
+                                <span className="cursor-help rounded-full border px-1.5 text-[11px] font-normal text-muted-foreground" title={AYUDA_BOMBA_UNIDADES}>?</span>
+                              </Label>
+                              <Input type="number" step="0.5" min="0" max="3" className="w-24 bg-background" value={form.bomba_unidades} disabled={soloLectura} onChange={(e) => setForm({ ...form, bomba_unidades: e.target.value })} />
+                            </div>
+                          )}
+                          {form.bomba_tipo && (
+                            <div className="space-y-1">
+                              <Label>m³ bombeados</Label>
+                              <Input type="number" step="0.5" min="0" className="w-24 bg-background" value={form.bomba_m3} disabled={soloLectura} onChange={(e) => setForm({ ...form, bomba_m3: e.target.value })} />
+                              <p className="text-[11px] text-muted-foreground">Si una parte va por canaleta, poné solo lo bombeado.</p>
+                            </div>
+                          )}
+                        </div>
+                        {(errU || errM) && <p className="text-[12px] font-medium text-destructive">{errU || errM}</p>}
+                        {llaveBombeo && plumaNoVa && <p className="text-[11px] text-muted-foreground">La bomba pluma todavía no va a la NP.</p>}
+                        {llaveBombeo && !plumaNoVa && !errU && !errM && bVa && (bVa.m3 > 0 || bVa.unidades > 0 || bVa.pluma > 0) && (
+                          <p className="text-[11px] text-muted-foreground">{npEleccion.tipo === "saldo" ? "Va a la NP adicional" : "Va a la NP"}: {textoBombeoNp(bVa)}.</p>
+                        )}
+                      </div>
+                    )
+                  })()}
                   <p className="mt-1 text-[11px] text-muted-foreground">La empresa se puede confirmar el día anterior: la vista Día avisa si falta.</p>
                 </div>
               )}
@@ -2322,7 +2535,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                   // Alta: lo que elige la persona en el bloque cuenta como contestado (ya no se propone solo el proyecto de la obra)
                   if (!auto && !editingDispatch) setNpPreguntada(true)
                 }}
-                onM3={(v) => setForm({ ...form, quantity_m3: String(v) })}
+                onM3={(v) => setForm({ ...form, quantity_m3: String(v), bomba_m3: form.bomba_tipo ? m3BombeadosAlCambiar(form.bomba_m3, form.quantity_m3, String(v)) : form.bomba_m3 })}
                 soloLectura={soloLectura}
                 estado={editingDispatch ? npDialogo : null}
                 fallo={npLectura === "fallo"}
@@ -2347,7 +2560,10 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                 plantId={form.plant_id}
                 despachado={editingDispatch?.dispatched_m3 ?? null}
                 fibraKgM3={fibraKgM3(form.fiber_kg_per_m3)}
+                onPrecargaNp={editingDispatch ? undefined : precargarDeNp}
+                bombeo={{ metodo_descarga: form.metodo_descarga, bomba_la_pone: form.bomba_la_pone, bomba_tipo: form.bomba_tipo || null, bomba_unidades: numeroBomba(form.bomba_unidades), bomba_m3: numeroBomba(form.bomba_m3), quantity_m3: parseFloat(form.quantity_m3) || 0 }}
               />
+              {precargaNpTexto && !editingDispatch && <p className="text-[11px] text-muted-foreground">{precargaNpTexto}</p>}
             </SeccionPedido>
 
             {/* Lo menos usado, plegado */}
@@ -2637,7 +2853,35 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       )}
 
       {/* Zomatik Z2b: NP con saldo (pedidos cancelados o con sobrante): quedan pendientes hasta Reprogramar o Devolver */}
-      <NpSaldos visible={hayNpActiva} puedeCargar={puedeCrear} plantId={selectedPlant} onReprogramar={reprogramarNp} recargarCon={npSaldosVersion} />
+      <NpSaldos
+        visible={hayNpActiva} puedeCargar={puedeCrear} plantId={selectedPlant} onReprogramar={reprogramarNp} recargarCon={npSaldosVersion}
+        sinProgramar={npSinProg} onProgramar={reprogramarNp} onCambioSinProgramar={() => setNpSaldosVersion((v) => v + 1)}
+      />
+      {/* NP sin programar (08/12/2026): generar la NP antes del pedido */}
+      {puedeSinProg && (
+        <NpSinProgramarDialogo
+          open={dlgSinProg}
+          onCerrar={() => setDlgSinProg(false)}
+          plantas={plantasConNp}
+          plantaInicial={selectedPlant === "all" ? undefined : selectedPlant}
+          clients={clients}
+          formulas={formulas}
+          empresas={empresasBombeo}
+          bombeo={npSinProgBombeo}
+          preciosItems={npSinProgPrecios}
+          Buscable={SearchableSelect}
+          onClienteNuevo={(c) => { if (!clients.some((x) => x.id === c.id)) setClients((cs) => [...cs, { ...c, construction_sites: [] }]) }}
+          onVinculado={(tipo, id, codigo) => {
+            if (tipo === "cliente") setClients((cs) => cs.map((c) => (c.id === id ? { ...c, zomatik_codigo: codigo } : c)))
+            else setFormulas((fs) => fs.map((f) => (f.id === id ? { ...f, zomatik_articulo_codigo: codigo, zomatik_vinculo: f.zomatik_vinculo && f.zomatik_vinculo !== "sin_par" ? f.zomatik_vinculo : "manual" } : f)))
+          }}
+          onListo={() => {
+            setDlgSinProg(false)
+            toast({ title: MSJ_SIN_PROGRAMAR.listo })
+            setNpSaldosVersion((v) => v + 1)
+          }}
+        />
+      )}
 
       {/* Fase 2: gerenciador de viajes */}
       <GerenciadorViajes pedido={gerenciar} open={!!gerenciar} onOpenChange={(v) => !v && setGerenciar(null)} onGuardado={() => loadData()} onEditarPedido={gerenciar ? () => openEditDispatch(gerenciar as unknown as ScheduledDispatch) : undefined} />

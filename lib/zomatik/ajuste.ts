@@ -13,7 +13,8 @@
  * Cómo se ve una NP facturada es REAL (06/11); la respuesta del Grabar al editar sigue SUPUESTO hasta la captura 4
  * (lib/__fixtures__/zomatik-ajuste/README.md).
  */
-import { despachadoPorUso, esNpTraida, SUCURSAL_REBUCRET, type Renglon, type UsoSaldo } from "@/lib/zomatik/np"
+import { despachadoPorUso, esNpSinProgramar, esNpTraida, SUCURSAL_REBUCRET, type Renglon, type UsoSaldo } from "@/lib/zomatik/np"
+import { conservaSaldo, MSJ_SIN_PROGRAMAR } from "@/lib/zomatik/sin-programar"
 
 const r3 = (n: number) => Math.round(Number(n) * 1000) / 1000
 export const TOL_AJUSTE = 0.001
@@ -118,6 +119,8 @@ export type EntradaAjuste = {
   remitidoPorNp: Record<string, number>
   /** m³ de despachos del pedido que todavía no están en ningún remito (un exceso que no entró en la NP). */
   sinRemitir: number
+  /** NP sin programar (D11, 08/12): su saldo libre NO se baja al terminar el pedido (salvo que quede menos de 1 m³). */
+  conservar?: Set<string>
 }
 
 export type PlanAjuste = {
@@ -172,7 +175,9 @@ export function planificarAjuste(e: EntradaAjuste): PlanAjuste[] {
     // reservada de más (o la tocaron): para una persona. No se compara con "sacar solo lo de este pedido" (la regla del
     // 06/11): el ajuste de otro pedido de la NP ya pudo bajar el sobrante de este
     const tope = r3(Number(x.m3) + Math.max(0, desp - Number(u.m3)))
-    const obj = piso
+    // NP sin programar (D11, decisión del dueño del 08/12): se reparte en varios días, el libre se conserva (solo crece si
+    // se despachó de más, como siempre). Si lo que quedaría libre es menos de 1 m³, se ajusta y se cierra como cualquiera
+    const obj = e.conservar?.has(x.id) && conservaSaldo(r3(Number(x.m3) - piso)) ? r3(Math.max(piso, Number(x.m3))) : piso
     const base = { np_id: x.id, uso_id: u.id, numero: x.numero, m3_np: r3(x.m3), m3_uso: r3(u.m3), m3_despachado: desp, m3_objetivo: obj }
     const revisar = (mensaje: string): PlanAjuste => ({ ...base, tipo: null, estado: "revisar", mensaje })
     if (antesDeRemitir) return revisar(`El pedido tiene despachos que se remitieron a mano (de antes del remito automático): ajustá la ${nombre} a mano.`)
@@ -281,7 +286,7 @@ export function rechazoPorFactura(texto: string | null | undefined): boolean {
 }
 
 /** ¿El total del listado quedó en proporción? Con un renglón se pasan las cantidades (total = precio × cantidad,
- *  redondeado); con más de uno (hormigón + fibra), los subtotales netos (costo × cantidad) de antes y de después. */
+ *  redondeado); con más de uno (hormigón + fibra o bombeo), los subtotales netos (costo × cantidad) de antes y de después. */
 export function totalProporcional(antes: number, cantAntes: number, despues: number, cantDespues: number): boolean {
   if (!(antes > 0) || !(cantAntes > 0)) return false
   const esperado = (antes * cantDespues) / cantAntes
@@ -399,6 +404,7 @@ export function npEditable(o: { llave: boolean; np: NpParaEditar; otroPedidoActi
   if (!o.llave) return no("La edición de la NP está apagada en la planta.")
   if (np.tipo !== "nueva") return no("Es de un proyecto.")
   if (esNpTraida(np.marca)) return no("La NP la trajeron de Zomatik.")
+  if (esNpSinProgramar(np.marca)) return no(MSJ_SIN_PROGRAMAR.no_editable)
   if (SALDO_DECIDIDO.includes(String(np.saldo_decision || ""))) return no("Ya se decidió qué hacer con su saldo.")
   if (o.otroPedidoActivo) return no("La usa otro pedido activo.")
   if (o.ajustes.some((a) => a.con_factura === true)) return no("La NP tiene factura.")
