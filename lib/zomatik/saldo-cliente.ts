@@ -146,7 +146,10 @@ export function parsearPendDet(html: string): { nps: NpPendDet[] } {
     const nums = [col.cantidad, col.entregado, col.pendiente].map((i) => cantidadPendDet(celdas[i] ?? ""))
     if (nums.some((x) => x === null)) throw formato("un renglón tiene números que no se entienden", h)
     const [cantidad, entregado, pendiente] = nums as number[]
-    if (Math.abs(cantidad - entregado - pendiente) > 0.01) throw formato("en un renglón la cantidad menos lo entregado no da la diferencia", h)
+    // Zomatik muestra los m³ redondeados a entero (300 − 287 = 13 pero dice 14 si lo entregado era 286,5): con los tres
+    // enteros se acepta hasta 1 de diferencia (09/12, La Tercera NP 1115); con decimales tiene que cerrar exacto
+    const enteros = [cantidad, entregado, pendiente].every((x) => Number.isInteger(x))
+    if (Math.abs(cantidad - entregado - pendiente) > (enteros ? 1.001 : 0.01)) throw formato("en un renglón la cantidad menos lo entregado no da la diferencia", h)
     actual.renglones.push({ codigo, nombre: (celdas[col.nombre] || "").trim(), cantidad, entregado, pendiente })
   }
   if (actual && !actual.renglones.length) throw formato(`la ${actual.numero} no tiene renglones`, h)
