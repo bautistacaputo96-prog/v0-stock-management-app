@@ -83,6 +83,10 @@ export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, re
   onEstadoRef.current = onEstado
   const onUsarRef = useRef(onUsar)
   onUsarRef.current = onUsar
+  const onFueraRef = useRef(onFuera)
+  onFueraRef.current = onFuera
+  const desmarcadasRef = useRef(desmarcadas)
+  desmarcadasRef.current = desmarcadas
   const clienteAntes = useRef(clientId)
 
   useEffect(() => {
@@ -101,6 +105,10 @@ export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, re
       if (!vivo) return
       setResp(r)
       setCargando(false)
+      // Las destildadas siguen tachadas al releer (otra fórmula o planta, p. ej. la que puso «Usar»), pero quien llama borró
+      // su «No usar» con ese cambio: se vuelve a mandar, si no el pedido se guardaba usando la NP tachada
+      const fuera = r.ok ? r.nps.filter((y) => desmarcadasRef.current.has(y.numero) && y.np_id) : []
+      if (fuera.length) onFueraRef.current?.(fuera.map((y) => y.np_id!), fuera.map((y) => y.numero))
       onEstadoRef.current?.(!r.ok ? "fallo" : r.nps.length ? "ok" : "vacio")
     })
     return () => {
@@ -280,10 +288,12 @@ export function NpSaldoCliente({ clientId, clienteNombre, formulaId, plantId, re
           <span className="min-w-0 flex-1">{MSJ_SALDO.descarte(descarte)}</span>
           {onCambiarDescarte && <button type="button" disabled={deshabilitado} className="rounded border bg-white px-1.5 py-0.5" onClick={() => { setMotivo(descarte); setNoUsar(true); onCambiarDescarte() }}>Cambiar</button>}
         </div>
-      ) : candidatas.length > 0 ? (
+      ) : candidatas.length > 0 || pideMotivo ? (
+        // Sin candidatas pero con una NP del sistema que frena «NP nueva» (otro R/X, o ya no está en el reporte): igual va
+        // «No, hacer NP nueva» con el motivo; si no, el pedido no se podía guardar (el aviso viejo no sale con la caja leída)
         <div className="flex flex-wrap items-center gap-1.5 border-t border-amber-200 pt-1">
           <span className="min-w-0 flex-1 font-medium">
-            {conSaldo && orden.length ? MSJ_SALDO.reparto(reparto.usa, reparto.resto) : marcadas.length ? MSJ_SALDO.pie(sirven, m3) : MSJ_SALDO.ninguna}
+            {!candidatas.length ? MSJ_SALDO.sin_candidatas : conSaldo && orden.length ? MSJ_SALDO.reparto(reparto.usa, reparto.resto) : marcadas.length ? MSJ_SALDO.pie(sirven, m3) : MSJ_SALDO.ninguna}
           </span>
           {marcadas.length > 0 && (!conSaldo || sinTraer.length > 0) && (
             <button type="button" disabled={ocupado} className="rounded border border-amber-500 bg-white px-2 py-0.5 font-medium disabled:opacity-50" onClick={() => usarMarcadas()}>

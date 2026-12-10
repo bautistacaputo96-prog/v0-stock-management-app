@@ -28,17 +28,21 @@ async function conCorte<T>(ms: number, f: (signal: AbortSignal) => Promise<T>): 
   }
 }
 
-/** Las NP de áridos abiertas de la planta. `activo` = false: sin la llave o sin la migración (no se muestra nada). */
-export async function cargarNpsArido(plantId: string): Promise<{ activo: boolean; nps: NpAridoVista[] }> {
+/** Las NP de áridos abiertas de la planta. `activo` = false: sin la llave, sin la migración o sin permiso (no se muestra
+ *  nada). `fallo`: la base o la red fallaron (auditoría 10/12: antes también daba `activo` false y el bloque desaparecía
+ *  callado; la planta cargaba la salida sin NP). */
+export async function cargarNpsArido(plantId: string): Promise<{ activo: boolean; nps: NpAridoVista[]; fallo?: true }> {
   try {
     return await conCorte(20_000, async (signal) => {
       const r = await fetch(`/api/zomatik/np-aridos?plant_id=${encodeURIComponent(plantId)}`, { cache: "no-store", signal })
-      if (!r.ok) return { activo: false, nps: [] }
+      if (r.status === 401 || r.status === 403) return { activo: false, nps: [] }
+      if (!r.ok) return { activo: false, nps: [], fallo: true }
       const j = await json(r)
+      if (j?.ok !== true) return { activo: false, nps: [], fallo: true }
       return { activo: j?.activo === true, nps: (j?.nps as NpAridoVista[]) || [] }
     })
   } catch {
-    return { activo: false, nps: [] }
+    return { activo: false, nps: [], fallo: true }
   }
 }
 

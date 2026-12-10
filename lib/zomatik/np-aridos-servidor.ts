@@ -97,25 +97,43 @@ const r3 = (n: number) => Math.round(n * 1000) / 1000
 /** Lo que se muestra de una NP abierta: con algo por salir, o con salidas de los últimos 7 días. */
 export const DIAS_SALIDAS_RECIENTES = 7
 
+/** Ids por tanda (el `.in` va en la URL) y cada tanda de a 1000 filas (el tope de Supabase): las NP abiertas no se
+ *  cierran solas y sus salidas crecen; antes se cortaba callado («Salió» y «Queda» mal) o la URL se pasaba de largo. */
+export const TANDA_IDS_ARIDOS = 100
+const PAGINA_ARIDOS = 1000
+async function porTandas<T>(ids: string[], q: (lote: string[], desde: number, hasta: number) => PromiseLike<{ data: unknown; error: unknown }>): Promise<T[]> {
+  const out: T[] = []
+  for (let i = 0; i < ids.length; i += TANDA_IDS_ARIDOS) {
+    const lote = ids.slice(i, i + TANDA_IDS_ARIDOS)
+    for (let desde = 0; ; desde += PAGINA_ARIDOS) {
+      const { data, error } = await q(lote, desde, desde + PAGINA_ARIDOS - 1)
+      if (error) throw error
+      const filas = (data as T[] | null) || []
+      out.push(...filas)
+      if (filas.length < PAGINA_ARIDOS) break
+    }
+  }
+  return out
+}
+
 async function vistas(sb: SB, nps: NpDB[], conPrecio: boolean): Promise<NpAridoVista[]> {
   if (!nps.length) return []
   const ids = nps.map((n) => n.id)
-  const salidasDe = (cols: string) => sb.from("zomatik_np_arido_salida").select(cols).in("np_id", ids).order("created_at", { ascending: false })
-  let [rg, sl] = await Promise.all([
-    sb.from("zomatik_np_arido_renglon").select("id, np_id, articulo_codigo, articulo_nombre, material_id, toneladas, precio_t").in("np_id", ids),
-    salidasDe(COLUMNAS_SALIDA_REMITO),
+  const salidasDe = (cols: string) =>
+    porTandas<SalidaDB>(ids, (lote, desde, hasta) => sb.from("zomatik_np_arido_salida").select(cols).in("np_id", lote).order("created_at", { ascending: false }).order("id").range(desde, hasta))
+  const [renglones, salidasSinOrden] = await Promise.all([
+    porTandas<RenglonDB>(ids, (lote, desde, hasta) => sb.from("zomatik_np_arido_renglon").select("id, np_id, articulo_codigo, articulo_nombre, material_id, toneladas, precio_t").in("np_id", lote).order("id").range(desde, hasta)),
+    salidasDe(COLUMNAS_SALIDA_REMITO).catch((e) => {
+      if ((e as { code?: string } | null)?.code === "42703") return salidasDe(COLUMNAS_SALIDA_VISTA)
+      throw e
+    }),
   ])
-  if (sl.error && (sl.error as { code?: string }).code === "42703") sl = await salidasDe(COLUMNAS_SALIDA_VISTA)
-  if (rg.error) throw rg.error
-  if (sl.error) throw sl.error
-  const renglones = (rg.data as RenglonDB[] | null) || []
-  const salidas = (sl.data as unknown as SalidaDB[] | null) || []
-  let sr: SalidaRenglonDB[] = []
-  if (salidas.length) {
-    const r = await sb.from("zomatik_np_arido_salida_renglon").select("salida_id, renglon_id, kg, precio_t").in("salida_id", salidas.map((s) => s.id))
-    if (r.error) throw r.error
-    sr = (r.data as SalidaRenglonDB[] | null) || []
-  }
+  // (por tandas: el orden de la más nueva a la más vieja se rehace sobre todas)
+  const salidas = [...salidasSinOrden].sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0))
+  // Los renglones de las salidas, por el renglón de la NP (son pocos), no por la lista de salidas (crece sin tope)
+  const sr: SalidaRenglonDB[] = salidas.length && renglones.length
+    ? await porTandas<SalidaRenglonDB>(renglones.map((r) => r.id), (lote, desde, hasta) => sb.from("zomatik_np_arido_salida_renglon").select("salida_id, renglon_id, kg, precio_t").in("renglon_id", lote).order("salida_id").order("renglon_id").range(desde, hasta))
+    : []
   const matIds = [...new Set(renglones.map((r) => r.material_id))]
   const nombres = new Map<string, string>()
   if (matIds.length) {

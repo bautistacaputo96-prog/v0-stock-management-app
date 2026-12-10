@@ -38,7 +38,7 @@ import {
 import {
   MSJ_TRAER, SUCURSAL_REBUCRET, comprobanteDeNumero, esSerieRebucret, evaluarNpTraida, marcaTraida, numeroCompleto, numeroNpTipeado,
   candidatasDeNp, msjElegirFormula, msjOtroDepositoPlanta, plantaDelDepositoNp, type CandidataFormula, type EvaluacionTraida, type MotivoTraer, type NpLeidaTraer, type PedidoTraer,
-  agruparPorArticulo, esNpTraida, hermanaDelArticulo, msjRenglonDobleHermana, msjRenglonSinFormula, msjVariosHormigones, textoHormigones,
+  agruparPorArticulo, esNpTraida, hermanaDelArticulo, msjRenglonDobleHermana, msjConRemitosHermana, msjRenglonSinFormula, msjVariosHormigones, textoHormigones,
 } from "@/lib/zomatik/np"
 import { MSJ_NP_AJUSTANDOSE } from "@/lib/zomatik/ajuste"
 import { avisoNpDeAridos } from "@/lib/zomatik/np-aridos-aviso"
@@ -453,6 +453,7 @@ async function leerYRegistrar(
     const e = evaluar(cliente, art)
     if (e.ok && e.m3 !== null) hermanas.push({ formula: f, articulo: { codigo: art.codigo, nombre: art.nombre }, m3: e.m3, previos: e.previos })
     else if (!e.ok && e.motivo === "renglon_doble") avisosHermanas.push(msjRenglonDobleHermana(art.nombre))
+    else if (!e.ok && e.motivo === "con_remitos") avisosHermanas.push(msjConRemitosHermana(art.nombre || String(art.codigo)))
   }
   // Los renglones de hormigón sin fórmula de la planta (por la línea del artículo en la copia de Zomatik): no se registran
   const conFormula = new Set(candidatasDeNp(todas, leida.renglones).map((c) => c.articuloCodigo))

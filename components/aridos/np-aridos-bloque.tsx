@@ -20,7 +20,7 @@ import { CampoMotivo, motivoValido } from "@/components/motivo"
 import { usePermisos } from "@/lib/current-user"
 import { MSJ_TRAER } from "@/lib/zomatik/np"
 import { MSJ_ARIDOS, materialRepetido, superaQueda, tTxt, toneladasTipeadas, type SinVincular } from "@/lib/zomatik/np-aridos"
-import { MSJ_REMITO_ARIDOS, PASOS_ANTES_DE_GRABAR, numeroRemitoTipeado, remitoEnDuda } from "@/lib/zomatik/remito-aridos"
+import { MSJ_REMITO_ARIDOS, PASOS_ANTES_DE_GRABAR, numeroRemitoTipeado, puedeConfirmarAMano, remitoEnDuda } from "@/lib/zomatik/remito-aridos"
 import {
   anularSalidaArido, cargarNpsArido, cerrarNpArido, remitirSalidaArido, remitoAridoAMano, traerNpArido, vincularMaterialArido, type MaterialElegible, type NpAridoVista,
 } from "@/lib/zomatik/np-aridos-cliente"
@@ -69,8 +69,13 @@ export function NpAridosBloque({
   const [cerrando, setCerrando] = useState<{ motivo: string; enviando: boolean } | null>(null)
   const [remitiendo, setRemitiendo] = useState<string | null>(null)
 
+  const [fallo, setFallo] = useState(false)
+
   const recargar = useCallback(async (elegidaId?: string | null) => {
     const r = await cargarNpsArido(plantId)
+    setFallo(!!r.fallo)
+    // Si falló la lectura, queda lo que había (no se esconde el bloque ni se pierde la NP elegida)
+    if (r.fallo) return r
     setActivo(r.activo)
     onActivo?.(r.activo)
     setAbiertas(r.nps)
@@ -203,7 +208,13 @@ export function NpAridosBloque({
     recargar(null)
   }
 
-  if (!activo) return null
+  const avisoFallo = fallo ? (
+    <div className="flex flex-wrap items-center gap-2 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-900">
+      <span className="min-w-0 flex-1">No se pudieron cargar las NP de áridos. Si la salida es contra una NP, reintentá antes de cargarla.</span>
+      <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={() => recargar()}>Reintentar</Button>
+    </div>
+  ) : null
+  if (!activo) return avisoFallo
 
   const conPrecio = !!np && np.renglones.some((r) => "precio_t" in r)
   const tono = (t: NonNullable<Estado>["tono"]) => (t === "verde" ? "text-green-700" : t === "ambar" ? "text-amber-700" : "text-muted-foreground")
@@ -211,6 +222,7 @@ export function NpAridosBloque({
 
   return (
     <div className="grid gap-2 rounded-lg border p-3">
+      {avisoFallo}
       <div className="flex flex-wrap items-center gap-2">
         <Label className="font-medium">NP de Zomatik (opcional)</Label>
         <span className="cursor-help text-xs text-muted-foreground" title="Para la venta de arena o piedra: la salida descuenta el stock y queda contra la NP. Sin NP, cargá los materiales como siempre.">(?)</span>
@@ -380,6 +392,14 @@ export function NpAridosBloque({
                           </Button>
                         </div>
                       )}
+                    </div>
+                  )}
+                  {!remitoEnDuda(s) && puedeConfirmarAMano(s) && esGerencial && anulando?.id !== s.id && aMano?.id !== s.id && (
+                    <div className="mt-1 flex flex-wrap items-center gap-2">
+                      <span className="text-muted-foreground">Si ya la remitieron a mano en Zomatik:</span>
+                      <Button type="button" size="sm" variant="outline" className="h-7" onClick={() => { setAnulando(null); setAMano({ id: s.id, numero: "", motivo: "", enviando: false }) }}>
+                        Ya está remitido a mano
+                      </Button>
                     </div>
                   )}
                   {aMano?.id === s.id && (

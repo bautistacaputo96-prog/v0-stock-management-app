@@ -37,7 +37,7 @@ import { puedeVerPrecioNp, type UsuarioPermisos } from "@/lib/permisos"
 import { congelarPrecio, faltaMigracionPrecio, filaPrecio, guardarPrecio, guardarPrecioProyecto, limpiarPrecioOtraFormula, nombreLista, precioDeNp, preciosArticulo, preciosItemsDeNp } from "@/lib/zomatik/precio-servidor"
 import { kgDeFibra, kgFibraDeMateriales, objetivoFibra, textoKg } from "@/lib/fibra"
 import { candidatosAvisoNp, motivoDescarteValido, npsQueFrenan } from "@/lib/zomatik/np-aviso-saldo"
-import { disponibleCon, msjActividadNuevo, msjActividadViejo, msjNoSePudoPasar, reservaViejaDe, type PedidoViejo, type ReservaVieja } from "@/lib/zomatik/np-reservada"
+import { disponibleCon, msjActividadNuevo, msjActividadViejo, msjNoSePudoPasar, pedidoViejoSinDespachar, reservaViejaDe, type PedidoViejo, type ReservaVieja } from "@/lib/zomatik/np-reservada"
 import { MSJ_SIN_PROGRAMAR, fechaParaZomatik, type DatosSinProgramarPublico } from "@/lib/zomatik/sin-programar"
 import { datosParaRobotSinProgramar, datosSinProgramar, haySinProgramar, refSinProgramar, rehacerSinProgramar } from "@/lib/zomatik/sin-programar-servidor"
 import { bombeoDelPedido, bombeoParaNp, conPreciosManuales, objetivoBombeo, textoBombas, textoNum, type Bombeo, type ClaveServicio, type PedidoBombeo } from "@/lib/bombeo"
@@ -2579,8 +2579,11 @@ export async function pasadaNp(usuario: string, o: { inicio: number; hastaMs?: n
   const usosVivos = await usosDe(sb, "np_id", ((vivas as { id: string; saldo_decision: string | null }[]) || []).filter((x) => x.saldo_decision !== "cerrada").map((x) => x.id))
   const candidatos = [...new Set(usosVivos.filter((u) => u.activo && u.scheduled_dispatch_id).map((u) => u.scheduled_dispatch_id!))].filter((id) => !ids.has(id))
   if (candidatos.length) {
-    const { data: act } = await sb.from("scheduled_dispatches").select("id").in("id", candidatos).not("status", "in", "(completed,cancelled)")
-    for (const p of (act as { id: string }[]) || []) ids.add(p.id)
+    const { data: act } = await sb.from("scheduled_dispatches").select("id, status, dispatched_m3, scheduled_departure_time").in("id", candidatos).not("status", "in", "(completed,cancelled)")
+    // Los pedidos viejos sin despachar no (auditoría 10/12): si otro pedido les pasó una NP (`zomatik_np_pasar_de_pedido_viejo`)
+    // y les queda el uso de otra, la pasada veía que «falta» y le armaba una NP nueva (con fecha vieja) a un pedido que
+    // nunca salió. Si se reprograma para hoy o más adelante, entra por la primera consulta
+    for (const p of (act as { id: string; status: string; dispatched_m3: number | null; scheduled_departure_time: string | null }[]) || []) if (!pedidoViejoSinDespachar(p)) ids.add(p.id)
   }
   let sincronizados = 0
   for (const id of ids) {
