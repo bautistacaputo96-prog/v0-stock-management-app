@@ -144,10 +144,10 @@ export async function remitirSalidaArido(salidaId: string): Promise<{ ok: boolea
 }
 
 /** «Ya está remitido a mano» (solo gerencial): la salida queda 'a_mano' con ese número, sin anular. */
-export async function remitoAridoAMano(p: { salida_id: string; numero: string; motivo: string }): Promise<{ ok: boolean; error?: string }> {
+export async function remitoAridoAMano(p: { salida_id: string; numero: string; motivo: string; confirmar_repetido?: boolean }): Promise<{ ok: boolean; error?: string; repetido?: boolean }> {
   try {
     const { status, j } = await post({ accion: "a_mano", ...p }, 20_000)
-    return status === 200 && j?.ok ? { ok: true } : { ok: false, error: (j?.error as string) || `Error ${status}` }
+    return status === 200 && j?.ok ? { ok: true } : { ok: false, error: (j?.error as string) || `Error ${status}`, ...(j?.repetido === true ? { repetido: true } : {}) }
   } catch {
     return { ok: false, error: MSJ_TRAER.sin_conexion }
   }

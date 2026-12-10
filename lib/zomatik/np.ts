@@ -1700,7 +1700,9 @@ export function evaluarNpTraida(e: NpLeidaTraer & { pedido: PedidoTraer; remitos
     const cierra = !!del && cantidad !== null && del.pendiente <= cantidad + (enteros ? 1 : 0) + TOL && Math.abs(del.entregado + del.pendiente - cantidad) <= (enteros ? 1.001 : 0.01)
     if (!del || !cierra) return no("con_remitos", MSJ_TRAER.con_remitos(comprobantes.remitos.map((r) => r.numero)))
     previos = { remitos: comprobantes.remitos.map((r) => r.numero), entregado: r3(del.entregado) }
-    m3 = r3(Math.min(del.pendiente, cantidad!))
+    // Con enteros, lo pendiente puede venir redondeado para arriba (300 − 286,5 se ve 14): se toma lo menor entre lo
+    // pendiente y la cantidad menos lo entregado (13), para no reservar medio m³ que en Zomatik no está
+    m3 = r3(Math.max(0, Math.min(del.pendiente, cantidad! - (enteros ? del.entregado : 0))))
   }
   if (pedido.articulo) {
     if (m3 === null) return no("no_se_entiende", MSJ_TRAER.no_se_entiende)

@@ -65,7 +65,7 @@ export function NpAridosBloque({
   /** `sinRemito`: la salida tiene el remito en duda y un gerencial confirma que NO existe en Zomatik (`confirmo`). */
   const [anulando, setAnulando] = useState<{ id: string; motivo: string; enviando: boolean; sinRemito?: string | null; confirmo?: boolean } | null>(null)
   /** «Ya está remitido a mano» (gerencial): el número del remito y el motivo. */
-  const [aMano, setAMano] = useState<{ id: string; numero: string; motivo: string; enviando: boolean } | null>(null)
+  const [aMano, setAMano] = useState<{ id: string; numero: string; motivo: string; enviando: boolean; repetido?: string | null } | null>(null)
   const [cerrando, setCerrando] = useState<{ motivo: string; enviando: boolean } | null>(null)
   const [remitiendo, setRemitiendo] = useState<string | null>(null)
 
@@ -167,9 +167,15 @@ export function NpAridosBloque({
   async function marcarAMano() {
     const numero = aMano ? numeroRemitoTipeado(aMano.numero) : null
     if (!aMano || !numero || !motivoValido(aMano.motivo) || !np) return
+    // Con el aviso de «ya está en otra salida» a la vista, guardar = confirmar ese mismo número
+    const confirmar = !!aMano.repetido && aMano.repetido === numero
     setAMano({ ...aMano, enviando: true })
-    const r = await remitoAridoAMano({ salida_id: aMano.id, numero, motivo: aMano.motivo.trim() })
+    const r = await remitoAridoAMano({ salida_id: aMano.id, numero, motivo: aMano.motivo.trim(), ...(confirmar ? { confirmar_repetido: true } : {}) })
     if (!r.ok) {
+      if (r.repetido) {
+        setAMano({ ...aMano, enviando: false, repetido: numero })
+        return
+      }
       setAMano({ ...aMano, enviando: false })
       setEstado({ tono: "ambar", texto: r.error || "No se pudo guardar." })
       return
@@ -369,7 +375,7 @@ export function NpAridosBloque({
                   </div>
                   {MSJ_REMITO_ARIDOS.estado(s) && (
                     <div className="mt-0.5 flex flex-wrap items-center justify-between gap-2">
-                      <span className={cn(s.remito_estado === "ok" ? "text-green-700" : s.remito_estado === "revisar" || s.remito_estado === "error" ? "text-amber-700" : "text-muted-foreground")}>
+                      <span className={cn(s.remito_estado === "ok" ? "text-green-700" : s.remito_estado === "revisar" || s.remito_estado === "error" || (s.remito_estado === "a_mano" && !s.remito_numero) ? "text-amber-700" : "text-muted-foreground")}>
                         {MSJ_REMITO_ARIDOS.estado(s)}
                       </span>
                       {!s.anulada_at && puede("despacho", "cargar") && (s.remito_estado === "error" || s.remito_estado === "pendiente" || (s.remito_estado === "revisar" && PASOS_ANTES_DE_GRABAR.includes(s.paso || "inicio"))) && (
@@ -406,13 +412,18 @@ export function NpAridosBloque({
                     <div className="mt-1 grid gap-1">
                       <div className="flex items-center gap-2">
                         <Label htmlFor={`rm-${s.id}`} className="text-xs">Remito en Zomatik</Label>
-                        <Input id={`rm-${s.id}`} className="h-8 w-44" placeholder="RM2 0099-00002761" value={aMano.numero} onChange={(e) => setAMano({ ...aMano, numero: e.target.value })} />
+                        <Input id={`rm-${s.id}`} className="h-8 w-44" placeholder="RM2 0099-00002761" value={aMano.numero} onChange={(e) => setAMano({ ...aMano, numero: e.target.value, repetido: null })} />
                       </div>
                       {aMano.numero.trim() && !numeroRemitoTipeado(aMano.numero) && <p className="text-destructive">Ej.: RM2 0099-00002761 o RM 0001-00002261</p>}
+                      {aMano.repetido && aMano.repetido === numeroRemitoTipeado(aMano.numero) && (
+                        <p className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-amber-900">
+                          El remito {aMano.repetido} ya está en otra salida de esta NP. Si es el mismo remito para las dos, tocá «Sí, es el mismo»; si no, corregí el número.
+                        </p>
+                      )}
                       <CampoMotivo id={`motivo-am-${s.id}`} value={aMano.motivo} onChange={(v) => setAMano({ ...aMano, motivo: v })} ejemplo="Ej: lo remitió administración a mano" />
                       <div className="flex gap-2">
                         <Button type="button" size="sm" className="h-7" disabled={!numeroRemitoTipeado(aMano.numero) || !motivoValido(aMano.motivo) || aMano.enviando} onClick={marcarAMano}>
-                          {aMano.enviando ? <Loader2 className="h-4 w-4 animate-spin" /> : "Guardar (no se anula)"}
+                          {aMano.enviando ? <Loader2 className="h-4 w-4 animate-spin" /> : aMano.repetido && aMano.repetido === numeroRemitoTipeado(aMano.numero) ? "Sí, es el mismo" : "Guardar (no se anula)"}
                         </Button>
                         <Button type="button" size="sm" variant="outline" className="h-7" onClick={() => setAMano(null)}>No</Button>
                       </div>

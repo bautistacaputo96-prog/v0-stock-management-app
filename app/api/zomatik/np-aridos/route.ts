@@ -16,7 +16,8 @@
  *        (despacho.cargar) La salida contra la NP (registrar_salida_arido, con la clave de servicio y el usuario de la
  *        sesión). 409 { supera: true }: pedir la confirmación y repetir. Con el remito automático, el robot corre después.
  *   POST { accion: "anular", salida_id, motivo, confirmado_sin_remito? } (historial.borrar; con confirmado_sin_remito,
- *        además gerencial). POST { accion: "a_mano", salida_id, numero, motivo } (despacho.cargar y gerencial).
+ *        además gerencial). POST { accion: "a_mano", salida_id, numero, motivo, confirmar_repetido? } (despacho.cargar y
+ *        gerencial; si el número ya está en otra salida de la NP: 409 con `repetido` hasta que se confirme).
  *        Las funciones de la base son SOLO del servidor (08/12: en producción no hay rebucret_*).
  *   POST { accion: "remitir", salida_id }                             (despacho.cargar) «Remitir ahora» (fase 2): la salida
  *        frenada antes de grabar (o recién registrada) vuelve a 'pendiente' y el robot la remite después de responder.
@@ -143,7 +144,7 @@ export async function POST(req: Request) {
       const salidaId = salidaIdDe(body?.salida_id)
       const numero = typeof body?.numero === "string" ? body.numero.trim().slice(0, 30) : ""
       if (!salidaId || !numero) return NextResponse.json({ ok: false, error: "Faltan datos" }, { status: 400 })
-      const out = await remitoAridoAManoServidor({ salidaId, numero, motivo: motivoDe(body?.motivo), usuario: u.name, gerencial })
+      const out = await remitoAridoAManoServidor({ salidaId, numero, motivo: motivoDe(body?.motivo), usuario: u.name, gerencial, confirmarRepetido: body?.confirmar_repetido === true })
       return out.ok ? NextResponse.json({ ok: true, ...out.data }) : NextResponse.json(out, { status: out.status })
     }
 

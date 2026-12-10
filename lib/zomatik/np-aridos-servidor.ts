@@ -119,21 +119,26 @@ async function porTandas<T>(ids: string[], q: (lote: string[], desde: number, ha
 async function vistas(sb: SB, nps: NpDB[], conPrecio: boolean): Promise<NpAridoVista[]> {
   if (!nps.length) return []
   const ids = nps.map((n) => n.id)
+  // Por páginas de la más vieja a la más nueva (created_at, id): una salida que entra mientras se lee va al final y no
+  // corre las páginas ya leídas. Igual se sacan los repetidos (por id) por si una página se corrió
   const salidasDe = (cols: string) =>
-    porTandas<SalidaDB>(ids, (lote, desde, hasta) => sb.from("zomatik_np_arido_salida").select(cols).in("np_id", lote).order("created_at", { ascending: false }).order("id").range(desde, hasta))
-  const [renglones, salidasSinOrden] = await Promise.all([
+    porTandas<SalidaDB>(ids, (lote, desde, hasta) => sb.from("zomatik_np_arido_salida").select(cols).in("np_id", lote).order("created_at", { ascending: true }).order("id", { ascending: true }).range(desde, hasta))
+  const [renglonesLeidos, salidasSinOrden] = await Promise.all([
     porTandas<RenglonDB>(ids, (lote, desde, hasta) => sb.from("zomatik_np_arido_renglon").select("id, np_id, articulo_codigo, articulo_nombre, material_id, toneladas, precio_t").in("np_id", lote).order("id").range(desde, hasta)),
     salidasDe(COLUMNAS_SALIDA_REMITO).catch((e) => {
       if ((e as { code?: string } | null)?.code === "42703") return salidasDe(COLUMNAS_SALIDA_VISTA)
       throw e
     }),
   ])
-  // (por tandas: el orden de la más nueva a la más vieja se rehace sobre todas)
-  const salidas = [...salidasSinOrden].sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0))
+  const renglones = [...new Map(renglonesLeidos.map((x) => [x.id, x])).values()]
+  // Sin repetidos y, para la pantalla, de la más nueva a la más vieja (como antes; por tandas se rehace sobre todas)
+  const salidas = [...new Map(salidasSinOrden.map((x) => [x.id, x])).values()].sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   // Los renglones de las salidas, por el renglón de la NP (son pocos), no por la lista de salidas (crece sin tope)
-  const sr: SalidaRenglonDB[] = salidas.length && renglones.length
+  const srLeidos: SalidaRenglonDB[] = salidas.length && renglones.length
     ? await porTandas<SalidaRenglonDB>(renglones.map((r) => r.id), (lote, desde, hasta) => sb.from("zomatik_np_arido_salida_renglon").select("salida_id, renglon_id, kg, precio_t").in("renglon_id", lote).order("salida_id").order("renglon_id").range(desde, hasta))
     : []
+  // Sin repetidos (salida + renglón: una página corrida contaría dos veces las toneladas)
+  const sr = [...new Map(srLeidos.map((x) => [`${x.salida_id}|${x.renglon_id}`, x])).values()]
   const matIds = [...new Set(renglones.map((r) => r.material_id))]
   const nombres = new Map<string, string>()
   if (matIds.length) {
@@ -620,8 +625,28 @@ export async function anularSalidaAridoServidor(o: { salidaId: string; motivo: s
   return { ok: true, data: { sin_devolver: Array.isArray(sin) ? sin.map(String) : [] } }
 }
 
-export async function remitoAridoAManoServidor(o: { salidaId: string; numero: string; motivo: string; usuario: string; gerencial: boolean; sb?: SB }): Promise<ResultadoRpcArido<{ remito: string | null }>> {
+/** El remito tipeado ya está en otra salida de la misma NP (auditoría 10/12): se pide confirmar antes de guardarlo. */
+export const msjRemitoEnOtraSalida = (numero: string, fechas: string[]) =>
+  `El remito ${numero} ya está en ${fechas.length === 1 ? "otra salida" : `${fechas.length} salidas`} de esta NP (${fechas.join(", ")}). Si es el mismo remito para las dos, confirmá; si no, revisá el número.`
+const ddmmIso = (f: string | null | undefined) => (f && /^\d{4}-\d{2}-\d{2}/.test(f) ? `${f.slice(8, 10)}/${f.slice(5, 7)}` : "sin fecha")
+
+export async function remitoAridoAManoServidor(o: { salidaId: string; numero: string; motivo: string; usuario: string; gerencial: boolean; confirmarRepetido?: boolean; sb?: SB }): Promise<ResultadoRpcArido<{ remito: string | null }> | { ok: false; error: string; status: number; repetido: true }> {
   const sb = o.sb ?? sbServicio()
+  // ¿El número ya está en otra salida de la misma NP? (el mismo remito puede cubrir dos camiones, pero casi siempre es
+  // un error de tipeo): se avisa y se pide confirmar. Mismo formato que guarda la base (mayúsculas, un espacio)
+  if (!o.confirmarRepetido && o.gerencial) {
+    const numero = o.numero.trim().toUpperCase().replace(/\s+/g, " ")
+    const { data: sal, error: e1 } = await sb.from("zomatik_np_arido_salida").select("id, np_id").eq("id", o.salidaId).maybeSingle()
+    if (e1) throw e1
+    const npId = (sal as { np_id?: string } | null)?.np_id
+    if (npId) {
+      const { data: otras, error: e2 } = await sb.from("zomatik_np_arido_salida").select("id, fecha, remito_numero, anulada_at").eq("np_id", npId)
+      if (e2) throw e2
+      const con = ((otras as { id: string; fecha: string | null; remito_numero: string | null; anulada_at: string | null }[] | null) || [])
+        .filter((x) => x.id !== o.salidaId && !x.anulada_at && String(x.remito_numero || "").split(",").map((n) => n.trim().toUpperCase().replace(/\s+/g, " ")).includes(numero))
+      if (con.length) return { ok: false, error: msjRemitoEnOtraSalida(numero, con.map((x) => ddmmIso(x.fecha))), status: 409, repetido: true }
+    }
+  }
   const { data, error } = await sb.rpc("remito_arido_a_mano" as never, { p: { salida_id: o.salidaId, numero: o.numero, motivo: o.motivo, usuario: o.usuario, gerencial: o.gerencial } } as never)
   if (error) return errorRpc(error as { code?: string; message?: string })
   return { ok: true, data: { remito: (data as { remito?: string } | null)?.remito ?? null } }
