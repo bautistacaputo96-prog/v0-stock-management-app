@@ -1439,6 +1439,8 @@ export const msjRenglonSinFormula = (articulo: string, planta: string) => `La NP
 
 /** Un hormigón de la NP con dos renglones: no se registra (03/12). */
 export const msjRenglonDobleHermana = (articulo: string) => `La NP tiene dos renglones de ${articulo}: ese hormigón no se programa desde el sistema.`
+/** Hermana con remitos en Zomatik que no cierran con el reporte: no se registra y se avisa (antes se salteaba callada). */
+export const msjConRemitosHermana = (articulo: string) => `${articulo} de la NP ya tiene remitos en Zomatik que no cierran con el reporte: ese hormigón no se programa desde el sistema.`
 
 /** Freno B (03/12, 3.7): el pedido va con «NP nueva» y el cliente tiene NP con saldo del mismo hormigón. Servidor y pasada. */
 export const msjHaySaldo = (numeros: (string | null | undefined)[]) =>
@@ -1692,10 +1694,15 @@ export function evaluarNpTraida(e: NpLeidaTraer & { pedido: PedidoTraer; remitos
     // El reporte tiene que cerrar con la NP leída: lo pendiente no pasa la cantidad del renglón y entregado + pendiente =
     // cantidad. Si no (otra NP, el reporte desactualizado, un renglón cambiado), como siempre: no se trae
     const cantidad = m3
-    const cierra = !!del && cantidad !== null && del.pendiente <= cantidad + TOL && Math.abs(del.entregado + del.pendiente - cantidad) <= 0.01
+    // PEND ENT DET muestra los m³ redondeados a entero (09/12, La Tercera NP 1115: 300, 287 y 14): con lo entregado y lo
+    // pendiente enteros se acepta 1 de diferencia, como en parsearPendDet; con decimales tiene que cerrar exacto
+    const enteros = !!del && Number.isInteger(del.entregado) && Number.isInteger(del.pendiente)
+    const cierra = !!del && cantidad !== null && del.pendiente <= cantidad + (enteros ? 1 : 0) + TOL && Math.abs(del.entregado + del.pendiente - cantidad) <= (enteros ? 1.001 : 0.01)
     if (!del || !cierra) return no("con_remitos", MSJ_TRAER.con_remitos(comprobantes.remitos.map((r) => r.numero)))
     previos = { remitos: comprobantes.remitos.map((r) => r.numero), entregado: r3(del.entregado) }
-    m3 = r3(del.pendiente)
+    // Con enteros, lo pendiente puede venir redondeado para arriba (300 − 286,5 se ve 14): se toma lo menor entre lo
+    // pendiente y la cantidad menos lo entregado (13), para no reservar medio m³ que en Zomatik no está
+    m3 = r3(Math.max(0, Math.min(del.pendiente, cantidad! - (enteros ? del.entregado : 0))))
   }
   if (pedido.articulo) {
     if (m3 === null) return no("no_se_entiende", MSJ_TRAER.no_se_entiende)

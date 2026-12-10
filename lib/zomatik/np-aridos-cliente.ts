@@ -28,17 +28,21 @@ async function conCorte<T>(ms: number, f: (signal: AbortSignal) => Promise<T>): 
   }
 }
 
-/** Las NP de áridos abiertas de la planta. `activo` = false: sin la llave o sin la migración (no se muestra nada). */
-export async function cargarNpsArido(plantId: string): Promise<{ activo: boolean; nps: NpAridoVista[] }> {
+/** Las NP de áridos abiertas de la planta. `activo` = false: sin la llave, sin la migración o sin permiso (no se muestra
+ *  nada). `fallo`: la base o la red fallaron (auditoría 10/12: antes también daba `activo` false y el bloque desaparecía
+ *  callado; la planta cargaba la salida sin NP). */
+export async function cargarNpsArido(plantId: string): Promise<{ activo: boolean; nps: NpAridoVista[]; fallo?: true }> {
   try {
     return await conCorte(20_000, async (signal) => {
       const r = await fetch(`/api/zomatik/np-aridos?plant_id=${encodeURIComponent(plantId)}`, { cache: "no-store", signal })
-      if (!r.ok) return { activo: false, nps: [] }
+      if (r.status === 401 || r.status === 403) return { activo: false, nps: [] }
+      if (!r.ok) return { activo: false, nps: [], fallo: true }
       const j = await json(r)
+      if (j?.ok !== true) return { activo: false, nps: [], fallo: true }
       return { activo: j?.activo === true, nps: (j?.nps as NpAridoVista[]) || [] }
     })
   } catch {
-    return { activo: false, nps: [] }
+    return { activo: false, nps: [], fallo: true }
   }
 }
 
@@ -140,10 +144,10 @@ export async function remitirSalidaArido(salidaId: string): Promise<{ ok: boolea
 }
 
 /** «Ya está remitido a mano» (solo gerencial): la salida queda 'a_mano' con ese número, sin anular. */
-export async function remitoAridoAMano(p: { salida_id: string; numero: string; motivo: string }): Promise<{ ok: boolean; error?: string }> {
+export async function remitoAridoAMano(p: { salida_id: string; numero: string; motivo: string; confirmar_repetido?: boolean }): Promise<{ ok: boolean; error?: string; repetido?: boolean }> {
   try {
     const { status, j } = await post({ accion: "a_mano", ...p }, 20_000)
-    return status === 200 && j?.ok ? { ok: true } : { ok: false, error: (j?.error as string) || `Error ${status}` }
+    return status === 200 && j?.ok ? { ok: true } : { ok: false, error: (j?.error as string) || `Error ${status}`, ...(j?.repetido === true ? { repetido: true } : {}) }
   } catch {
     return { ok: false, error: MSJ_TRAER.sin_conexion }
   }

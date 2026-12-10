@@ -556,7 +556,10 @@ async function m3RemitidoAMano(sb: SB, nav: NavegadorNp, np: { id: string; numer
   const entregado = ren ? ren.entregado : np.m3 === null || np.m3 === undefined ? null : Number(np.m3) + previo
   if (entregado === null) return null
   const esperado = previo + ((otras as { m3: number }[] | null) || []).reduce((t, x) => t + Number(x.m3), 0) + Number(r.m3)
-  return Math.abs(entregado - esperado) <= 0.01 ? "coincide" : Math.round((entregado - esperado + Number(r.m3)) * 1000) / 1000
+  // PEND ENT DET muestra los m³ redondeados a entero (09/12): si lo entregado viene del reporte y es entero, se acepta
+  // medio m³ de diferencia (7,5 m³ remitidos se ven como 8); con decimales tiene que cerrar exacto
+  const tol = ren && Number.isInteger(ren.entregado) ? 0.501 : 0.01
+  return Math.abs(entregado - esperado) <= tol ? "coincide" : Math.round((entregado - esperado + Number(r.m3)) * 1000) / 1000
 }
 
 /** Pasos del remito anteriores a Grabar: un "revisar" en ellos no grabó nada (se puede reintentar con "Remitir").

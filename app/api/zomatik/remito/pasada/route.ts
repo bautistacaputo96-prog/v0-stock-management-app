@@ -23,6 +23,8 @@ export async function GET(req: Request) {
     let npEliminadas: unknown = null
     try {
       npEliminadas = await controlarNpEliminadas("sistema (control de NP)", { inicio })
+      // Sin tiempo, robot ocupado, freno o NP sin leer no quedaban en ningún lado (auditoría 10/12): al log de Vercel
+      console.log("[zomatik-np] control de eliminadas", JSON.stringify(npEliminadas))
     } catch (e) {
       console.error("[zomatik-np] control de eliminadas", (e as Error)?.message)
     }

@@ -79,7 +79,8 @@ export const MSJ_REMITO_ARIDOS = {
       case "ok": return `Remito ${e.remito_numero || ""}`.trim()
       case "pendiente": return "Remito pendiente"
       case "generando": return "Remitiendo…"
-      case "a_mano": return "Remitida a mano en Zomatik"
+      // Sin número: el robot vio un remito ajeno en la NP y no sabe si es de esta salida (no "Remitida": puede faltar)
+      case "a_mano": return e.remito_numero ? `Remitida a mano en Zomatik (${e.remito_numero})` : `Revisar: ${e.mensaje || "la NP tiene remitos que no hizo el sistema"}`
       case "revisar":
       case "error": return `Revisar: ${e.mensaje || "el remito no salió"}`
       default: return null
@@ -91,6 +92,15 @@ export const MSJ_REMITO_ARIDOS = {
  *  se reintenta sola: un gerencial confirma que el remito no existe (y la anula) o que está hecho a mano (con el número). */
 export function remitoEnDuda(s: { remito_estado?: string | null; remito_numero?: string | null; paso?: string | null; anulada_at?: string | null }): boolean {
   return !s.anulada_at && !!s.remito_numero && ["error", "revisar"].includes(String(s.remito_estado)) && PASOS_REMITO_GRABADO.includes(s.paso || "")
+}
+
+/** ¿Un gerencial puede cargar «Ya está remitido a mano» (con el número)? Además del remito en duda: la salida que el robot
+ *  dejó 'a_mano' sin número (remito ajeno en la NP) y la que quedó 'revisar' / 'error' pidiendo remitirla a mano. Sin esto,
+ *  el remito ajeno nunca pasaba a "conocido" y cada salida siguiente de la NP quedaba 'a_mano' (auditoría 10/12). */
+export function puedeConfirmarAMano(s: { remito_estado?: string | null; remito_numero?: string | null; paso?: string | null; anulada_at?: string | null }): boolean {
+  if (s.anulada_at) return false
+  if (remitoEnDuda(s)) return true
+  return (s.remito_estado === "a_mano" && !s.remito_numero) || s.remito_estado === "revisar" || s.remito_estado === "error"
 }
 
 /** "RM2 0099-00002761" / "0099-2761" → "RM2 0099-00002761" (el prefijo, del punto de venta si no vino). null si no se entiende. */

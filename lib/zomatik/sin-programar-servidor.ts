@@ -67,14 +67,17 @@ export async function haySinProgramar(sb: SB): Promise<boolean> {
 /**
  * ¿Están las columnas del bombeo en la tabla (migración 202612091200, spec 2026-12-09 7.2)? Se leen sin filas. Solo se
  * recuerda (5 min) que SÍ están: si no están (42703, PGRST204 o sin la tabla), se vuelve a mirar la próxima vez, así
- * apenas se aplica la migración la NP sin programar ya guarda el bombeo. Sin ellas: false, la NP va sin bombeo.
+ * apenas se aplica la migración la NP sin programar ya guarda el bombeo. Sin ellas: false, la NP va sin bombeo. Otro
+ * error de la base: se lanza (no se puede saber si van).
  */
 export async function hayBombeoSinProgramar(sb: SB): Promise<boolean> {
   if (memoriaBombeo && memoriaBombeo.hasta > Date.now()) return true
   const { error } = await sb.from(TABLA).select("bomba_tipo").limit(0)
   if (error) {
-    if (!faltaSinProgramar(error)) console.error("[zomatik-np] probar el bombeo de zomatik_np_sin_programar", (error as { message?: string })?.message)
-    return false
+    if (faltaSinProgramar(error)) return false
+    // Otro error (red, base): se corta (auditoría 10/12). Antes daba «no están» y la NP salía a Zomatik sin el bombeo
+    // (el robot) o se descartaba lo cargado y la pantalla decía «Listo»; así el robot la reintenta y la pantalla avisa
+    throw error
   }
   memoriaBombeo = { hasta: Date.now() + MEMORIA_MS }
   return true
@@ -88,8 +91,10 @@ export async function hayPreciosItemsSinProgramar(sb: SB): Promise<boolean> {
   if (memoriaPrecios && memoriaPrecios.hasta > Date.now()) return true
   const { error } = await sb.from(TABLA).select("precio_bomba").limit(0)
   if (error) {
-    if (!faltaSinProgramar(error)) console.error("[zomatik-np] probar los precios por renglón de zomatik_np_sin_programar", (error as { message?: string })?.message)
-    return false
+    if (faltaSinProgramar(error)) return false
+    // Otro error (red, base): se corta (auditoría 10/12). Antes daba «no están» y la NP salía a Zomatik sin los precios por renglón
+    // (el robot) o se descartaba lo cargado y la pantalla decía «Listo»; así el robot la reintenta y la pantalla avisa
+    throw error
   }
   memoriaPrecios = { hasta: Date.now() + MEMORIA_MS }
   return true

@@ -173,7 +173,8 @@ export function precargaDeNp(o: {
   const valores: FormPrecargaNp = {
     plant_id: d.plant_id, client_id: d.client_id, construction_site_id: d.construction_site_id || "", formula_id: d.formula_id,
     quantity_m3: m3Form(Math.max(0, Number(o.libre) || 0)), remito_tipo: d.remito_tipo,
-    fiber_kg_per_m3: d.fiber_kg_per_m3 ? String(d.fiber_kg_per_m3).replace(".", ",") : "", metodo_descarga: d.metodo_descarga || "",
+    // Con punto: el campo del pedido es type="number" y con coma ("0,8") el navegador lo muestra vacío (auditoría 10/12)
+    fiber_kg_per_m3: d.fiber_kg_per_m3 ? String(d.fiber_kg_per_m3) : "", metodo_descarga: d.metodo_descarga || "",
     bomba_la_pone: d.metodo_descarga === "bomba" ? d.bomba_la_pone || "" : "", bomba_empresa_id: d.metodo_descarga === "bomba" && d.bomba_la_pone === "rebucret" ? d.bomba_empresa_id || "" : "",
     ...bombeoPrecarga(d, Math.max(0, Number(o.libre) || 0), o.desde === "programar" ? null : o.actual.quantity_m3),
     observations: d.observations || "",
@@ -233,10 +234,13 @@ export function ultimoMovimiento(creada: string, usos: { created_at: string }[])
   return usos.reduce((m, u) => (u.created_at > m ? u.created_at : m), creada)
 }
 
-/** Días enteros desde `desde` hasta `ahora` (0 = hoy). */
+/** Días de calendario argentino desde `desde` hasta `ahora` (0 = hoy). Por día y no por horas (auditoría 10/12): una NP
+ *  del 09/12 a las 23 h vista el 10/12 a las 10 h decía «desde el 09/12 (hoy)». */
 export function diasSinProgramar(desde: string, ahora: number = Date.now()): number {
   const t = Date.parse(desde)
-  return Number.isFinite(t) ? Math.max(0, Math.floor((ahora - t) / DIA_MS)) : 0
+  if (!Number.isFinite(t)) return 0
+  const dia = (x: number) => Math.floor((x - 3 * 3600_000) / DIA_MS) // Argentina, UTC−3 sin horario de verano (como ddmm)
+  return Math.max(0, dia(ahora) - dia(t))
 }
 
 /** ¿Se conserva el saldo de la NP sin programar al terminar un pedido? (D11): sí, si lo que queda libre es ≥ 1 m³. */

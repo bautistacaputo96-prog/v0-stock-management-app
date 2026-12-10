@@ -13,7 +13,7 @@
  *
  * El reporte no trae precios (renglón: código, descripción, cantidad, entregados, diferencia): nada de montos acá.
  */
-import { numeroNormalizado, numeroZomatik, esSerieRebucret, queryLatin1 } from "@/lib/zomatik/np"
+import { comprobanteDeNumero, numeroNormalizado, numeroZomatik, esSerieRebucret, queryLatin1 } from "@/lib/zomatik/np"
 import { sinComentarios, textoCelda } from "@/lib/zomatik/parseo"
 import { sinSufijoPlanta } from "@/lib/formulas-nombre"
 import { disponibleCon, textoCajaReservada, type ReservaVieja } from "@/lib/zomatik/np-reservada"
@@ -262,6 +262,8 @@ export const MSJ_SALDO = {
   /** El botón de la caja: con «NP nueva», «Usar el saldo marcado»; con marcadas sin traer, cuántas trae de Zomatik. */
   usar_marcadas: (aTraer: number) => (aTraer > 0 ? `Traer ${aTraer === 1 ? "la marcada y usarla" : `las ${aTraer} marcadas y usarlas`}` : "Usar el saldo marcado"),
   ninguna: "Ninguna marcada: va NP nueva",
+  /** Ninguna de Zomatik sirve, pero una NP con saldo del sistema frena «NP nueva»: sin esto no había cómo seguir. */
+  sin_candidatas: "Ninguna de estas sirve para el pedido. Para hacer NP nueva, decí por qué no se usa el saldo.",
   no_usar_todo: "No, hacer NP nueva",
   con_que_formula: "¿Con qué fórmula?",
   trayendo: (numero: string, i: number, n: number) => `Trayendo ${numero} (${i} de ${n})…`,
@@ -332,7 +334,9 @@ export function clasificarSaldo(o: {
       continue
     }
     // Lo que ya está en el sistema (con lo libre del sistema)
-    const todasFilas = o.enSistema.filter((x) => numeroNormalizado(x.numero) === numeroNormalizado(np.numero) && x.estado === "ok")
+    // Mismo número Y mismo comprobante (auditoría 10/12): NP y NP2 se numeran aparte («NP 0001-00001830» y «NP2
+    // 0001-00001830» son dos NP distintas); un número del sistema sin prefijo vale para cualquiera, como antes
+    const todasFilas = o.enSistema.filter((x) => numeroNormalizado(x.numero) === numeroNormalizado(np.numero) && (comprobanteDeNumero(x.numero) ?? np.comprobante) === np.comprobante && x.estado === "ok")
     const filas = todasFilas.filter((x) => x.saldo_decision !== "cerrada" && x.saldo_decision !== "devolver")
     const deRenglon = (cod: number | null | undefined) => hormigon.find((r) => r.codigo === String(cod ?? ""))
     const enSis = (x: FilaEnSistema, extra: Partial<NpSaldoCliente>, rango: number) => {

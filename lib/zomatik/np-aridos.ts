@@ -28,6 +28,8 @@ export const MSJ_ARIDOS = {
   otra_planta: (planta: string) => `La NP es de ${planta}: elegí esa planta arriba o revisá el número.`,
   tiene_hormigon: (articulo: string) => `La NP tiene hormigón (${articulo}): se trae desde Programación.`,
   sin_materiales: "La NP no tiene arena ni piedra.",
+  /** Más de MAX_T_NP en un renglón (auditoría 10/12: antes «no se entiende», sin decir por qué). */
+  demasiadas_t: (articulo: string) => `La NP tiene más de 2.000 t de ${articulo}: ¿está cargada en kg? Revisala en Zomatik.`,
   sin_vincular: (articulos: string, planta: string) => `${articulos} no está vinculado con un material de ${planta}.`,
   sin_vincular_sin_permiso: "Pedile a quien maneja Materias Primas que lo vincule.",
   renglon_doble: (articulo: string) => `Tiene dos renglones de ${articulo}: no se puede traer.`,
@@ -141,7 +143,7 @@ export function evaluarNpArido(
   }
   for (const { r } of vinculados) {
     if (r.cantidad === null || r.cantidad === undefined || !(r.cantidad > 0)) return no("sin_cantidad", MSJ_ARIDOS.sin_cantidad(nombreDe(r)))
-    if (r.cantidad >= MAX_T_NP) return no("no_se_entiende", MSJ_TRAER.no_se_entiende)
+    if (r.cantidad >= MAX_T_NP) return no("no_se_entiende", MSJ_ARIDOS.demasiadas_t(nombreDe(r)))
   }
   const comprobante = campos.comprobante === "15" || campos.comprobante === "16" ? campos.comprobante : null
   if (!comprobante) return no("no_se_entiende", MSJ_TRAER.no_se_entiende)
