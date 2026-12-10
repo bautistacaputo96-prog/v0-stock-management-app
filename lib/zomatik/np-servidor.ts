@@ -2661,8 +2661,37 @@ async function usoActivoDe(sb: SB, npId: string): Promise<{ usos: UsoDB[]; activ
 }
 
 /**
+ * Las NP "ok" que usa (uso ACTIVO) un pedido abierto (ni completo ni cancelado) con llegada desde `desde`: también los
+ * pedidos de días pasados que no se despacharon (auditoría 10/12: NP 0001-00001203 y NP2 0001-00002134, borradas en
+ * Zomatik con el uso activo en un pedido viejo sin despachar, no se detectaron). Son las que importan (un pedido puede
+ * despacharse contra una NP que ya no existe): el control las mira primero, fuera del tope de la ventana por fecha.
+ * Por páginas (pedidos) y tandas (`.in`), sin el tope de 1000 filas.
+ */
+async function npsConUsoAbierto(sb: SB, desde: string): Promise<FilaNpDB[]> {
+  const pedidos: string[] = []
+  for (let i = 0; ; i += 1000) {
+    const { data, error } = await sb.from("scheduled_dispatches").select("id").not("status", "in", "(completed,cancelled)").gte("scheduled_arrival_time", desde).order("id").range(i, i + 999)
+    if (error) throw error
+    const filas = (data as { id: string }[] | null) || []
+    pedidos.push(...filas.map((x) => x.id))
+    if (filas.length < 1000) break
+  }
+  const npIds = new Set<string>()
+  for (let i = 0; i < pedidos.length; i += 100) for (const u of await usosDe(sb, "scheduled_dispatch_id", pedidos.slice(i, i + 100))) if (u.activo && u.np_id) npIds.add(u.np_id)
+  const ids = [...npIds]
+  const out: FilaNpDB[] = []
+  for (let i = 0; i < ids.length; i += 100) {
+    const { data, error } = await sb.from("zomatik_np").select(COLUMNAS_NP).in("id", ids.slice(i, i + 100)).eq("estado", "ok").not("numero", "is", null)
+    if (error) throw error
+    out.push(...((data as unknown as FilaNpDB[]) || []))
+  }
+  // De la más vieja a la más nueva: las de pedidos viejos sin despachar, primero
+  return out.sort((a, b) => String(a.fecha ?? "").localeCompare(String(b.fecha ?? "")))
+}
+
+/**
  * Con la llave (`integraciones.np_control_eliminadas`) prendida, busca en el listado de pedidos de Zomatik (REBUCRET,
- * solo lectura) las NP "ok" con número de los últimos 60 días. Una NP que no aparece (con el listado leído bien) queda
+ * solo lectura) las NP "ok" con número que usa un pedido abierto (primero; `npsConUsoAbierto`) y las de los últimos 60 días. Una NP que no aparece (con el listado leído bien) queda
  * SOSPECHOSA en Actividad; si en otra pasada (6 h después o más) sigue sin aparecer, se da por eliminada:
  *   - un pedido activo (no completo ni cancelado) la usa: "revisar" + un mail a Bautista (no se anula: si no,
  *     `sincronizarPedido` generaría otra y podría duplicar una que se hizo a mano). Si el mail no sale, se reintenta;
@@ -2685,7 +2714,12 @@ export async function controlarNpEliminadas(usuario: string, o: { inicio: number
   const desde = new Date(Date.parse(`${hoy}T12:00:00Z`) - DIAS_CONTROL_ELIMINADAS * 86_400_000).toISOString().slice(0, 10)
   const { data, error } = await sb.from("zomatik_np").select(COLUMNAS_NP).eq("estado", "ok").not("numero", "is", null).gte("fecha", desde).order("fecha", { ascending: false }).limit(500)
   if (error) throw error
-  const nps = ((data as unknown as FilaNpDB[]) || []).filter((x) => x.numero && esSerieRebucret(x.numero) && (!x.sucursal || x.sucursal === SUCURSAL_REBUCRET))
+  // Primero las que usa un pedido abierto (también de días pasados sin despachar), después la ventana por fecha. El orden
+  // es el de lectura: si no alcanza el tiempo (o la ventana pasa el tope de 500), las primeras son las que importan
+  const conUso = await npsConUsoAbierto(sb, new Date(Date.parse(`${desde}T03:00:00Z`)).toISOString())
+  const vistas = new Set(conUso.map((x) => x.id))
+  const nps = [...conUso, ...((data as unknown as FilaNpDB[]) || []).filter((x) => !vistas.has(x.id))]
+    .filter((x) => x.numero && esSerieRebucret(x.numero) && (!x.sucursal || x.sucursal === SUCURSAL_REBUCRET))
   res.controladas = nps.length
   // Las filas por NP de Zomatik (por su código; sin código, por el número)
   const grupos = new Map<string, FilaNpDB[]>()
