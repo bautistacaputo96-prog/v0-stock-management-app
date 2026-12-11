@@ -10,7 +10,7 @@ import type { NpPendienteZomatik } from "@/lib/zomatik/np-aviso-saldo"
 import type { NpSaldoCliente } from "@/lib/zomatik/saldo-cliente"
 import type { ReservaVieja } from "@/lib/zomatik/np-reservada"
 import type { DatosSinProgramarPublico } from "@/lib/zomatik/sin-programar"
-import type { PreciosItems } from "@/lib/bombeo"
+import type { PreciosItems, TipoBomba } from "@/lib/bombeo"
 
 export type NpFila = {
   id: string; n: number; estado: EstadoNp; tipo: TipoNp; m3: number; numero: string | null; zomatik_codigo: number | null
@@ -259,9 +259,18 @@ export async function traerNpDeZomatik(o: { numero: string; plantId?: string | n
  * el R/X con que la línea del precio calculó la lista (el servidor usa el mismo).
  */
 /** `descarte`: «No sirve» del aviso de NP con saldo del mismo hormigón (03/12/2026), con el motivo y las NP descartadas. */
-export async function avisarNp(pedidoId: string, eleccion?: EleccionNp | null, moverFecha?: boolean | null, precio?: number | null, remito?: string | null, descarte?: { motivo: string; np_ids: string[] } | null): Promise<{ activo?: boolean; creadas?: number; usadas?: number; avisos?: string[]; error?: string; editadas?: number; edicion?: { numero: string | null; m3: number } | null }> {
+/** `preciosItems` (spec 2026-12-11-pedido-precio-items): los precios por renglón tocados (undefined = no se manda). */
+export async function avisarNp(pedidoId: string, eleccion?: EleccionNp | null, moverFecha?: boolean | null, precio?: number | null, remito?: string | null, descarte?: { motivo: string; np_ids: string[] } | null, preciosItems?: PreciosItems): Promise<{ activo?: boolean; creadas?: number; usadas?: number; avisos?: string[]; error?: string; editadas?: number; edicion?: { numero: string | null; m3: number } | null }> {
   try {
-    const r = await fetch("/api/zomatik/np", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accion: "sincronizar", pedido_id: pedidoId, eleccion: eleccion || undefined, mover_fecha: moverFecha ?? undefined, ...(precio !== undefined ? { precio_m3: precio, remito: remito || undefined } : {}), ...(descarte ? { descarte_saldo: descarte } : {}) }) })
+    const conItems = !!preciosItems && Object.keys(preciosItems).length > 0
+    const r = await fetch("/api/zomatik/np", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        accion: "sincronizar", pedido_id: pedidoId, eleccion: eleccion || undefined, mover_fecha: moverFecha ?? undefined,
+        ...(precio !== undefined ? { precio_m3: precio } : {}), ...(precio !== undefined || conItems ? { remito: remito || undefined } : {}),
+        ...(conItems ? { precios_items: preciosItems } : {}), ...(descarte ? { descarte_saldo: descarte } : {}),
+      }),
+    })
     const j = await json(r)
     return r.ok ? j : { error: j?.error || `Error ${r.status}` }
   } catch {
@@ -287,6 +296,10 @@ export type PrecioNp = {
   /** Con la llave del bombeo (spec 2026-12-02 y 2026-12-09): los artículos y su precio en la lista (precio null = no
    *  está; `pluma` null sin el artículo de la pluma). */
   bombeo?: { m3: PrecioServicioNp; arrastre: PrecioServicioNp; pluma?: PrecioServicioNp | null } | null
+  /** La base tiene las columnas de los precios por renglón del pedido (spec 2026-12-11-pedido-precio-items). */
+  preciosItems?: boolean
+  /** Con pedido: los precios por renglón puestos a mano (null = la lista) y si ya salió alguna NP nueva del pedido. */
+  items?: { bombeo_m3: number | null; bomba: number | null; bomba_tipo: TipoBomba | null; fibra_kg: number | null; bloqueado: boolean }
 }
 
 /** Un artículo del bombeo con su precio en la lista (neto). */

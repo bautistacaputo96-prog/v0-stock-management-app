@@ -29,18 +29,18 @@ import {
   AJUSTE_EN_CURSO, EDICION_ABIERTA, MIN_JUNTAR_EDICION, MSJ_EDICION_CANCELADO, MSJ_EDICION_YA_NO_HACE_FALTA, MSJ_NP_AJUSTANDOSE, ORIGEN_FINALIZAR, ORIGEN_PEDIDO, PASO_NP_SIN_USO, TOL_AJUSTE,
   edicionFija, marcaEdicion, msjEdicionPendiente, npEditable, objetivoEdicion, type EntradaEdicion, type UsoAjuste,
 } from "@/lib/zomatik/ajuste"
-import { MSJ_PRECIO_BLOQUEADO, precioBloqueado, precioValido, textoPrecio } from "@/lib/zomatik/np"
+import { MSJ_PRECIO_BLOQUEADO, MSJ_SIN_MIGRACION_ITEMS_PEDIDO, itemsBloqueados, precioBloqueado, precioValido, textoPrecio } from "@/lib/zomatik/np"
 import { MAX_ESPERA_AUTORIZAR, MSJ_NI_AUTORIZAR_NI_REMITO, intentosAutorizar, msjNiAutorizarNiRemito } from "@/lib/zomatik/np"
 import { msjResumenSaldo, msjUsaEquivalente, npsParaUsar } from "@/lib/zomatik/np"
 import { equivalentesDe, formulasEquivalentes, type FormulaEquiv } from "@/lib/zomatik/saldo-cliente"
 import { puedeVerPrecioNp, type UsuarioPermisos } from "@/lib/permisos"
-import { congelarPrecio, faltaMigracionPrecio, filaPrecio, guardarPrecio, guardarPrecioProyecto, limpiarPrecioOtraFormula, nombreLista, precioDeNp, preciosArticulo, preciosItemsDeNp } from "@/lib/zomatik/precio-servidor"
+import { congelarPrecio, faltaMigracionPrecio, filaPrecio, guardarPrecio, guardarPreciosItems, guardarPrecioProyecto, hayItemsEnFila, hayPreciosItemsPedido, limpiarPrecioOtraFormula, nombreLista, precioDeNp, preciosArticulo, preciosItemsDeNp, type ArticulosItems } from "@/lib/zomatik/precio-servidor"
 import { kgDeFibra, kgFibraDeMateriales, objetivoFibra, textoKg } from "@/lib/fibra"
 import { candidatosAvisoNp, motivoDescarteValido, npsQueFrenan } from "@/lib/zomatik/np-aviso-saldo"
 import { disponibleCon, msjActividadNuevo, msjActividadViejo, msjNoSePudoPasar, pedidoViejoSinDespachar, reservaViejaDe, type PedidoViejo, type ReservaVieja } from "@/lib/zomatik/np-reservada"
 import { MSJ_SIN_PROGRAMAR, fechaParaZomatik, type DatosSinProgramarPublico } from "@/lib/zomatik/sin-programar"
 import { datosParaRobotSinProgramar, datosSinProgramar, haySinProgramar, refSinProgramar, rehacerSinProgramar } from "@/lib/zomatik/sin-programar-servidor"
-import { bombeoDelPedido, bombeoParaNp, conPreciosManuales, objetivoBombeo, textoBombas, textoNum, type Bombeo, type ClaveServicio, type PedidoBombeo } from "@/lib/bombeo"
+import { bombeoDelPedido, bombeoParaNp, conPreciosManuales, objetivoBombeo, textoBombas, textoNum, type Bombeo, type ClaveServicio, type PedidoBombeo, type PreciosItems, type TipoBomba } from "@/lib/bombeo"
 
 type SB = ReturnType<typeof sbServicio>
 
@@ -930,8 +930,10 @@ const vacio = (nps: FilaNpDB[], extra: Partial<Extract<ResultadoSync, { activo: 
  * `opciones.precio` (precio por m³ de la NP nueva, docs/specs/2026-11-16-precio-en-programacion.md): número o null
  * (= el de la lista); ausente = no se toca. Solo cuenta si `opciones.usuario` tiene precios_np.editar y puede ajustar
  * el pedido; si no, se ignora (el pedido se sincroniza igual). Se guarda ANTES de planificar y crear NP.
+ * `opciones.preciosItems` (spec 2026-12-11-pedido-precio-items): los precios por renglón (m³ bombeados, bomba, fibra),
+ * con la misma regla; las claves ausentes no se tocan.
  */
-export async function sincronizarPedido(pedidoId: string, usuario: string, eleccion?: Eleccion | null, sb: SB = sbServicio(), opciones: { mover_fecha?: boolean | null; usuarioId?: string | null; precio?: number | null; usuario?: UsuarioPermisos; remito?: "R" | "X" | null; descarteSaldo?: DescarteSaldo | null } = {}): Promise<ResultadoSync> {
+export async function sincronizarPedido(pedidoId: string, usuario: string, eleccion?: Eleccion | null, sb: SB = sbServicio(), opciones: { mover_fecha?: boolean | null; usuarioId?: string | null; precio?: number | null; preciosItems?: PreciosItems | null; usuario?: UsuarioPermisos; remito?: "R" | "X" | null; descarteSaldo?: DescarteSaldo | null } = {}): Promise<ResultadoSync> {
   const { data: p, error } = await sb.from("scheduled_dispatches").select(COLUMNAS_PEDIDO).eq("id", pedidoId).maybeSingle()
   if (error) throw error
   if (!p) return { activo: false, motivo: "El pedido no existe" }
@@ -1004,7 +1006,7 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
   }
 
   // Precio por m³ de la NP nueva (zomatik_np_precio, solo servidor): antes de planificar, así el robot ya lo encuentra
-  const avisosPrecio = await precioAlSincronizar(sb, ped, el, propias, usuario, opciones)
+  const avisosPrecio = await precioAlSincronizar(sb, ped, el, propias, usuario, opciones, planta)
 
   // Lo que usa el pedido, con lo libre de cada NP
   const npsUso = await npsPorId(sb, usos.map((u) => u.np_id))
@@ -1401,12 +1403,16 @@ async function tomarFormula(sb: SB, np: FilaNpDB, ped: PedidoDB, log: (d: Record
  * El precio al sincronizar: si el pedido cambió de fórmula, el precio de la otra vuelve a la lista (pase quien pase);
  * si vino un precio y la persona puede (precios_np.editar y ajustar el pedido) y la NP es nueva (o el resto de un
  * proyecto con tope), se guarda. Devuelve los avisos (sin montos). Sin la migración, nada.
+ * Precios por renglón (spec 2026-12-11-pedido-precio-items): con la misma regla, después del hormigón y antes de
+ * planificar (D9). Al cambiar de fórmula se mantienen (D5); con «Usar NP con saldo» o proyecto sin tope se borran (D6).
+ * Sin sus columnas, si llegan, no se guardan y se avisa (D10).
  */
-async function precioAlSincronizar(sb: SB, ped: PedidoDB, el: EleccionDB, propias: FilaNpDB[], usuario: string, o: { precio?: number | null; usuario?: UsuarioPermisos; remito?: "R" | "X" | null }): Promise<string[]> {
+async function precioAlSincronizar(sb: SB, ped: PedidoDB, el: EleccionDB, propias: FilaNpDB[], usuario: string, o: { precio?: number | null; preciosItems?: PreciosItems | null; usuario?: UsuarioPermisos; remito?: "R" | "X" | null }, planta?: PlantaNpDB): Promise<string[]> {
   const ref = `Pedido ${ped.id.slice(0, 8)}`
   const log = (detalle: Record<string, unknown>) => actividadNp(sb, { usuario, pedidoId: ped.id, plantId: ped.plant_id, referencia: ref, detalle })
   // R/X: el mismo que usó la línea del precio en pantalla (viene con el precio); si no vino, el del pedido (como el robot)
-  const remito = async () => o.remito || ((await sb.rpc("remito_tipo_para", { p_pedido_id: ped.id })).data as { tipo?: string } | null)?.tipo || null
+  let rx: string | null | undefined
+  const remito = async () => (rx !== undefined ? rx : (rx = o.remito || ((await sb.rpc("remito_tipo_para", { p_pedido_id: ped.id })).data as { tipo?: string } | null)?.tipo || null))
   try {
     if (ped.formula_id && (await limpiarPrecioOtraFormula(sb, ped.id, ped.formula_id))) await log({ "Qué pasó": "El pedido cambió de fórmula: el precio vuelve a la lista" })
     if (!ped.formula_id) return []
@@ -1416,16 +1422,60 @@ async function precioAlSincronizar(sb: SB, ped: PedidoDB, el: EleccionDB, propia
       const f = await filaPrecio(sb, ped.id)
       if (f?.origen === "manual" && f.formula_id === ped.formula_id && !precioBloqueado(propias, ped.formula_id))
         await guardarPrecio(sb, { pedidoId: ped.id, precio: null, formulaId: ped.formula_id, remito: await remito(), usuario }, log)
+      // Los de los renglones también (D6), si ninguna NP nueva del pedido salió
+      if (hayItemsEnFila(f) && !itemsBloqueados(propias))
+        await guardarPreciosItems(sb, { pedidoId: ped.id, items: { bombeo_m3: null, bomba: null, fibra_kg: null }, remito: null, usuario, bombaTipo: null }, log)
       return []
     }
-    if (o.precio === undefined) return []
-    if (!puedeVerPrecioNp(o.usuario, ped)) return []
-    if (o.precio !== null && !precioValido(o.precio)) return []
-    const g = await guardarPrecio(sb, { pedidoId: ped.id, precio: o.precio, formulaId: ped.formula_id, remito: await remito(), usuario }, log)
-    return g.bloqueado ? [MSJ_PRECIO_BLOQUEADO] : []
+    const avisos: string[] = []
+    const puede = puedeVerPrecioNp(o.usuario, ped)
+    if (o.precio !== undefined && puede && (o.precio === null || precioValido(o.precio))) {
+      const g = await guardarPrecio(sb, { pedidoId: ped.id, precio: o.precio, formulaId: ped.formula_id, remito: await remito(), usuario }, log)
+      if (g.bloqueado) avisos.push(MSJ_PRECIO_BLOQUEADO)
+    }
+    const items = o.preciosItems
+    const conItems = !!items && (["bombeo_m3", "bomba", "fibra_kg"] as const).some((k) => items[k] !== undefined)
+    if (conItems && puede) {
+      const g = (await hayPreciosItemsPedido(sb))
+        ? await guardarPreciosItems(sb, { pedidoId: ped.id, items: items!, remito: await remito(), usuario, ...(await itemsQueVanDelPedido(sb, ped, planta)) }, log)
+        : { sinMigracion: true, bloqueado: false }
+      if (g.sinMigracion) avisos.push(MSJ_SIN_MIGRACION_ITEMS_PEDIDO)
+      if (g.bloqueado && !avisos.includes(MSJ_PRECIO_BLOQUEADO)) avisos.push(MSJ_PRECIO_BLOQUEADO)
+    }
+    return avisos
   } catch (e) {
     if (faltaMigracionPrecio(e)) return []
     throw e
+  }
+}
+
+/**
+ * Qué renglones del pedido GUARDADO van a la NP (D7 de 2026-12-11-pedido-precio-items) y sus artículos: m³ bombeados y
+ * bomba con bomba de Rebucret, la llave del bombeo de la planta y (pluma) el artículo de la pluma; la fibra con fibra en
+ * el pedido y la llave de la fibra. `bombaTipo`: el del pedido (D2).
+ */
+async function itemsQueVanDelPedido(sb: SB, ped: PedidoDB, planta: PlantaNpDB | undefined): Promise<ArticulosItems & { bombaTipo: TipoBomba | null }> {
+  const bo = bombeoDe(planta)
+  const fib = fibraDe(planta)
+  const crudo = bo ? await pedidoBombeoDe(sb, ped.id) : null
+  const bom = bombeoDelPedido(crudo)
+  const pluma = crudo?.bomba_tipo === "pluma"
+  const conPluma = !pluma || !!bo?.plumaArticulo
+  let kgM3 = 0
+  if (fib) {
+    const { data, error } = await sb.from("scheduled_dispatches").select("fiber_kg_per_m3").eq("id", ped.id).maybeSingle()
+    if (error) throw error
+    kgM3 = Number((data as { fiber_kg_per_m3?: number | string | null } | null)?.fiber_kg_per_m3) || 0
+  }
+  return {
+    bombaTipo: bom ? (pluma ? "pluma" : "arrastre") : null,
+    va: {
+      bombeo_m3: !!bo && !!bom && bom.m3 > 0 && conPluma,
+      bomba: !!bo && !!bom && conPluma && (pluma ? bom.pluma : bom.unidades) > 0,
+      fibra_kg: !!fib && kgM3 > 0,
+    },
+    fibraArticulo: fib?.articulo ?? null,
+    bombeoArticulos: bo ? { m3: bo.m3Articulo, bomba: pluma ? bo.plumaArticulo : bo.arrastreArticulo } : null,
   }
 }
 
@@ -1756,9 +1806,10 @@ async function datosParaRobot(sb: SB, np: FilaNpDB, planta: PlantaNpDB | undefin
     metodo_descarga: sp.datos.metodo_descarga, bomba_la_pone: sp.datos.bomba_la_pone, bomba_tipo: sp.datos.bomba_tipo, bomba_unidades: sp.datos.bomba_unidades,
     bomba_m3: sp.datos.bomba_m3, quantity_m3: sp.datos.m3,
   } : undefined)
-  // Precios por renglón puestos a mano (spec 2026-12-09-np-sp-precio-items, D2/D3): en la NP nueva sin programar, sobre
-  // la fibra y el bombeo (sin ellos, la lista como siempre)
-  const items = sp && np.tipo === "nueva" && (fibra || servicios) ? await preciosItemsDeNp(sb, np) : null
+  // Precios por renglón puestos a mano (spec 2026-12-09-np-sp-precio-items, D2/D3, y 2026-12-11-pedido-precio-items, D4):
+  // en toda NP nueva (sin programar, la primera del pedido y las adicionales), sobre la fibra y el bombeo (sin ellos, la
+  // lista como siempre). La bomba, solo si el precio es para la bomba que lleva (D2)
+  const items = np.tipo === "nueva" && (fibra || servicios) ? await preciosItemsDeNp(sb, np) : null
   const conManual = items ? conPreciosManuales(servicios, fibra, items) : { servicios, fibra }
   return {
     marca: np.marca,

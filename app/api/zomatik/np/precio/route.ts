@@ -9,6 +9,8 @@
  *     Con la llave de la fibra: `fibra` = { articulo, nombre, precio_kg } (precio por kg en la misma lista; null = no está).
  *     Con la llave del bombeo: `bombeo` = { m3, arrastre, pluma }, cada uno { articulo, nombre, precio } (en la misma
  *     lista; `pluma` null sin el artículo de la pluma).
+ *     `preciosItems`: la base tiene las columnas de los precios por renglón del pedido (spec 2026-12-11-pedido-precio-items);
+ *     con pedido, `items` = { bombeo_m3, bomba, bomba_tipo, fibra_kg, bloqueado } (los puestos a mano; null = la lista).
  */
 import { NextResponse } from "next/server"
 import { exigirSesion, respuestaError, sbServicio } from "@/lib/auth/servidor"

@@ -12,7 +12,7 @@
  *     NP adicional por la diferencia; si se cancela, vaciar).
  *   - Control del despacho: modo aviso (2 semanas) y modo duro.
  */
-import type { PreciosItems } from "@/lib/bombeo"
+import type { Bombeo, PreciosItems, TipoBomba } from "@/lib/bombeo"
 
 /**
  * Lo que dice el robot cuando el renglón de la NP nueva quedaría en costo 0: la lista no tiene precio para el artículo
@@ -580,12 +580,29 @@ export function conCosto(r: Renglon, precio: number): Renglon {
   return { ...r, costo: c, campos: r.campos.map((x) => (/^costo\d+$/i.test(x.nombre) ? { ...x, valor: c } : x)) }
 }
 
+/** Una NP nueva que ya salió o pudo salir (no pendiente/error/anulada, o cortada en Grabar). */
+const npSalio = (n: { tipo: string; estado: string; paso?: string | null }) => n.tipo === "nueva" && (!["pendiente", "error", "anulada"].includes(n.estado) || PASOS_GRABADA.includes(n.paso || ""))
+
 /**
  * ¿El precio del pedido ya no se puede cambiar? Hay una NP nueva del pedido, de esa fórmula, que ya salió o pudo salir
  * (no pendiente/error/anulada, o cortada en Grabar). La misma regla que `zomatik_np_precio_guardar` en la base.
  */
 export function precioBloqueado(nps: { tipo: string; formula_id?: string | null; estado: string; paso?: string | null }[], formulaId: string | null): boolean {
-  return nps.some((n) => n.tipo === "nueva" && (n.formula_id ?? null) === (formulaId ?? null) && (!["pendiente", "error", "anulada"].includes(n.estado) || PASOS_GRABADA.includes(n.paso || "")))
+  return nps.some((n) => npSalio(n) && (n.formula_id ?? null) === (formulaId ?? null))
+}
+
+/**
+ * ¿Los precios por renglón del pedido (m³ bombeados, bomba, fibra) ya no se pueden cambiar? (D3 de
+ * 2026-12-11-pedido-precio-items): CUALQUIER NP nueva del pedido salió o pudo salir, de la fórmula que sea (la bomba y el
+ * bombeo ya quedaron en la primera). La misma regla que `zomatik_np_precio_items_guardar` en la base.
+ */
+export function itemsBloqueados(nps: { tipo: string; estado: string; paso?: string | null }[]): boolean {
+  return nps.some(npSalio)
+}
+
+/** ¿El precio se aparta más de 25 % de la lista? (aviso en ámbar, no frena; P1 de 2026-12-09-np-sp-precio-items). */
+export function lejosDeLista(precio: number | null | undefined, lista: number | null | undefined): boolean {
+  return precioValido(precio) && precioValido(lista) && Math.abs(precio - lista) / lista > 0.25
 }
 
 /** La línea "Precio por m³" del formulario: lo tipeado, si se tocó, si se puede editar ahora y el precio de la lista. */
@@ -646,6 +663,62 @@ export function preciosItemsDelCuerpo(body: unknown, conPermiso: boolean): Preci
   }
   return out
 }
+/** Sin la migración de los precios por renglón del pedido (D10 de 2026-12-11-pedido-precio-items). Sin montos. */
+export const MSJ_SIN_MIGRACION_ITEMS_PEDIDO = "Falta la migración de precios por renglón: la NP sale con la lista."
+
+// ── Precios por renglón en el pedido (docs/specs/2026-12-11-pedido-precio-items.md) ──
+
+/** Los tres inputs de los renglones del pedido (m³ bombeados, bomba, fibra), cada uno como el del precio por m³. */
+export type PreciosItemsForm = { bombeo_m3: PrecioNpForm; bomba: PrecioNpForm; fibra_kg: PrecioNpForm }
+export const PRECIOS_ITEMS_VACIOS: PreciosItemsForm = { bombeo_m3: PRECIO_NP_VACIO, bomba: PRECIO_NP_VACIO, fibra_kg: PRECIO_NP_VACIO }
+
+/**
+ * Qué se manda de los renglones al guardar el pedido: `precioParaEnviar` en cada uno y solo los tocados (vacío o igual
+ * a la lista → null). Con la bomba va su tipo (el del formulario): el servidor lo usa de control. Nada tocado → `valor`
+ * undefined (no se manda `precios_items`). 0 o ilegible → error.
+ */
+export function itemsParaEnviar(f: PreciosItemsForm, bombaTipo?: string | null): { valor: PreciosItems | undefined } | { error: string } {
+  const out: PreciosItems = {}
+  for (const k of ["bombeo_m3", "bomba", "fibra_kg"] as const) {
+    const r = precioParaEnviar(f[k])
+    if ("error" in r) return r
+    if (r.valor !== undefined) out[k] = r.valor
+  }
+  if ("bomba" in out) out.bomba_tipo = bombaTipo === "arrastre" || bombaTipo === "pluma" ? bombaTipo : null
+  return { valor: Object.keys(out).length ? out : undefined }
+}
+
+/** Un renglón del bloque «Precios de la NP (sin IVA)»: el precio de lista (null = no está) y por qué unidad. */
+export type FilaPrecioNp = { clave: "hormigon" | "bombeo_m3" | "bomba" | "fibra_kg"; etiqueta: string; cantidad: string; lista: number | null; por: string }
+
+/** Lo que hace falta de la respuesta de /api/zomatik/np/precio (los precios de lista; `PrecioNp` de np-cliente). */
+type InfoPreciosNp = {
+  precio_lista?: number | null
+  fibra?: { nombre: string; precio_kg: number | null } | null
+  bombeo?: { m3: { precio: number | null }; arrastre: { precio: number | null }; pluma?: { precio: number | null } | null } | null
+}
+
+const cant = (n: number, dec = 3) => (Math.round(Number(n) * 1000) / 1000).toLocaleString("es-AR", { maximumFractionDigits: dec })
+
+/**
+ * Las filas del bloque de precios (pedido y NP sin programar): el hormigón siempre; m³ bombeados y bomba si `bombeo`
+ * (lo que va a la NP) tiene esa cantidad, la llave del bombeo está prendida (`info.bombeo`) y, con pluma, está su
+ * artículo; la fibra con `kgFibra` > 0 y la llave de la fibra (`info.fibra`). Quien llama pasa `bombeo` null y `kgFibra`
+ * 0 si no van (sin las columnas, sin bomba de Rebucret, con errores en el formulario).
+ */
+export function filasPreciosNp(o: { info: InfoPreciosNp; bombeo: Bombeo | null; bombaTipo: TipoBomba | "" | null | undefined; kgFibra: number; m3: number; formula: string }): FilaPrecioNp[] {
+  const { info, bombeo: b } = o
+  const pluma = o.bombaTipo === "pluma"
+  const bo = info.bombeo && b && (o.bombaTipo === "arrastre" || (pluma && info.bombeo.pluma)) ? info.bombeo : null
+  const bombas = b ? (pluma ? b.pluma : b.unidades) : 0
+  return [
+    { clave: "hormigon", etiqueta: `Hormigón ${o.formula || ""}`, cantidad: `${cant(o.m3 || 0, 1)} m³`, lista: precioValido(info.precio_lista) ? info.precio_lista : null, por: "/m³" },
+    ...(bo && b!.m3 > 0 ? [{ clave: "bombeo_m3" as const, etiqueta: "m³ bombeados", cantidad: `${cant(b!.m3)} m³`, lista: bo.m3.precio, por: "/m³" }] : []),
+    ...(bo && bombas > 0 ? [{ clave: "bomba" as const, etiqueta: pluma ? "Bomba pluma" : "Bomba de arrastre", cantidad: cant(bombas), lista: (pluma ? bo.pluma! : bo.arrastre).precio, por: " c/u" }] : []),
+    ...(info.fibra && o.kgFibra > 0 ? [{ clave: "fibra_kg" as const, etiqueta: info.fibra.nombre || "Fibra", cantidad: `${cant(o.kgFibra)} kg`, lista: info.fibra.precio_kg, por: "/kg" }] : []),
+  ]
+}
+
 /** Sin R/X elegido y con una lista distinta para la NP y la NP2: no se sabe cuál. */
 export const MSJ_LISTA_SIN_REMITO = "Elegí R o X para saber la lista."
 
