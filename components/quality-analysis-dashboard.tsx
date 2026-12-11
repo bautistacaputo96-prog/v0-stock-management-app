@@ -562,10 +562,11 @@ export function QualityAnalysisDashboard({ plants, selectedPlantId: initialPlant
   }, [results28Days, stats.fc])
 
   // Calculate moving average for temporal chart
+  // Evolución por FECHA DE MOLDEO (11/12, pedido de Bautista): la de rotura puede ser el día en que se cargó el resultado
+  const fechaMoldeo = (r: { dispatch?: { dispatch_date?: string | null } | null; date: string }) =>
+    r.dispatch?.dispatch_date ? new Date(r.dispatch.dispatch_date).toLocaleDateString("en-CA", { timeZone: "America/Argentina/Buenos_Aires" }) : r.date
   const temporalData = useMemo(() => {
-    const sorted = [...results28Days].sort((a, b) => 
-      new Date(a.date).getTime() - new Date(b.date).getTime()
-    )
+    const sorted = [...results28Days].sort((a, b) => fechaMoldeo(a).localeCompare(fechaMoldeo(b)))
     
     return sorted.map((r, idx) => {
       // Calculate 5-point moving average
@@ -579,8 +580,9 @@ export function QualityAnalysisDashboard({ plants, selectedPlantId: initialPlant
       const movingAvg3 = window3.reduce((sum, w) => sum + w.strength, 0) / window3.length
       
     return {
-      date: new Date(r.date).toLocaleDateString("es-AR", { day: "2-digit", month: "2-digit" }),
-      fullDate: r.date,
+      date: `${fechaMoldeo(r).slice(8, 10)}/${fechaMoldeo(r).slice(5, 7)}`,
+      fullDate: fechaMoldeo(r),
+      fechaRotura: r.date,
       strength: r.strength,
       movingAvg: Math.round(movingAvg * 10) / 10,
       movingAvg3: Math.round(movingAvg3 * 10) / 10,
@@ -1117,7 +1119,7 @@ export function QualityAnalysisDashboard({ plants, selectedPlantId: initialPlant
                       angle={-45}
                       textAnchor="end"
                       height={60}
-                      label={{ value: "Fecha de rotura", position: "bottom", offset: 40 }}
+                      label={{ value: "Fecha de moldeo", position: "bottom", offset: 40 }}
                     />
                     <YAxis 
                       domain={["auto", "auto"]}
@@ -1131,7 +1133,7 @@ export function QualityAnalysisDashboard({ plants, selectedPlantId: initialPlant
                             <div className="bg-background border rounded-lg p-3 shadow-lg min-w-[200px]">
                               <p className="font-semibold text-base border-b pb-1 mb-2">{data.sampleNumber || "Sin ID"}</p>
                               <div className="space-y-1 text-sm">
-                                <p><span className="text-muted-foreground">Fecha:</span> {data.date}</p>
+                                <p><span className="text-muted-foreground">Moldeo:</span> {data.date}{data.fechaRotura ? ` · rotura ${String(data.fechaRotura).slice(8, 10)}/${String(data.fechaRotura).slice(5, 7)}` : ""}</p>
                                 <p><span className="text-muted-foreground">Resistencia (prom. muestra):</span> <strong>{data.strength} MPa</strong></p>
                                 {data.probetas && <p className="text-xs text-muted-foreground">{data.probetas}</p>}
                                 <p><span className="text-muted-foreground">Media movil:</span> {data.movingAvg} MPa</p>
