@@ -62,6 +62,12 @@ interface CylinderBreakingTableProps {
   onPlantChange: (plantId: string) => void
 }
 
+/** Fecha de rotura propuesta: la programada si ya pasó (resultado que se carga tarde), si no la de hoy. */
+function fechaRoturaSugerida(programada: string | null | undefined, hoy: string): string {
+  const p = (programada || "").slice(0, 10)
+  return p && p < hoy ? p : hoy
+}
+
 export function CylinderBreakingTable({ plants, selectedPlantId }: CylinderBreakingTableProps) {
   const [cylinders, setCylinders] = useState<CylinderBreakingRow[]>([])
   const [loading, setLoading] = useState(true)
@@ -386,7 +392,9 @@ export function CylinderBreakingTable({ plants, selectedPlantId }: CylinderBreak
       return
     }
 
-    const testDate = values.testDate || getTodayDate()
+    // Sin tocar la fecha: la programada si ya pasó (resultado cargado tarde), si no hoy (11/12: el 02/12 se cargaron 96
+    // roturas atrasadas y todas quedaron con fecha de carga en vez de la de rotura)
+    const testDate = values.testDate || fechaRoturaSugerida(cylinders.find((c) => c.id === cylinderId)?.scheduled_test_date, getTodayDate())
     const dialReading = Number.parseFloat(values.dial)
     // Sin calibración la probeta se guarda sin MPa: sale de pendientes y no aparece en Resultados ni en el reporte
     // (piden MPa) hasta corregirla a mano. Antes se guardaba sin avisar.
@@ -408,7 +416,7 @@ export function CylinderBreakingTable({ plants, selectedPlantId }: CylinderBreak
     if (moldeo && cyl) {
       const edadReal = diasEntre(moldeo, testDate) ?? cyl.test_age_days
       if (Math.abs(edadReal - cyl.test_age_days) > 3) {
-        const ok = confirm(`Esta probeta es de ${cyl.test_age_days} días, pero entre el moldeo (${formatDate(moldeo)}) y la rotura (${formatDate(testDate)}) pasaron ${edadReal} días.\n\n¿Es correcta la fecha de rotura?`)
+        const ok = confirm(`Esta probeta es de ${cyl.test_age_days} días, pero entre el moldeo (${formatDate(moldeo)}) y la rotura (${formatDate(testDate)}) pasaron ${edadReal} días.\n\nPoné el día en que se ROMPIÓ, no el día en que cargás el resultado${cyl.scheduled_test_date ? ` (la programada era el ${formatDate(cyl.scheduled_test_date)})` : ""}.\n\n¿Se rompió realmente el ${formatDate(testDate)}?`)
         if (!ok) return
       }
     }
@@ -581,7 +589,7 @@ export function CylinderBreakingTable({ plants, selectedPlantId }: CylinderBreak
                   <TableCell className="py-2 px-3">
                     <Input
                       type="date"
-                      value={editingValues[cylinder.id]?.testDate ?? getTodayDate()}
+                      value={editingValues[cylinder.id]?.testDate ?? fechaRoturaSugerida(cylinder.scheduled_test_date, getTodayDate())}
                       onChange={(e) => handleInputChange(cylinder.id, "testDate", e.target.value)}
                       disabled={!puedeCargar}
                       min={diaArgentina(cylinder.dispatch?.dispatch_date) || undefined}
