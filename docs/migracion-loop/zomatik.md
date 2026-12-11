@@ -2030,6 +2030,11 @@ Spec: `docs/specs/2026-11-16-precio-en-programacion.md` (la sección 15, "Captur
   cambios.
 - **Pedidos de antes:** sin fila de precio salen como hoy (la lista). Si un pedido con NP de antes se agranda, la
   adicional sale con la lista.
+- **Precios por renglón (11/12/2026, spec `docs/specs/2026-12-11-pedido-precio-items.md`, migración
+  `202612111200_np_precio_items_pedido.sql`):** con el mismo permiso, el pedido lleva además el precio de m³ bombeados,
+  bomba y fibra (columnas nuevas de `zomatik_np_precio`, con `zomatik_np_precio_items_guardar`). Se bloquean por pedido:
+  apenas sale **cualquier** NP nueva del pedido (D3); el hormigón sigue por fórmula. Las adicionales del pedido salen con
+  esos precios; sin precio a mano, con la lista del día (no se congela la de bombeo y fibra, D4). Ver 38.
 
 ## 28. Traer NP de Zomatik (17/11/2026) — cambia 25.2 y 25.10
 
@@ -2286,3 +2291,7 @@ Specs: `docs/specs/2026-12-02-bombeo-en-np.md` (sin su 6.6) y `docs/specs/2026-1
   BOMBA PLUMA (10099001), a precio de lista (en la de proyecto, los del proyecto).
 - El remito de Z1 deja el bombeo en 0: lo remite «Remitir bombeo» (remito aparte).
 - El ajuste y la edición no tocan el bombeo de una NP sin programar.
+- Precio a mano por renglón (m³ bombeados, bomba, fibra): en la NP sin programar (spec 2026-12-09-np-sp-precio-items) y
+  en el pedido (spec 2026-12-11-pedido-precio-items, ver 27). Con precio a mano el renglón sale aunque el artículo no
+  esté en la lista. El precio de la bomba es para un tipo: si el pedido pasa de arrastre a pluma (o al revés), sale la
+  lista.

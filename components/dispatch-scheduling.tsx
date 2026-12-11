@@ -52,7 +52,7 @@ import { NpAlertaSaldo } from "@/components/zomatik/np-alerta-saldo"
 import { NpCancelarPregunta, npDespuesDeCancelar, npsEnZomatik, type DecisionNpCancelar } from "@/components/zomatik/np-cancelar"
 import { avisarNp, cargarNpSaldos, cargarNpSinProgramar, edicionesTrabadas, estadoNpDePedido, generarNpAhora, resolverEdicionNp, tieneEdicionPorHacer, useNp, usePasadaNp, type EdicionNp, type EleccionNp, type EstadoPedidoNp, type NpFila, type NpSaldo, type NpSinProgramar, type BombeoSinProgramar } from "@/lib/zomatik/np-cliente"
 import { VincularCartel } from "@/components/zomatik/vincular-cartel"
-import { PRECIO_NP_VACIO, VIGENTES, comprobanteDeNumero, completarConNpTraida, esFaltaDeVinculo, fechaDelPedidoPorNp, precioParaEnviar, type PrecioNpForm } from "@/lib/zomatik/np"
+import { PRECIOS_ITEMS_VACIOS, PRECIO_NP_VACIO, VIGENTES, comprobanteDeNumero, completarConNpTraida, esFaltaDeVinculo, fechaDelPedidoPorNp, itemsParaEnviar, precioParaEnviar, type PreciosItemsForm, type PrecioNpForm } from "@/lib/zomatik/np"
 import { descarteCubre, msjNoGuardaHaySaldo, type BloqueoSaldo, type DescarteSaldoForm } from "@/lib/zomatik/np-aviso-saldo"
 import { FILTRO_NO_PENDIENTES, rangoPendientesAnteriores } from "@/lib/zomatik/np-reservada"
 import { puedeGenerarNpSinProgramar, puedeVincularDesdePedido } from "@/lib/permisos"
@@ -339,6 +339,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   const [npMoverFecha, setNpMoverFecha] = useState<boolean | null>(null)
   // Precio por m³ de la NP (solo con precios_np.editar): se manda al guardar solo si se tocó (16/11/2026)
   const [npPrecio, setNpPrecio] = useState<PrecioNpForm>(PRECIO_NP_VACIO)
+  // Precios por renglón de la NP (m³ bombeados, bomba, fibra; spec 2026-12-11-pedido-precio-items): igual que el precio
+  const [npPreciosItems, setNpPreciosItems] = useState<PreciosItemsForm>(PRECIOS_ITEMS_VACIOS)
   // Freno de NP nueva con saldo del mismo hormigón (03/12/2026): lo que frena y el «No sirve» confirmado (del bloque de la NP)
   const [npBloqueo, setNpBloqueo] = useState<{ b: BloqueoSaldo | null; descarte: DescarteSaldoForm | null }>({ b: null, descarte: null })
   // Cartel "Falta vincular con Zomatik" (04/11): desde el formulario o desde el menú ⋯ de un pedido con la NP en error
@@ -846,6 +848,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     setNpEleccionLista(true)
     setNpMoverFecha(null)
     setNpPrecio(PRECIO_NP_VACIO)
+    setNpPreciosItems(PRECIOS_ITEMS_VACIOS)
     setNpBloqueo({ b: null, descarte: null })
     setNpDialogo(null)
     setNpLectura("ok")
@@ -909,6 +912,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     pedidoAbierto.current = dispatch.id
     setNpMoverFecha(null)
     setNpPrecio(PRECIO_NP_VACIO)
+    setNpPreciosItems(PRECIOS_ITEMS_VACIOS)
     setNpBloqueo({ b: null, descarte: null })
     setNpSinVincular(false)
     setNpVinculoHecho(false)
@@ -998,6 +1002,11 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     const precioNp = precioParaEnviar(npPrecio)
     if ("error" in precioNp) {
       toast({ title: "Revisá el precio por m³", description: precioNp.error, variant: "destructive" })
+      return
+    }
+    const itemsNp = itemsParaEnviar(npPreciosItems, form.bomba_tipo)
+    if ("error" in itemsNp) {
+      toast({ title: "Revisá los precios de la NP", description: itemsNp.error, variant: "destructive" })
       return
     }
     // NP nueva con una NP con saldo del mismo hormigón (03/12/2026): «Usar esta NP» o «No sirve» con el motivo
@@ -1276,7 +1285,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       // Zomatik Z2: la NP del pedido (solo con la llave de la planta prendida)
       if (pedidoId && np.plantas[plantToUse]?.activo) {
         // Al editar, la elección solo se manda si ya se había leído la guardada (si no, el servidor deja la que tenía)
-        const rnp = await avisarNp(pedidoId, !editingDispatch || npEleccionLista ? npEleccion : null, npFechaCambiada ? npMoverFecha : null, precioNp.valor, remitoTipo, npBloqueo.b ? npBloqueo.descarte : null)
+        const rnp = await avisarNp(pedidoId, !editingDispatch || npEleccionLista ? npEleccion : null, npFechaCambiada ? npMoverFecha : null, precioNp.valor, remitoTipo, npBloqueo.b ? npBloqueo.descarte : null, itemsNp.valor)
         if (rnp.error) toast({ title: "El pedido se guardó, pero la NP no", description: rnp.error, variant: "destructive" })
         else {
           // Se edita la misma NP en Zomatik (spec 2026-11-18): sale en la pasada, después de 2 min sin cambios. Si además
@@ -2545,6 +2554,9 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                 onVincular={puedeVincular ? () => setVincular({ modo: "form" }) : undefined}
                 precio={npPrecio}
                 onPrecio={setNpPrecio}
+                preciosItems={npPreciosItems}
+                onPreciosItems={setNpPreciosItems}
+                formulaNombre={selectedFormula?.code || null}
                 // El R/X precargado que nadie tocó no traba la NP: el bloque lo ve vacío y la NP pone el suyo (sección 14)
                 remito={rxPrecargadoSinTocar ? null : form.remito_tipo || selectedSite?.remito_tipo || selectedClient?.remito_tipo || null}
                 onRemito={(r) => { tocar("remito_tipo"); setForm((f) => ({ ...f, remito_tipo: r })) }}

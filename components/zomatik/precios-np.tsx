@@ -1,0 +1,68 @@
+"use client"
+/**
+ * Bloque «Precios de la NP (sin IVA)» (spec 2026-12-09-np-sp-precio-items y 2026-12-11-pedido-precio-items): una fila
+ * por renglón que va a la NP (hormigón, m³ bombeados, bomba, fibra) con el precio de lista y un input para poner otro.
+ * Vacío = el de la lista. Lo usan la NP sin programar y el pedido de Programación (solo con «Precio en la NP»). Las filas
+ * las arma `filasPreciosNp` (lib/zomatik/np.ts).
+ */
+import { cn } from "@/lib/utils"
+import { Input } from "@/components/ui/input"
+import { diferenciaConLista, lejosDeLista, precioDeTexto, precioValido, textoPrecio, type FilaPrecioNp } from "@/lib/zomatik/np"
+
+/** Una fila con lo tipeado y cómo cambiarlo. */
+export type FilaPrecioEditable = FilaPrecioNp & { valor: string; set: (v: string) => void }
+
+export function BloquePreciosNp({ filas, avisoHormigon, actualizando, onActualizar, aviso, placeholderLista }: {
+  filas: FilaPrecioEditable[]
+  /** Por qué no se sabe la lista del hormigón (p. ej. «Elegí R o X…»): va en lugar de «no está en la lista». */
+  avisoHormigon?: string | null
+  actualizando: boolean
+  onActualizar: () => void
+  /** Lo que pasó con el último «Actualizar lista» (falló o fue reciente). */
+  aviso?: string | null
+  /** El placeholder de cada input es el precio de lista (el pedido); si no, «sin IVA» (la NP sin programar). */
+  placeholderLista?: boolean
+}) {
+  if (!filas.length) return null
+  return (
+    <div className="space-y-1 rounded border px-2 py-1.5 text-[12px]">
+      <div className="flex items-center gap-2">
+        <span className="font-medium">Precios de la NP (sin IVA)</span>
+        <span className="text-muted-foreground">· vacío = el de la lista</span>
+        <button type="button" disabled={actualizando} className="ml-auto rounded border px-2 py-0.5 text-[11px] hover:bg-muted/50" onClick={onActualizar}>
+          {actualizando ? "Actualizando…" : "Actualizar lista"}
+        </button>
+      </div>
+      {aviso && <p className="text-amber-700">{aviso}</p>}
+      {filas.map((f) => {
+        const p = f.valor.trim() ? precioDeTexto(f.valor) : null
+        const dif = diferenciaConLista(p, f.lista)
+        return (
+          <div key={f.clave} className="flex flex-wrap items-center gap-2">
+            <span className="w-36 truncate">{f.etiqueta}</span>
+            <span className="w-20 tabular-nums text-muted-foreground">{f.cantidad}</span>
+            {f.lista !== null
+              ? <span className="w-36 tabular-nums text-muted-foreground">lista $ {textoPrecio(f.lista)}{f.por}</span>
+              : <span className={cn("w-36", precioValido(p) ? "text-muted-foreground" : "text-amber-700")}>{f.clave === "hormigon" && avisoHormigon ? avisoHormigon : "no está en la lista: poné uno o la NP no sale"}</span>}
+            <span className="flex items-center gap-1">$ <Input className="h-7 w-28" inputMode="decimal" value={f.valor} onChange={(e) => f.set(e.target.value)} placeholder={placeholderLista && f.lista !== null ? textoPrecio(f.lista) : "sin IVA"} /></span>
+            {f.valor.trim() && !precioValido(p) && <span className="text-red-700">El precio no se entiende.</span>}
+            {dif && <span className={lejosDeLista(p, f.lista) ? "text-amber-700" : "text-muted-foreground"}>{dif}</span>}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+/**
+ * Los precios por renglón cuando ya salió una NP nueva del pedido (D3 de 2026-12-11): una línea gris, sin inputs.
+ * «Precios en la NP: m³ bombeados $ … · Bomba pluma de la lista · ya están en la NP (para cambiarlos, en Zomatik)».
+ */
+export function LineaPreciosEnNp({ filas, puestos }: { filas: FilaPrecioNp[]; puestos: { bombeo_m3: number | null; bomba: number | null; fibra_kg: number | null } }) {
+  const partes = filas.filter((f) => f.clave !== "hormigon").map((f) => {
+    const v = puestos[f.clave as "bombeo_m3" | "bomba" | "fibra_kg"]
+    return `${f.etiqueta} ${precioValido(v) ? `$ ${textoPrecio(v)}` : "de la lista"}`
+  })
+  if (!partes.length) return null
+  return <p className="text-xs text-muted-foreground">Precios en la NP: {partes.join(" · ")} · ya están en la NP (para cambiarlos, en Zomatik)</p>
+}

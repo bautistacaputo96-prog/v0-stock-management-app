@@ -36,6 +36,10 @@
  * elegida, con lo libre más lo reservado.
  * NP sin programar (08/12, docs/specs/2026-12-08-np-sin-programar.md): al usar una (aviso, caja o «Traer NP»),
  * `onPrecargaNp` le pasa a quien llama la NP con sus datos para completar los campos que nadie tocó.
+ * Precios por renglón (11/12, docs/specs/2026-12-11-pedido-precio-items.md): con «Precio en la NP», la base con sus
+ * columnas y NP nueva (o el resto de un proyecto con tope) editable, el bloque «Precios de la NP (sin IVA)» (hormigón,
+ * m³ bombeados, bomba, fibra) en lugar de las líneas del precio, la fibra y el bombeo. Ya salida una NP nueva del
+ * pedido, una línea gris con los precios de los renglones (el hormigón, con su línea de siempre).
  */
 import { useEffect, useRef, useState } from "react"
 import { cn } from "@/lib/utils"
@@ -44,11 +48,12 @@ import { actualizarCopiaZomatik, cargarNpSaldos, cargarNpSaldosConVieja, leerPre
 import { NpChip } from "@/components/zomatik/np-chip"
 import { usePermisos } from "@/lib/current-user"
 import { puedeCon, puedeVincularDesdePedido } from "@/lib/permisos"
-import { MSJ_LISTA_SIN_REMITO, MSJ_PRECIO_INVALIDO, MSJ_TRAER, candidatasParaElegir, diferenciaConLista, puedeBuscarNp, esFaltaDeVinculo, precioDeTexto, precioValido, textoPrecio, type CandidataFormula, type PrecioNpForm } from "@/lib/zomatik/np"
+import { MSJ_LISTA_SIN_REMITO, MSJ_PRECIO_INVALIDO, MSJ_TRAER, candidatasParaElegir, diferenciaConLista, filasPreciosNp, puedeBuscarNp, esFaltaDeVinculo, precioDeTexto, precioValido, textoPrecio, type CandidataFormula, type PrecioNpForm, type PreciosItemsForm } from "@/lib/zomatik/np"
 import { fibraValida, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
 import { FibraNpAviso } from "@/components/despacho/fibra-np-aviso"
 import { BombeoNpAviso } from "@/components/despacho/bombeo-np-aviso"
-import { bombeoDelPedido, textoBombas, textoNum, type Bombeo, type PedidoBombeo } from "@/lib/bombeo"
+import { bombeoDelPedido, bombeoParaNp, textoBombas, textoNum, type Bombeo, type PedidoBombeo, type TipoBomba } from "@/lib/bombeo"
+import { BloquePreciosNp, LineaPreciosEnNp, type FilaPrecioEditable } from "@/components/zomatik/precios-np"
 import { NpAvisoSaldo } from "@/components/zomatik/np-aviso-saldo"
 import { NpElegirFormula } from "@/components/zomatik/np-elegir-formula"
 import { NpSaldoCliente } from "@/components/zomatik/np-saldo-cliente"
@@ -86,7 +91,7 @@ type EstadoBusqueda = { color: "gris" | "ambar" | "verde"; texto: string; avisos
 export function NpBloque({
   planta, clientId, clienteNombre, siteId, formulaId, m3, valor, onCambio, onM3, soloLectura, estado, proponer, alta, lista, fallo, fechaCambiada, moverFecha, onMoverFecha, faltan, onVincular,
   precio, onPrecio, remito, onRemito, onFormula, pedidoId, plantId, despachado, fibraKgM3, onTraida, nombrePlanta, onCambiarFormula, onBloqueoSaldo, pedirVerSaldo,
-  onPrecargaNp, bombeo,
+  onPrecargaNp, bombeo, preciosItems, onPreciosItems, formulaNombre,
 }: {
   planta: PlantaNpResumen | undefined
   clientId: string
@@ -149,6 +154,11 @@ export function NpBloque({
   onPrecargaNp?: (np: NpSaldo) => void
   /** La bomba del pedido (spec 2026-12-02): con la llave del bombeo, la línea del bombeo de la NP y el aviso si falta. */
   bombeo?: PedidoBombeo | null
+  /** Precios por renglón de la NP (spec 2026-12-11): los guarda quien llama y los manda al guardar, solo los tocados. */
+  preciosItems?: PreciosItemsForm
+  onPreciosItems?: (f: (p: PreciosItemsForm) => PreciosItemsForm) => void
+  /** El código de la fórmula del pedido (para «Hormigón H30» del bloque de precios). */
+  formulaNombre?: string | null
 }) {
   const { usuario } = usePermisos()
   const puedeVincular = puedeVincularDesdePedido(usuario) && !!onVincular
@@ -342,6 +352,49 @@ export function NpBloque({
     const texto = precio.tocado ? precio.texto : inicial
     if (precio.editable !== editable || precio.lista !== precioLista || precio.texto !== texto) onPrecio({ ...precio, texto, editable, lista: precioLista })
   }, [editable, precioLista, inicial, precio?.tocado, precio?.editable, precio?.lista, precio?.texto]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Precios por renglón (spec 2026-12-11-pedido-precio-items): solo con la base con sus columnas y en una NP nueva (o el
+  // resto de un proyecto con tope). Las filas: lo que va a la NP nueva (sin otras NP); el bloque, si se puede editar
+  const conItems = puedePrecio && usable && !!infoPrecio!.preciosItems && paraNueva && !!preciosItems && !!onPreciosItems
+  const itemsBloq = conItems && !!infoPrecio!.items?.bloqueado
+  const conBloque = conItems && editable && !itemsBloq
+  const bombaTipoPed: TipoBomba | null = bombeo?.bomba_tipo === "arrastre" || bombeo?.bomba_tipo === "pluma" ? bombeo.bomba_tipo : null
+  const bDelPedido = bombeoDelPedido(bombeo)
+  const filasItems = conItems ? filasPreciosNp({
+    info: infoPrecio!, bombeo: bDelPedido ? bombeoParaNp({ pedido: bDelPedido, m3Np: m3 }) : null, bombaTipo: bombaTipoPed,
+    kgFibra: fibraValida(fibraKgM3 ?? 0) ? kgDeFibra(fibraKgM3 ?? 0, m3) : 0, m3, formula: formulaNombre || "",
+  }) : []
+  const puestos = infoPrecio?.items
+  // Lo guardado: la bomba solo si es para la bomba que pide el pedido ahora (D2)
+  const inicialItems = {
+    bombeo_m3: precioValido(puestos?.bombeo_m3) ? textoPrecio(puestos!.bombeo_m3!) : "",
+    bomba: precioValido(puestos?.bomba) && puestos!.bomba_tipo === bombaTipoPed ? textoPrecio(puestos!.bomba!) : "",
+    fibra_kg: precioValido(puestos?.fibra_kg) ? textoPrecio(puestos!.fibra_kg!) : "",
+  }
+  const estadoItems = (["bombeo_m3", "bomba", "fibra_kg"] as const).map((k) => {
+    const f = filasItems.find((x) => x.clave === k)
+    return { k, editable: conBloque && !!f, lista: f && precioValido(f.lista) ? f.lista : null, inicial: inicialItems[k] }
+  })
+  const claveItems = JSON.stringify(estadoItems)
+  useEffect(() => {
+    if (!onPreciosItems) return
+    onPreciosItems((p) => {
+      let n = p
+      for (const x of estadoItems) {
+        const v = p[x.k]
+        const texto = v.tocado ? v.texto : x.inicial
+        if (v.editable !== x.editable || v.lista !== x.lista || v.texto !== texto) n = { ...n, [x.k]: { ...v, texto, editable: x.editable, lista: x.lista } }
+      }
+      return n
+    })
+  }, [claveItems, preciosItems?.bombeo_m3.tocado, preciosItems?.bomba.tocado, preciosItems?.fibra_kg.tocado]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Otro tipo de bomba: lo tipeado para la otra no vale (D2); queda lo guardado para esta (o vacío)
+  const tipoAntes = useRef(bombaTipoPed)
+  useEffect(() => {
+    if (tipoAntes.current === bombaTipoPed) return
+    tipoAntes.current = bombaTipoPed
+    onPreciosItems?.((p) => (p.bomba.tocado ? { ...p, bomba: { ...p.bomba, texto: "", tocado: false } } : p))
+  }, [bombaTipoPed]) // eslint-disable-line react-hooks/exhaustive-deps
 
   async function actualizarLista() {
     setActualizando(true)
@@ -734,17 +787,30 @@ export function NpBloque({
         </div>
       )}
 
-      {puedePrecio && usable && valor.tipo !== "saldo" && <LineaPrecio info={infoPrecio!} valor={valor} precio={precio!} onPrecio={onPrecio!} editable={editable} lista={precioLista} actualizando={actualizando} onActualizar={actualizarLista} aviso={avisoActualizar} />}
+      {/* Precios de la NP por renglón (spec 2026-12-11): el bloque en lugar de las líneas del precio, la fibra y el bombeo */}
+      {conBloque ? (
+        <BloquePreciosNp
+          filas={filasItems.map((f): FilaPrecioEditable => f.clave === "hormigon"
+            ? { ...f, valor: precio!.texto, set: (v) => onPrecio!({ ...precio!, texto: v, tocado: true }) }
+            : { ...f, valor: preciosItems![f.clave].texto, set: (v) => onPreciosItems!((p) => ({ ...p, [f.clave]: { ...p[f.clave as keyof PreciosItemsForm], texto: v, tocado: true } })) })}
+          avisoHormigon={infoPrecio!.aviso}
+          actualizando={actualizando}
+          onActualizar={actualizarLista}
+          aviso={avisoActualizar}
+          placeholderLista
+        />
+      ) : puedePrecio && usable && valor.tipo !== "saldo" && <LineaPrecio info={infoPrecio!} valor={valor} precio={precio!} onPrecio={onPrecio!} editable={editable} lista={precioLista} actualizando={actualizando} onActualizar={actualizarLista} aviso={avisoActualizar} />}
+      {itemsBloq && puestos && <LineaPreciosEnNp filas={filasItems} puestos={puestos} />}
       {/* La NP ya está hecha sin la fibra del pedido (spec 2026-11-25): a la vista de quien programa */}
       <FibraNpAviso estado={estado} kgM3={fibraKgM3 ?? 0} />
-      {puedePrecio && usable && infoPrecio!.fibra && fibraValida(fibraKgM3 ?? 0) && valor.tipo !== "saldo" && (
+      {!conBloque && !itemsBloq && puedePrecio && usable && infoPrecio!.fibra && fibraValida(fibraKgM3 ?? 0) && valor.tipo !== "saldo" && (
         <LineaFibra fibra={infoPrecio!.fibra} kg={kgDeFibra(fibraKgM3 ?? 0, m3)} proyecto={valor.tipo === "proyecto"} actualizando={actualizando} onActualizar={actualizarLista} />
       )}
       {/* El bombeo (spec 2026-12-02): la NP ya está hecha sin el bombeo del pedido (6.7) y lo que va a la NP con su precio (6.8) */}
       <BombeoNpAviso estado={estado} pedido={bombeo} />
       {(() => {
-        const b = bombeoDelPedido(bombeo)
-        return puedePrecio && usable && infoPrecio!.bombeo && b && (b.m3 > 0 || b.unidades > 0 || b.pluma > 0) && valor.tipo !== "saldo" ? (
+        const b = bDelPedido
+        return !conBloque && !itemsBloq && puedePrecio && usable && infoPrecio!.bombeo && b && (b.m3 > 0 || b.unidades > 0 || b.pluma > 0) && valor.tipo !== "saldo" ? (
           <LineaBombeo info={infoPrecio!.bombeo} bombeo={b} proyecto={valor.tipo === "proyecto"} actualizando={actualizando} onActualizar={actualizarLista} />
         ) : null
       })()}

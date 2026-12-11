@@ -21,11 +21,12 @@ import { VincularCartel } from "@/components/zomatik/vincular-cartel"
 import { usePermisos } from "@/lib/current-user"
 import { puedeCon, puedeVincularDesdePedido } from "@/lib/permisos"
 import { actualizarCopiaZomatik, crearNpSinProgramar, leerPrecioNp, type BombeoSinProgramar, type PrecioNp } from "@/lib/zomatik/np-cliente"
-import { diferenciaConLista, hoyAR, precioDeTexto, precioValido, textoPrecio } from "@/lib/zomatik/np"
+import { filasPreciosNp, hoyAR, precioDeTexto, precioValido } from "@/lib/zomatik/np"
 import { MSJ_SIN_PROGRAMAR } from "@/lib/zomatik/sin-programar"
-import { errorFibraKgM3, fibraKgM3, kgDeFibra, textoKg } from "@/lib/fibra"
-import { BOMBA_MAX_UNIDADES_NP, MSJ_FALTA_TIPO_BOMBA, bombeoDelPedido, errorBombaM3, errorBombaUnidades, m3BombeadosAlCambiar, numeroBomba, textoBombeoNp, textoNum, type PreciosItems, type TipoBomba } from "@/lib/bombeo"
+import { errorFibraKgM3, fibraKgM3, kgDeFibra } from "@/lib/fibra"
+import { BOMBA_MAX_UNIDADES_NP, MSJ_FALTA_TIPO_BOMBA, bombeoDelPedido, errorBombaM3, errorBombaUnidades, m3BombeadosAlCambiar, numeroBomba, textoBombeoNp, type PreciosItems, type TipoBomba } from "@/lib/bombeo"
 import { LineaBombeo } from "@/components/zomatik/np-bloque"
+import { BloquePreciosNp, type FilaPrecioEditable } from "@/components/zomatik/precios-np"
 import { tipoEsperado } from "@/lib/remito-aviso"
 
 type Obra = { id: string; name: string; remito_tipo?: "R" | "X" | null }
@@ -158,17 +159,11 @@ export function NpSinProgramarDialogo({
   const infoOk = conPrecio && tipo === "nueva" && !!formula && !!infoPrecio && !infoPrecio.sinMigracion && infoPrecio.activo !== false
   const bombeoVa = infoOk && !!preciosItems && !!bombeoNp && !errBombas && !errBombaM3 && !!bombeo?.plantas.includes(planta) && !!infoPrecio?.bombeo && (bombaTipo !== "pluma" || !!infoPrecio.bombeo.pluma)
   const kgM3 = errFibra ? 0 : fibraKgM3(fibra)
-  type Fila = { clave: "hormigon" | "bombeo_m3" | "bomba" | "fibra_kg"; etiqueta: string; cantidad: string; lista: number | null; por: string; valor: string; set: (v: string) => void }
-  const filas: Fila[] = !infoOk ? [] : [
-    { clave: "hormigon", etiqueta: `Hormigón ${form?.code || ""}`, cantidad: `${m3t(m3n || 0)} m³`, lista: precioValido(infoPrecio!.precio_lista) ? infoPrecio!.precio_lista : null, por: "/m³", valor: precioH, set: setPrecioH },
-    ...(bombeoVa && bombeoNp!.m3 > 0 ? [{ clave: "bombeo_m3" as const, etiqueta: "m³ bombeados", cantidad: `${textoNum(bombeoNp!.m3)} m³`, lista: infoPrecio!.bombeo!.m3.precio, por: "/m³", valor: precioM3b, set: setPrecioM3b }] : []),
-    ...(bombeoVa && (bombaTipo === "pluma" ? bombeoNp!.pluma : bombeoNp!.unidades) > 0 ? [{
-      clave: "bomba" as const, etiqueta: bombaTipo === "pluma" ? "Bomba pluma" : "Bomba de arrastre", cantidad: textoNum(bombaTipo === "pluma" ? bombeoNp!.pluma : bombeoNp!.unidades),
-      lista: (bombaTipo === "pluma" ? infoPrecio!.bombeo!.pluma! : infoPrecio!.bombeo!.arrastre).precio, por: " c/u", valor: precioBomba, set: setPrecioBomba,
-    }] : []),
-    ...(preciosItems && infoPrecio!.fibra && kgM3 > 0 && m3n > 0 ? [{ clave: "fibra_kg" as const, etiqueta: infoPrecio!.fibra.nombre || "Fibra", cantidad: `${textoKg(kgDeFibra(kgM3, m3n))} kg`, lista: infoPrecio!.fibra.precio_kg, por: "/kg", valor: precioFibra, set: setPrecioFibra }] : []),
-  ]
-  const precioDe = (f: Fila) => (f.valor.trim() ? precioDeTexto(f.valor) : null)
+  const valores = { hormigon: [precioH, setPrecioH], bombeo_m3: [precioM3b, setPrecioM3b], bomba: [precioBomba, setPrecioBomba], fibra_kg: [precioFibra, setPrecioFibra] } as const
+  const filas: FilaPrecioEditable[] = !infoOk ? [] : filasPreciosNp({
+    info: infoPrecio!, bombeo: bombeoVa ? bombeoNp : null, bombaTipo, kgFibra: preciosItems && kgM3 > 0 && m3n > 0 ? kgDeFibra(kgM3, m3n) : 0, m3: m3n, formula: form?.code || "",
+  }).map((f) => ({ ...f, valor: valores[f.clave][0], set: valores[f.clave][1] }))
+  const precioDe = (f: FilaPrecioEditable) => (f.valor.trim() ? precioDeTexto(f.valor) : null)
   const preciosMal = filas.some((f) => f.valor.trim() && !precioValido(precioDe(f)))
   const listo = !!planta && !!cliente && !!formula && m3n > 0 && !!remito && (tipo === "nueva" || !!proyecto) && !errFibra && !faltaVincular.length && !preciosMal
     && (!conBombeo || (!!bombaTipo && !errBombas && !errBombaM3))
@@ -371,34 +366,7 @@ export function NpSinProgramarDialogo({
             )}
             {errFibra && <p className="text-[12px] text-red-700">{errFibra}</p>}
             {/* Precios de la NP (spec 2026-12-09-np-sp-precio-items, 6.1): uno por renglón que va a la NP */}
-            {filas.length > 0 && (
-              <div className="space-y-1 rounded border px-2 py-1.5 text-[12px]">
-                <div className="flex items-center gap-2">
-                  <span className="font-medium">Precios de la NP (sin IVA)</span>
-                  <span className="text-muted-foreground">· vacío = el de la lista</span>
-                  <button type="button" disabled={actualizando} className="ml-auto rounded border px-2 py-0.5 text-[11px] hover:bg-muted/50" onClick={actualizarLista}>
-                    {actualizando ? "Actualizando…" : "Actualizar lista"}
-                  </button>
-                </div>
-                {filas.map((f) => {
-                  const p = precioDe(f)
-                  const dif = diferenciaConLista(p, f.lista)
-                  const lejos = precioValido(p) && precioValido(f.lista) && Math.abs(p - f.lista) / f.lista > 0.25
-                  return (
-                    <div key={f.clave} className="flex flex-wrap items-center gap-2">
-                      <span className="w-36 truncate">{f.etiqueta}</span>
-                      <span className="w-20 tabular-nums text-muted-foreground">{f.cantidad}</span>
-                      {f.lista !== null
-                        ? <span className="w-36 tabular-nums text-muted-foreground">lista $ {textoPrecio(f.lista)}{f.por}</span>
-                        : <span className={cn("w-36", precioValido(p) ? "text-muted-foreground" : "text-amber-700")}>{f.clave === "hormigon" && infoPrecio?.aviso ? infoPrecio.aviso : "no está en la lista: poné uno o la NP no sale"}</span>}
-                      <span className="flex items-center gap-1">$ <Input className="h-7 w-28" inputMode="decimal" value={f.valor} onChange={(e) => f.set(e.target.value)} placeholder="sin IVA" /></span>
-                      {f.valor.trim() && !precioValido(p) && <span className="text-red-700">El precio no se entiende.</span>}
-                      {dif && <span className={lejos ? "text-amber-700" : "text-muted-foreground"}>{dif}</span>}
-                    </div>
-                  )
-                })}
-              </div>
-            )}
+            <BloquePreciosNp filas={filas} avisoHormigon={infoPrecio?.aviso} actualizando={actualizando} onActualizar={actualizarLista} />
             <div className="space-y-1">
               <Label>Observaciones</Label>
               <Input value={obs} maxLength={500} onChange={(e) => setObs(e.target.value)} />
