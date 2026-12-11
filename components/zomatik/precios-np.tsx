@@ -57,12 +57,38 @@ export function BloquePreciosNp({ filas, avisoHormigon, actualizando, onActualiz
 /**
  * Los precios por renglón cuando ya salió una NP nueva del pedido (D3 de 2026-12-11): una línea gris, sin inputs.
  * «Precios en la NP: m³ bombeados $ … · Bomba pluma de la lista · ya están en la NP (para cambiarlos, en Zomatik)».
+ * La bomba guardada solo cuenta si es del tipo de bomba de ahora (D2). Un renglón sin precio a mano ni de lista: el
+ * aviso ámbar de siempre (sin eso la NP no sale), con «Actualizar».
  */
-export function LineaPreciosEnNp({ filas, puestos }: { filas: FilaPrecioNp[]; puestos: { bombeo_m3: number | null; bomba: number | null; fibra_kg: number | null } }) {
-  const partes = filas.filter((f) => f.clave !== "hormigon").map((f) => {
-    const v = puestos[f.clave as "bombeo_m3" | "bomba" | "fibra_kg"]
-    return `${f.etiqueta} ${precioValido(v) ? `$ ${textoPrecio(v)}` : "de la lista"}`
+export function LineaPreciosEnNp({ filas, puestos, bombaTipo, nombres, actualizando, onActualizar }: {
+  filas: FilaPrecioNp[]
+  puestos: { bombeo_m3: number | null; bomba: number | null; bomba_tipo?: string | null; fibra_kg: number | null }
+  /** El tipo de bomba del pedido ahora. */
+  bombaTipo: string | null
+  /** El nombre del artículo de cada renglón en Zomatik (para el aviso). */
+  nombres?: Partial<Record<"bombeo_m3" | "bomba" | "fibra_kg", string>>
+  actualizando: boolean
+  onActualizar: () => void
+}) {
+  const puesto = (k: "bombeo_m3" | "bomba" | "fibra_kg") => (k === "bomba" && puestos.bomba_tipo !== bombaTipo ? null : puestos[k])
+  const renglones = filas.filter((f) => f.clave !== "hormigon").map((f) => {
+    const k = f.clave as "bombeo_m3" | "bomba" | "fibra_kg"
+    return { f, k, v: puesto(k) }
   })
-  if (!partes.length) return null
-  return <p className="text-xs text-muted-foreground">Precios en la NP: {partes.join(" · ")} · ya están en la NP (para cambiarlos, en Zomatik)</p>
+  const partes = renglones.filter((x) => precioValido(x.v) || x.f.lista !== null).map((x) => `${x.f.etiqueta} ${precioValido(x.v) ? `$ ${textoPrecio(x.v)}` : "de la lista"}`)
+  const sinPrecio = renglones.filter((x) => !precioValido(x.v) && x.f.lista === null).map((x) => nombres?.[x.k] || x.f.etiqueta)
+  if (!partes.length && !sinPrecio.length) return null
+  return (
+    <>
+      {partes.length > 0 && <p className="text-xs text-muted-foreground">Precios en la NP: {partes.join(" · ")} · ya están en la NP (para cambiarlos, en Zomatik)</p>}
+      {sinPrecio.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-amber-700">{sinPrecio.join(" y ")} no {sinPrecio.length === 1 ? "tiene" : "tienen"} precio en la lista. En Zomatik, en su ficha, poné «Exportar en Lista de Precios: Sí» y tocá «Actualizar». Sin eso la NP no sale.</span>
+          <button type="button" disabled={actualizando} className="rounded border px-2 py-0.5 text-xs text-foreground hover:bg-muted/50" onClick={onActualizar}>
+            {actualizando ? "Actualizando…" : "Actualizar"}
+          </button>
+        </div>
+      )}
+    </>
+  )
 }

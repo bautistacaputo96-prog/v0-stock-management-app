@@ -663,8 +663,11 @@ export function preciosItemsDelCuerpo(body: unknown, conPermiso: boolean): Preci
   }
   return out
 }
+
 /** Sin la migración de los precios por renglón del pedido (D10 de 2026-12-11-pedido-precio-items). Sin montos. */
 export const MSJ_SIN_MIGRACION_ITEMS_PEDIDO = "Falta la migración de precios por renglón: la NP sale con la lista."
+/** La base no guardó los precios por renglón del pedido (el pedido sí se guarda). El motivo es de la base, sin montos. */
+export const msjPreciosItemsNoGuardados = (motivo: string | null | undefined) => `No se guardaron los precios de la NP: ${motivo || "probá de nuevo"}.`
 
 // ── Precios por renglón en el pedido (docs/specs/2026-12-11-pedido-precio-items.md) ──
 

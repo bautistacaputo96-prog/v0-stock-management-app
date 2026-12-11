@@ -29,7 +29,7 @@ import {
   AJUSTE_EN_CURSO, EDICION_ABIERTA, MIN_JUNTAR_EDICION, MSJ_EDICION_CANCELADO, MSJ_EDICION_YA_NO_HACE_FALTA, MSJ_NP_AJUSTANDOSE, ORIGEN_FINALIZAR, ORIGEN_PEDIDO, PASO_NP_SIN_USO, TOL_AJUSTE,
   edicionFija, marcaEdicion, msjEdicionPendiente, npEditable, objetivoEdicion, type EntradaEdicion, type UsoAjuste,
 } from "@/lib/zomatik/ajuste"
-import { MSJ_PRECIO_BLOQUEADO, MSJ_SIN_MIGRACION_ITEMS_PEDIDO, itemsBloqueados, precioBloqueado, precioValido, textoPrecio } from "@/lib/zomatik/np"
+import { MSJ_PRECIO_BLOQUEADO, MSJ_SIN_MIGRACION_ITEMS_PEDIDO, itemsBloqueados, msjPreciosItemsNoGuardados, precioBloqueado, precioValido, textoPrecio } from "@/lib/zomatik/np"
 import { MAX_ESPERA_AUTORIZAR, MSJ_NI_AUTORIZAR_NI_REMITO, intentosAutorizar, msjNiAutorizarNiRemito } from "@/lib/zomatik/np"
 import { msjResumenSaldo, msjUsaEquivalente, npsParaUsar } from "@/lib/zomatik/np"
 import { equivalentesDe, formulasEquivalentes, type FormulaEquiv } from "@/lib/zomatik/saldo-cliente"
@@ -1438,8 +1438,10 @@ async function precioAlSincronizar(sb: SB, ped: PedidoDB, el: EleccionDB, propia
     if (conItems && puede) {
       const g = (await hayPreciosItemsPedido(sb))
         ? await guardarPreciosItems(sb, { pedidoId: ped.id, items: items!, remito: await remito(), usuario, ...(await itemsQueVanDelPedido(sb, ped, planta)) }, log)
-        : { sinMigracion: true, bloqueado: false }
+        : { ok: false, sinMigracion: true, bloqueado: false, error: undefined }
       if (g.sinMigracion) avisos.push(MSJ_SIN_MIGRACION_ITEMS_PEDIDO)
+      // La base no los guardó (un valor fuera de rango, falta el tipo de la bomba): se avisa, el pedido sigue
+      else if (!g.ok) avisos.push(msjPreciosItemsNoGuardados(g.error))
       if (g.bloqueado && !avisos.includes(MSJ_PRECIO_BLOQUEADO)) avisos.push(MSJ_PRECIO_BLOQUEADO)
     }
     return avisos

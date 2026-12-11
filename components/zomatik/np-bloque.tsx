@@ -800,7 +800,16 @@ export function NpBloque({
           placeholderLista
         />
       ) : puedePrecio && usable && valor.tipo !== "saldo" && <LineaPrecio info={infoPrecio!} valor={valor} precio={precio!} onPrecio={onPrecio!} editable={editable} lista={precioLista} actualizando={actualizando} onActualizar={actualizarLista} aviso={avisoActualizar} />}
-      {itemsBloq && puestos && <LineaPreciosEnNp filas={filasItems} puestos={puestos} />}
+      {itemsBloq && puestos && (
+        <LineaPreciosEnNp
+          filas={filasItems}
+          puestos={puestos}
+          bombaTipo={bombaTipoPed}
+          nombres={{ bombeo_m3: infoPrecio?.bombeo?.m3.nombre, bomba: (bombaTipoPed === "pluma" ? infoPrecio?.bombeo?.pluma : infoPrecio?.bombeo?.arrastre)?.nombre, fibra_kg: infoPrecio?.fibra?.nombre }}
+          actualizando={actualizando}
+          onActualizar={actualizarLista}
+        />
+      )}
       {/* La NP ya está hecha sin la fibra del pedido (spec 2026-11-25): a la vista de quien programa */}
       <FibraNpAviso estado={estado} kgM3={fibraKgM3 ?? 0} />
       {!conBloque && !itemsBloq && puedePrecio && usable && infoPrecio!.fibra && fibraValida(fibraKgM3 ?? 0) && valor.tipo !== "saldo" && (
