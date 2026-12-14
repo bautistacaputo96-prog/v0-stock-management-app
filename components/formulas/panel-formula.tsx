@@ -16,6 +16,10 @@ import { useToast } from "@/hooks/use-toast"
 import { logActivity } from "@/lib/activity-log"
 import { cn } from "@/lib/utils"
 import { cantidadPorM3 } from "@/lib/carga/receta"
+import { usePermisos } from "@/lib/current-user"
+import { puedeVincularFormula, puedeVincularOtraPlanta } from "@/lib/permisos"
+import { otraPlantaDelArticulo } from "@/lib/zomatik/vinculos"
+import { VincularCartel } from "@/components/zomatik/vincular-cartel"
 import {
   celda, codigoEnPlanta, existeEnPlanta, leerCodigo, materialesEnPlanta, ordenarMateriales,
   type FormulaTabla, type RecetaContraFormula,
@@ -36,7 +40,7 @@ const fecha = (s: string | null | undefined, f = "dd/MM/yy") => {
 }
 
 export function PanelFormula({
-  formula, planta, plantas, usos, receta, puedeEditar, puedeCopiar, puedeBorrar, onEditar, onBorrar, onCerrar,
+  formula, planta, plantas, usos, receta, puedeEditar, puedeCopiar, puedeBorrar, onEditar, onBorrar, onCerrar, onVinculado,
 }: {
   formula: FormulaPanel
   planta: Planta | null
@@ -50,8 +54,16 @@ export function PanelFormula({
   onEditar: () => void
   onBorrar: () => void
   onCerrar: () => void
+  /** Se vinculó el artículo de Zomatik desde el panel (para recargar la tabla) */
+  onVinculado?: () => void
 }) {
   const [historial, setHistorial] = useState(false)
+  // Vincular el artículo de Zomatik (10/12/2026, docs/specs/2026-12-10-formula-sin-articulo.md, C.2). Cambiar o quitar uno
+  // hecho sigue siendo de Vínculos (gerencial)
+  const { usuario } = usePermisos()
+  const { toast } = useToast()
+  const [vincular, setVincular] = useState(false)
+  const otraPlanta = formula.zomatik_articulo_codigo && formula.zomatik_articulo_nombre ? otraPlantaDelArticulo(formula.zomatik_articulo_nombre, planta?.name || "") : null
   const [copiar, setCopiar] = useState(false)
   const leido = leerCodigo(formula.code)
   const otras = plantas.filter((p) => p.id !== formula.plant_id)
@@ -114,10 +126,18 @@ export function PanelFormula({
           {formula.zomatik_articulo_codigo ? (
             <p className="flex items-start gap-1">
               <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
-              <span>{formula.zomatik_articulo_codigo}{formula.zomatik_articulo_nombre ? ` · ${formula.zomatik_articulo_nombre}` : ""}</span>
+              <span>
+                {formula.zomatik_articulo_codigo}{formula.zomatik_articulo_nombre ? ` · ${formula.zomatik_articulo_nombre}` : ""}
+                {otraPlanta && <span className="ml-1 rounded bg-amber-50 px-1 text-[10px] text-amber-800">artículo de {otraPlanta}</span>}
+              </span>
             </p>
           ) : (
-            <p className="text-muted-foreground">Sin vincular</p>
+            <p className="flex items-center gap-2 text-muted-foreground">
+              Sin vincular
+              {puedeVincularFormula(usuario) && (
+                <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" onClick={() => setVincular(true)}>Vincular</Button>
+              )}
+            </p>
           )}
         </section>
 
@@ -145,6 +165,24 @@ export function PanelFormula({
 
       {historial && <HistorialDialog formula={formula} onClose={() => setHistorial(false)} />}
       {copiar && <CopiarDialog formula={formula} origen={planta} destinos={otras} onClose={() => setCopiar(false)} />}
+      {vincular && (
+        <VincularCartel
+          open
+          desde="formulas"
+          clientId={null}
+          formulaId={formula.id}
+          plantId={formula.plant_id}
+          alTerminar="nada"
+          puedeOtraPlanta={puedeVincularOtraPlanta(usuario)}
+          onVinculado={(_tipo, _codigo, _nombre, hecho, n = 0) => {
+            setVincular(false)
+            onVinculado?.()
+            if (!hecho) return
+            toast({ title: n === 1 ? "Vinculada. 1 pedido que esperaba sale en los próximos 10 minutos." : n > 1 ? `Vinculada. ${n} pedidos que esperaban salen en los próximos 10 minutos.` : "Vinculada." })
+          }}
+          onCerrar={() => setVincular(false)}
+        />
+      )}
     </aside>
   )
 }

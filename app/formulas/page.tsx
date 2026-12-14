@@ -69,6 +69,8 @@ function FormulasContenido() {
   const [piedra, setPiedra] = useState<string | null>(null)
   const [metodo, setMetodo] = useState<"B" | "C" | null>(null)
   const [soloUsadas, setSoloUsadas] = useState(false)
+  // Sin artículo de Zomatik (10/12/2026, docs/specs/2026-12-10-formula-sin-articulo.md): la NP no sale hasta vincular
+  const [sinArticulo, setSinArticulo] = useState(false)
   const [orden, setOrden] = useState<Orden>({ col: "code", asc: true })
   const [elegida, setElegida] = useState<string | null>(null)
   const [editar, setEditar] = useState<FormulaPanel | null>(null)
@@ -147,9 +149,10 @@ function FormulasContenido() {
 
   const matriz = useMemo(() => armarMatriz(formulas, materials, usos), [formulas, materials, usos])
   const filas = useMemo(
-    () => ordenar(filtrar(matriz.filas, { texto, resistencia, piedra, metodo, soloUsadas }), orden),
-    [matriz, texto, resistencia, piedra, metodo, soloUsadas, orden],
+    () => ordenar(filtrar(matriz.filas, { texto, resistencia, piedra, metodo, soloUsadas, sinArticulo }), orden),
+    [matriz, texto, resistencia, piedra, metodo, soloUsadas, sinArticulo, orden],
   )
+  const nSinArticulo = matriz.filas.filter((r) => r.sinArticulo).length
   const piedras = useMemo(() => [...new Set(matriz.columnas.map(piedraDe).filter((x): x is string => !!x))], [matriz])
   const conResistencia = useMemo(() => new Set(matriz.filas.map((r) => r.leido.resistencia)), [matriz])
   const hayOtras = matriz.filas.some((r) => !r.leido.resistencia || !RESISTENCIAS.includes(r.leido.resistencia))
@@ -225,6 +228,11 @@ function FormulasContenido() {
         <Chip activo={metodo === "C"} onClick={() => setMetodo(metodo === "C" ? null : "C")} title="Común (canaleta)">C</Chip>
         <span className="mx-1 h-4 w-px bg-border" />
         <Chip activo={soloUsadas} onClick={() => setSoloUsadas(!soloUsadas)}>Solo usadas en {DIAS_USO} días</Chip>
+        {(nSinArticulo > 0 || sinArticulo) && (
+          <Chip activo={sinArticulo} onClick={() => setSinArticulo(!sinArticulo)} title="Sin artículo de Zomatik la NP no sale: se vincula en el panel de la fórmula">
+            Sin artículo Zomatik ({nSinArticulo})
+          </Chip>
+        )}
         <span className="ml-auto text-[11px] text-muted-foreground">
           {filas.length === matriz.filas.length ? `${filas.length} fórmulas` : `${filas.length} de ${matriz.filas.length}`}
         </span>
@@ -291,6 +299,7 @@ function FormulasContenido() {
             puedeEditar={puede("formulas", "editar")}
             puedeCopiar={puede("formulas", "cargar")}
             puedeBorrar={puede("formulas", "borrar")}
+            onVinculado={recargar}
             onEditar={() => setEditar(formulaElegida)}
             onBorrar={() => setBorrar(formulaElegida)}
             onCerrar={() => setElegida(null)}

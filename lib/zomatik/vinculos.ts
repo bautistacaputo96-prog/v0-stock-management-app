@@ -465,6 +465,12 @@ export function otraPlantaDelArticulo(nombreArticulo: string, plantaNombre: stri
   return pa && suf && pa !== suf ? NOMBRE_SUFIJO[pa] : null
 }
 
+/** La otra planta (para buscar el par «(CAN)» de una fórmula de Hudson y al revés); null si la planta no lleva sufijo. */
+function otraPlantaDe(planta: string): string | null {
+  const suf = sufijoPlanta(planta)
+  return suf === "(HUD)" ? NOMBRE_SUFIJO["(CAN)"] : suf === "(CAN)" ? NOMBRE_SUFIJO["(HUD)"] : null
+}
+
 const unir = (xs: string[]) => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} y ${xs[xs.length - 1]}`)
 
 /**
@@ -477,6 +483,12 @@ export function sugerenciasArticulo(formula: FormulaNuestra, plantaNombre: strin
   const arts = articulos.filter(deHormigon)
   const f: FormulaNuestra = { ...formula, planta: plantaNombre || formula.planta }
   const iguales = new Set([clave(f.name), ...(f.code ? [clave(f.code)] : []), ...variantesFormula(f), ...(f.code ? variantesFormula({ ...f, name: f.code }) : [])])
+  // El mismo nombre con el sufijo de la otra planta (10/12/2026, docs/specs/2026-12-10-formula-sin-articulo.md): «H30-612-10
+  // C (HUD)» ↔ «H30-612-10 C (CAN)», con las mismas reglas (6/12 → 612, GUN, PELQUE). Va justo después del nombre igual
+  const otraNombre = otraPlantaDe(f.planta)
+  const igualesOtra = otraNombre
+    ? new Set([...variantesFormula({ ...f, planta: otraNombre }), ...(f.code ? variantesFormula({ ...f, name: f.code, planta: otraNombre }) : [])])
+    : new Set<string>()
   const p = interpretarNombre(f.code || f.name) || interpretarNombre(f.name)
   const tf = tokensFormula(f.code || f.name)
   const salida = (a: ArticuloSug, motivo: string): SugerenciaArticulo => ({
@@ -487,6 +499,10 @@ export function sugerenciasArticulo(formula: FormulaNuestra, plantaNombre: strin
     const otra = otraPlantaDelArticulo(a.nombre, plantaNombre) ? 1 : 0
     if (iguales.has(clave(a.nombre))) {
       filas.push({ s: salida(a, "nombre igual"), k: [0, otra, 0, 0, 0, 0, a.codigo_sistema ? 0 : 1] })
+      continue
+    }
+    if (otra && igualesOtra.has(clave(a.nombre))) {
+      filas.push({ s: salida(a, `mismo hormigón, artículo de ${otraPlantaDelArticulo(a.nombre, plantaNombre)}`), k: [0, 1, 0, 0, 0, 0, a.codigo_sistema ? 0 : 1] })
       continue
     }
     if (p) {
@@ -528,11 +544,13 @@ export function sugerenciasArticulo(formula: FormulaNuestra, plantaNombre: strin
 /**
  * Regla de la decisión 6: ¿se puede vincular desde el pedido? null = sí; si no, el texto del error. Lo demás (que ya
  * sea de otro, que alguien lo haya vinculado en el medio) lo controla el servidor contra la base.
+ * `permitirOtraPlanta` (10/12/2026): el artículo de la otra planta pasa (quien corrige pedidos o un gerencial, con la
+ * confirmación). Los servicios y los sin código de sistema siguen bloqueados.
  */
 export function controlVinculoPedido(
   o:
     | { tipo: "cliente"; cuitNuestro: string | null | undefined; zomatik: { razon_social: string; cuit?: string | null; estado?: string | null } }
-    | { tipo: "formula"; plantaNombre: string; articulo: { nombre: string; linea?: string | null; codigo_sistema?: number | null } },
+    | { tipo: "formula"; plantaNombre: string; articulo: { nombre: string; linea?: string | null; codigo_sistema?: number | null }; permitirOtraPlanta?: boolean },
 ): string | null {
   if (o.tipo === "cliente") {
     if (esGenerico(o.zomatik.razon_social)) return "Es un cliente genérico de Zomatik: no se vincula."
@@ -543,7 +561,7 @@ export function controlVinculoPedido(
   }
   if (!deHormigon({ codigo: 0, nombre: o.articulo.nombre, linea: o.articulo.linea })) return "Es un servicio, no un hormigón: no se vincula con una fórmula."
   const otra = otraPlantaDelArticulo(o.articulo.nombre, o.plantaNombre)
-  if (otra) return `Es un artículo de ${otra}: desde el pedido no se vincula.`
+  if (otra && !o.permitirOtraPlanta) return `Es un artículo de ${otra}: desde el pedido no se vincula.`
   if (!o.articulo.codigo_sistema) return "Ese artículo no tiene código de sistema en Zomatik: no se puede usar en la NP."
   return null
 }

@@ -84,6 +84,14 @@ export function esFaltaDeVinculo(mensaje: string | null | undefined): boolean {
   return m.startsWith(MSJ_SIN_CLIENTE) || m.startsWith(MSJ_SIN_ARTICULO)
 }
 
+/**
+ * NP «esperando vínculo» (10/12/2026, docs/specs/2026-12-10-formula-sin-articulo.md, decisión 3): no es un estado de la
+ * base, es la NP en "error" porque falta vincular el cliente o la fórmula. Sale sola cuando alguien vincula.
+ */
+export function esperandoVinculo(np: { estado: string; mensaje?: string | null }): boolean {
+  return np.estado === "error" && esFaltaDeVinculo(np.mensaje)
+}
+
 // ---------------------------------------------------------------------------
 // Estados
 // ---------------------------------------------------------------------------
