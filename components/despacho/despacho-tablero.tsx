@@ -63,6 +63,16 @@ const CLAVE_VISTOS = "rebucret_despacho_gps_afuera"
 const inicioDia = (d: Date) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x }
 const leer = (k: string) => { try { return window.localStorage.getItem(k) } catch { return null } }
 const guardar = (k: string, v: string) => { try { window.localStorage.setItem(k, v) } catch { /* sin almacenamiento */ } }
+/** `?dia=AAAA-MM-DD` del link (p. ej. «Cargar viajes» de Programación): el día, si es una fecha válida; si no, null. */
+const diaDelLink = (): Date | null => {
+  try {
+    const v = new URLSearchParams(window.location.search).get("dia") || ""
+    const m = v.match(/^(\d{4})-(\d{2})-(\d{2})$/)
+    if (!m) return null
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+    return d.getFullYear() === Number(m[1]) && d.getMonth() === Number(m[2]) - 1 && d.getDate() === Number(m[3]) ? d : null
+  } catch { return null }
+}
 
 type Tab = "viajes" | "camiones" | "pedidos"
 
@@ -75,7 +85,7 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
   const puedeHumedad = puede("materia_prima", "cargar")
 
   const [planta, setPlanta] = useState(plants[0]?.id || "")
-  const [dia, setDia] = useState(() => new Date())
+  const [dia, setDia] = useState(() => diaDelLink() || new Date())
   const [ahora, setAhora] = useState(() => Date.now())
   const [angosta, setAngosta] = useState(false)
   const [tab, setTab] = useState<Tab>("viajes")
@@ -153,8 +163,11 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
   const plantaObj = plants.find((p) => p.id === planta) || { id: planta, name: "Planta" }
   const otraPlanta = plants.find((p) => p.id !== planta) || null
 
-  // Planta recordada en el equipo
+  // Planta recordada en el equipo; `?planta=` del link (Programación, 14/12) gana si es una de las plantas de la pantalla
   useEffect(() => {
+    let q: string | null = null
+    try { q = new URLSearchParams(window.location.search).get("planta") } catch { /* sin URL */ }
+    if (q && plants.some((p) => p.id === q)) { setPlanta(q); return }
     const g = leer(CLAVE_PLANTA)
     if (g && plants.some((p) => p.id === g)) setPlanta(g)
   }, [plants])

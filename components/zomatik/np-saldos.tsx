@@ -7,25 +7,33 @@
  *   - Devolver el saldo: sin despachos se vacía en Zomatik; con despachos hace falta una devolución (DEVOL) a mano.
  * Arriba, «NP sin programar» (08/12, docs/specs/2026-12-08-np-sin-programar.md, 6.2): las NP generadas sin pedido, en
  * cualquier estado, hasta que se usen o se devuelvan (Programar, Generar ahora, Anular, Devolver el saldo).
+ * Presentación (14/12, docs/specs/2026-12-14-programacion-filas-zomatik.md): la fila común de `fila-saldo.tsx`, con un
+ * botón a la vista y el resto en «⋯» (mismas condiciones y handlers de antes).
  */
 import { useCallback, useEffect, useState } from "react"
+import { FileClock, FilePlus2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { cn } from "@/lib/utils"
 import { linkNp } from "@/lib/zomatik/web"
 import { accionNpSinProgramar, cargarNpSaldos, decidirSaldoNp, revisarNp, type NpSaldo, type NpSinProgramar } from "@/lib/zomatik/np-cliente"
-import { MSJ_SIN_PROGRAMAR, textoBombeoLista } from "@/lib/zomatik/sin-programar"
+import { MSJ_SIN_PROGRAMAR, diasSinProgramar, textoBombeoLista } from "@/lib/zomatik/sin-programar"
 import { Input } from "@/components/ui/input"
 import { usePermisos } from "@/lib/current-user"
+import { FilaSaldo, SeccionSaldo, m3t, numeroCortoNp, type AccionFila, type Tono } from "@/components/zomatik/fila-saldo"
 
-const m3t = (n: number) => n.toLocaleString("es-AR", { maximumFractionDigits: 1 })
 const dia = (s: string | null) => (s ? new Date(s.length === 10 ? `${s}T12:00:00Z` : s).toLocaleDateString("es-AR", { day: "2-digit", month: "2-digit", timeZone: "America/Argentina/Buenos_Aires" }) : "—")
 const hace = (s: string | null) => {
   if (!s) return ""
   const d = Math.floor((Date.now() - Date.parse(s)) / 86400_000)
   return d <= 0 ? "hoy" : d === 1 ? "hace 1 día" : `hace ${d} días`
 }
+const haceDias = (n: number) => (n === 0 ? "hoy" : n === 1 ? "hace 1 día" : `hace ${n} días`)
+/** m³ usados sobre el total, en % (para la barra). */
+const usadoPct = (x: { m3: number; libre: number }) => (Number(x.m3) > 0 ? ((Number(x.m3) - Number(x.libre)) / Number(x.m3)) * 100 : 0)
 
-export function NpSaldos({ visible, puedeCargar, plantId, onReprogramar, recargarCon, sinProgramar, onProgramar, onCambioSinProgramar }: {
+/** Lo que muestra el resumen de arriba de Programación (con el mismo filtro de planta que las secciones). */
+export type ResumenNp = { sinProgramar: number; sinProgramarLibres: number; conSaldo: number; conSaldoM3: number }
+
+export function NpSaldos({ visible, puedeCargar, plantId, onReprogramar, recargarCon, sinProgramar, onProgramar, onCambioSinProgramar, onResumen }: {
   /** Alguna planta con la llave prendida */
   visible: boolean
   puedeCargar: boolean
@@ -39,6 +47,8 @@ export function NpSaldos({ visible, puedeCargar, plantId, onReprogramar, recarga
   onProgramar?: (np: NpSinProgramar) => void
   /** Se anuló, se mandó a generar o a devolver una NP sin programar (para volver a leer). */
   onCambioSinProgramar?: () => void
+  /** Cuántas hay y cuántos m³ (para el resumen de arriba). */
+  onResumen?: (r: ResumenNp) => void
 }) {
   const [nps, setNps] = useState<NpSaldo[] | null>(null)
   const [trabajando, setTrabajando] = useState<string | null>(null)
@@ -51,9 +61,17 @@ export function NpSaldos({ visible, puedeCargar, plantId, onReprogramar, recarga
   useEffect(() => {
     if (visible) cargar()
   }, [visible, cargar, recargarCon])
-  if (!visible) return null
   const lista = (nps || []).filter((x) => plantId === "all" || !x.plant_id || x.plant_id === plantId)
   const sp = (sinProgramar || []).filter((x) => plantId === "all" || !x.plant_id || x.plant_id === plantId)
+  // Resumen de arriba: N sin programar · m³ libres de las que están en Zomatik; N con saldo · m³ libres
+  const rSp = visible ? sp.length : 0
+  const rSpLibres = visible ? sp.reduce((t, x) => t + (x.estado === "ok" ? Number(x.libre) || 0 : 0), 0) : 0
+  const rCs = visible ? lista.length : 0
+  const rCsM3 = visible ? lista.reduce((t, x) => t + (Number(x.libre) || 0), 0) : 0
+  useEffect(() => {
+    onResumen?.({ sinProgramar: rSp, sinProgramarLibres: rSpLibres, conSaldo: rCs, conSaldoM3: rCsM3 })
+  }, [onResumen, rSp, rSpLibres, rCs, rCsM3])
+  if (!visible) return null
   if (!lista.length && !sp.length) return null
 
   async function decidir(x: NpSaldo, d: "devolver" | "cerrada") {
@@ -86,107 +104,126 @@ export function NpSaldos({ visible, puedeCargar, plantId, onReprogramar, recarga
     onCambioSinProgramar?.()
   }
 
-  const estadoSp = (x: NpSinProgramar) =>
-    x.estado === "ok" ? (x.saldo_decision === "devolver" ? ["Devolver", "bg-red-50 text-red-700"] : ["Lista", "bg-emerald-50 text-emerald-800"])
-    : x.estado === "error" ? ["Con error", "bg-red-50 text-red-700"]
-    : x.estado === "revisar" ? ["Revisar", "bg-red-50 text-red-700"]
-    : ["Generando", "bg-sky-50 text-sky-800"]
+  const estadoSp = (x: NpSinProgramar): [string, Tono] =>
+    x.estado === "ok"
+      ? (x.saldo_decision === "devolver" ? ["Devolver", "rojo"] : x.comprometido > 0.001 ? ["Usada en parte", "azul"] : ["Lista", "verde"])
+    : x.estado === "error" ? ["Con error", "rojo"]
+    : x.estado === "revisar" ? ["Revisar", "rojo"]
+    : ["Generando", "azul"]
+
+  /** «Ya la devolví»: motivo + Confirmar, debajo de la fila (como antes, solo un gerencial). */
+  const cierre = (x: NpSaldo) =>
+    cerrando === x.id ? (
+      <div className="flex flex-wrap items-center gap-1 px-3 pb-2 sm:pl-[134px]">
+        <Input className="h-7 w-52 text-xs" placeholder="Cómo (n.º de DEVOL…)" value={motivo} onChange={(e) => setMotivo(e.target.value)} />
+        <Button size="sm" className="h-7 px-2 text-xs" disabled={!!trabajando || motivo.trim().length < 5} onClick={() => decidir(x, "cerrada")}>Confirmar</Button>
+        <Button size="sm" variant="ghost" className="h-7 px-1.5 text-xs" onClick={() => setCerrando(null)}>✕</Button>
+      </div>
+    ) : null
+  const yaLaDevolvi = (x: NpSaldo): AccionFila => ({ texto: "Ya la devolví", disabled: !!trabajando, onClick: () => { setCerrando(x.id); setMotivo("") } })
+  const verEnZomatik = (x: NpSaldo): AccionFila[] => (linkNp(x.zomatik_codigo) ? [{ texto: "Ver en Zomatik", href: linkNp(x.zomatik_codigo)!, externo: true }] : [])
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-3">
     {sp.length > 0 && (
-      <div className="rounded-md border px-3 py-2">
-        <div className="mb-1 flex items-center gap-2">
-          <h3 className="text-sm font-semibold">{MSJ_SIN_PROGRAMAR.seccion(sp.length)}</h3>
-        </div>
-        <div className="divide-y text-xs">
-          {sp.map((x) => {
-            const [txt, clase] = estadoSp(x)
-            const usada = x.estado === "ok" && x.comprometido > 0.001
-            return (
-              <div key={x.id} className="flex flex-wrap items-center gap-2 py-1">
-                <span className={cn("rounded px-1", clase)}>{txt}</span>
-                {x.numero && <span className="font-medium tabular-nums">{x.numero}</span>}
-                <span className="min-w-0 flex-1 truncate">
-                  {x.cliente || ""}{x.obra ? ` · ${x.obra}` : ""} · {x.formula || ""} ·{" "}
-                  {x.estado === "ok"
-                    ? <><b className="tabular-nums">{m3t(x.libre)} m³</b> libres de {m3t(x.m3)}{usada ? ` (${MSJ_SIN_PROGRAMAR.parte})` : ""}</>
-                    : <b className="tabular-nums">{m3t(x.m3)} m³</b>}
-                  {/* El bombeo que lleva la NP (spec 2026-12-09), sin precio */}
-                  {textoBombeoLista(x.sin_programar) ? ` · ${textoBombeoLista(x.sin_programar)}` : ""}
-                  {" "}· {MSJ_SIN_PROGRAMAR.dias(x.desde)}
-                  {x.estado === "pendiente" || x.estado === "generando" ? <span className="block text-muted-foreground">{MSJ_SIN_PROGRAMAR.generando}</span> : null}
-                  {x.estado === "error" && <span className="block text-red-700">{MSJ_SIN_PROGRAMAR.con_error(x.mensaje)}</span>}
-                  {x.estado === "revisar" && <span className="block text-red-700">{x.mensaje}</span>}
-                  {(msg[x.id] || (x.estado === "ok" && x.saldo_mensaje)) && <span className="block text-muted-foreground">{msg[x.id] || x.saldo_mensaje}</span>}
-                </span>
-                {linkNp(x.zomatik_codigo) && <a className="underline" href={linkNp(x.zomatik_codigo)!} target="_blank" rel="noreferrer">Ver en Zomatik</a>}
-                {puedeCargar && x.estado === "ok" && x.saldo_decision !== "devolver" && (
-                  <>
-                    {x.libre > 0.001 && onProgramar && <Button size="sm" className="h-6 px-2 text-[11px]" disabled={!!trabajando} onClick={() => onProgramar(x)}>{MSJ_SIN_PROGRAMAR.programar}</Button>}
-                    {!x.con_pedido_activo && <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={!!trabajando} onClick={() => decidir(x, "devolver")}>Devolver el saldo</Button>}
-                  </>
-                )}
-                {x.estado === "ok" && x.saldo_decision === "devolver" && esGerencial && (cerrando === x.id
-                  ? (
-                    <span className="flex items-center gap-1">
-                      <Input className="h-6 w-44 text-[11px]" placeholder="Cómo (n.º de DEVOL…)" value={motivo} onChange={(e) => setMotivo(e.target.value)} />
-                      <Button size="sm" className="h-6 px-2 text-[11px]" disabled={!!trabajando || motivo.trim().length < 5} onClick={() => decidir(x, "cerrada")}>Confirmar</Button>
-                      <Button size="sm" variant="ghost" className="h-6 px-1 text-[11px]" onClick={() => setCerrando(null)}>✕</Button>
-                    </span>
-                  )
-                  : <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={!!trabajando} onClick={() => { setCerrando(x.id); setMotivo("") }}>Ya la devolví</Button>)}
-                {puedeCargar && x.estado === "error" && <Button size="sm" className="h-6 px-2 text-[11px]" disabled={!!trabajando} onClick={() => accionSp(x, "generar")}>Generar ahora</Button>}
-                {puedeCargar && x.anulable && <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={!!trabajando} onClick={() => accionSp(x, "anular")}>{MSJ_SIN_PROGRAMAR.anular}</Button>}
-                {/* Para revisar (D15): un gerencial genera otra con los mismos datos o deja esta */}
-                {x.estado === "revisar" && esGerencial && (
-                  <>
-                    <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={!!trabajando} onClick={() => revisarSp(x, "otra")}>Generar otra</Button>
-                    <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={!!trabajando} onClick={() => revisarSp(x, "buena")}>Dejar esta</Button>
-                  </>
-                )}
-              </div>
-            )
-          })}
-        </div>
-      </div>
+      <SeccionSaldo id="np-sin-programar" icono={FilePlus2} tonoIcono="azul" titulo="NP sin programar" contador={sp.length} frase="esperando programarse">
+        {sp.map((x) => {
+          const [txt, tono] = estadoSp(x)
+          const ok = x.estado === "ok"
+          const usada = ok && x.comprometido > 0.001
+          const bombeo = textoBombeoLista(x.sin_programar)
+          // Las mismas condiciones de antes, una por una
+          const puedeUsar = puedeCargar && ok && x.saldo_decision !== "devolver"
+          const programar: AccionFila | null = puedeUsar && x.libre > 0.001 && onProgramar
+            ? { texto: `Programar ${m3t(x.libre)} m³`, disabled: !!trabajando, onClick: () => onProgramar(x) } : null
+          const generar: AccionFila | null = puedeCargar && x.estado === "error"
+            ? { texto: "Generar ahora", disabled: !!trabajando, onClick: () => accionSp(x, "generar") } : null
+          const principal = programar || generar
+          const menu: AccionFila[] = [
+            ...verEnZomatik(x),
+            ...(puedeUsar && !x.con_pedido_activo ? [{ texto: "Devolver el saldo", disabled: !!trabajando, onClick: () => decidir(x, "devolver") }] : []),
+            ...(puedeCargar && x.anulable ? [{ texto: MSJ_SIN_PROGRAMAR.anular, destructivo: true, disabled: !!trabajando, onClick: () => accionSp(x, "anular") }] : []),
+            ...(generar && generar !== principal ? [generar] : []),
+            // Para revisar (D15): un gerencial genera otra con los mismos datos o deja esta
+            ...(x.estado === "revisar" && esGerencial
+              ? [
+                  { texto: "Generar otra", disabled: !!trabajando, onClick: () => revisarSp(x, "otra") },
+                  { texto: "Dejar esta", disabled: !!trabajando, onClick: () => revisarSp(x, "buena") },
+                ]
+              : []),
+            ...(ok && x.saldo_decision === "devolver" && esGerencial && cerrando !== x.id ? [yaLaDevolvi(x)] : []),
+          ]
+          return (
+            <FilaSaldo
+              key={x.id}
+              estado={txt}
+              tono={tono}
+              linea={<>{x.numero ? numeroCortoNp(x.numero) : "NP"} · {dia(x.desde)}<br />{haceDias(diasSinProgramar(x.desde))}</>}
+              que={<>{x.cliente || "—"}{x.obra ? ` · ${x.obra}` : ""}</>}
+              detalle={
+                <>
+                  {[x.formula, bombeo].filter(Boolean).join(" · ")}
+                  {x.estado === "pendiente" || x.estado === "generando" ? <span className="block">{MSJ_SIN_PROGRAMAR.generando}</span> : null}
+                  {x.estado === "error" && <span className="block text-red-700 dark:text-red-400">{MSJ_SIN_PROGRAMAR.con_error(x.mensaje)}</span>}
+                  {x.estado === "revisar" && <span className="block text-red-700 dark:text-red-400">{x.mensaje}</span>}
+                  {(msg[x.id] || (ok && x.saldo_mensaje)) && <span className="block">{msg[x.id] || x.saldo_mensaje}</span>}
+                </>
+              }
+              barra={ok ? { pct: usadoPct(x), tono: x.saldo_decision === "devolver" ? "rojo" : "azul" } : null}
+              textoBarra={
+                ok
+                  ? usada
+                    ? <><b className="text-foreground">{m3t(x.comprometido)}</b> en pedidos · <b className="text-foreground">{m3t(x.libre)}</b> libres de {m3t(x.m3)} m³</>
+                    : <><b className="text-foreground">{m3t(x.libre)} m³</b> libres de {m3t(x.m3)}</>
+                  : <b className="text-foreground">{m3t(x.m3)} m³</b>
+              }
+              principal={principal}
+              menu={menu}
+              debajo={cierre(x)}
+            />
+          )
+        })}
+      </SeccionSaldo>
     )}
     {lista.length > 0 && (
-    <div className="rounded-md border px-3 py-2">
-      <div className="mb-1 flex items-center gap-2">
-        <h3 className="text-sm font-semibold">NP con saldo</h3>
-        <span className="text-xs text-muted-foreground">{lista.length} pendiente{lista.length === 1 ? "" : "s"} · quedan hasta que se reprogramen o se devuelvan</span>
-      </div>
-      <div className="divide-y text-xs">
-        {lista.map((x) => (
-          <div key={x.id} className="flex flex-wrap items-center gap-2 py-1">
-            <span className={cn("rounded px-1", x.saldo_decision === "devolver" ? "bg-red-50 text-red-700" : "bg-amber-50 text-amber-800")}>{x.saldo_decision === "devolver" ? "Devolver" : "Pendiente"}</span>
-            <span className="font-medium tabular-nums">{x.numero || "NP"}{x.traida && <span className="font-normal text-muted-foreground"> · de Zomatik</span>}</span>
-            <span className="min-w-0 flex-1 truncate">
-              {x.cliente || ""}{x.obra ? ` · ${x.obra}` : ""} · {x.formula || ""} · <b className="tabular-nums">{m3t(x.libre)} m³</b> de {m3t(x.m3)} · desde el {dia(x.pendiente_desde)} ({hace(x.pendiente_desde)})
-              {(msg[x.id] || x.saldo_mensaje) && <span className="block text-muted-foreground">{msg[x.id] || x.saldo_mensaje}</span>}
-            </span>
-            {linkNp(x.zomatik_codigo) && <a className="underline" href={linkNp(x.zomatik_codigo)!} target="_blank" rel="noreferrer">Ver en Zomatik</a>}
-            {puedeCargar && (
-              <>
-                <Button size="sm" className="h-6 px-2 text-[11px]" disabled={!!trabajando} onClick={() => onReprogramar(x)}>Reprogramar</Button>
-                {x.saldo_decision === "devolver"
-                  ? esGerencial && (cerrando === x.id
-                      ? (
-                        <span className="flex items-center gap-1">
-                          <Input className="h-6 w-44 text-[11px]" placeholder="Cómo (n.º de DEVOL…)" value={motivo} onChange={(e) => setMotivo(e.target.value)} />
-                          <Button size="sm" className="h-6 px-2 text-[11px]" disabled={!!trabajando || motivo.trim().length < 5} onClick={() => decidir(x, "cerrada")}>Confirmar</Button>
-                          <Button size="sm" variant="ghost" className="h-6 px-1 text-[11px]" onClick={() => setCerrando(null)}>✕</Button>
-                        </span>
-                      )
-                      : <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={!!trabajando} onClick={() => { setCerrando(x.id); setMotivo("") }}>Ya la devolví</Button>)
-                  : <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" disabled={!!trabajando} onClick={() => decidir(x, "devolver")}>Devolver el saldo</Button>}
-              </>
-            )}
-          </div>
-        ))}
-      </div>
-    </div>
+      <SeccionSaldo id="np-con-saldo" icono={FileClock} tonoIcono="gris" titulo="NP con saldo" contador={lista.length} frase="quedan hasta que se reprogramen o se devuelvan">
+        {lista.map((x) => {
+          const devolver = x.saldo_decision === "devolver"
+          const [txt, tono]: [string, Tono] = /factura/i.test(x.saldo_mensaje || "") ? ["Facturada", "rojo"] : devolver ? ["Devolver", "rojo"] : ["Con saldo", "gris"]
+          const menu: AccionFila[] = [
+            ...verEnZomatik(x),
+            ...(puedeCargar
+              ? devolver
+                ? (esGerencial && cerrando !== x.id ? [yaLaDevolvi(x)] : [])
+                : [{ texto: "Devolver el saldo", disabled: !!trabajando, onClick: () => decidir(x, "devolver") }]
+              : []),
+          ]
+          return (
+            <FilaSaldo
+              key={x.id}
+              estado={txt}
+              tono={tono}
+              linea={
+                <span title={`Desde el ${dia(x.pendiente_desde)}`}>
+                  {x.numero ? numeroCortoNp(x.numero) : "NP"}{x.traida && " · de Zomatik"}<br />{hace(x.pendiente_desde)}
+                </span>
+              }
+              que={<>{x.cliente || "—"}{x.obra ? ` · ${x.obra}` : ""}</>}
+              detalle={
+                <>
+                  {x.formula || ""}
+                  {(msg[x.id] || x.saldo_mensaje) && <span className="block">{msg[x.id] || x.saldo_mensaje}</span>}
+                </>
+              }
+              barra={{ pct: usadoPct(x), tono: devolver ? "rojo" : "gris" }}
+              textoBarra={<><b className="text-foreground">{m3t(x.libre)} m³</b> libres de {m3t(x.m3)}</>}
+              principal={puedeCargar ? { texto: "Reprogramar", disabled: !!trabajando, onClick: () => onReprogramar(x) } : null}
+              menu={menu}
+              debajo={puedeCargar && devolver && esGerencial ? cierre(x) : null}
+            />
+          )
+        })}
+      </SeccionSaldo>
     )}
     </div>
   )
