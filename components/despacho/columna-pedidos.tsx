@@ -15,7 +15,7 @@ import { Buscador, coincide } from "./buscador"
 import type { PedidoT, TipoResuelto, ViajeT } from "./tipos"
 import { NpChip } from "@/components/zomatik/np-chip"
 import type { EstadoPedidoNp } from "@/lib/zomatik/np-cliente"
-import { ETIQUETA_RESOLVER, chipRemito, paraResolver, type AjusteEstado, type RemitoEstado, type Resolver } from "@/lib/zomatik/z1-cliente"
+import { ETIQUETA_RESOLVER, chipRemito, paraResolver, type AjusteEstado, type RemitoEstado, type Resolver, type ServicioEstado } from "@/lib/zomatik/z1-cliente"
 
 export type PermisosPedido = {
   despachar: boolean
@@ -27,6 +27,7 @@ export type PermisosPedido = {
 
 export function ColumnaPedidos({
   pedidos, viajesPorPedido, totalPorPedido, tipos, empresas, puntualidad, permisos, numeroPedido, npPorPedido = {}, remitosPorPedido = {}, onRemitir, ajustesPorPedido = {}, onSinAjustar,
+  serviciosPorPedido = {}, serviciosActivo = {}, onRemitirBombeo,
   onConfirmar, onGerenciador, onEditarTotal, onVerEntregas, onSuspender, onReabrir, onFinalizar, onCancelar,
 }: {
   pedidos: PedidoT[]
@@ -47,6 +48,10 @@ export function ColumnaPedidos({
   ajustesPorPedido?: Record<string, AjusteEstado[]>
   /** Resolver a mano un ajuste trabado o un remito frenado por el control de la NP (gerenciales) */
   onSinAjustar?: (p: PedidoT, x: Resolver) => void
+  /** Remito del bombeo (spec 2026-12-08): los remitos de servicio de cada pedido y la llave de cada planta */
+  serviciosPorPedido?: Record<string, ServicioEstado[]>
+  serviciosActivo?: Record<string, boolean>
+  onRemitirBombeo?: (p: PedidoT) => void
   onConfirmar: (p: PedidoT) => void
   onGerenciador: (p: PedidoT) => void
   onEditarTotal: (p: PedidoT) => void
@@ -120,6 +125,11 @@ export function ColumnaPedidos({
               {/* Zomatik Z1: OF + remito de lo despachado hoy (también lo hace "Finalizar" y la pasada de la noche) */}
               {permisos.despachar && onRemitir && npPorPedido[p.id]?.activo && desp > 0 && !(remitosPorPedido[p.id] || []).some((r) => r.estado === "generando") && (
                 <DropdownMenuItem className="min-h-[32px]" onClick={() => onRemitir(p)}>📄 Remitir en Zomatik</DropdownMenuItem>
+              )}
+              {/* Remito del bombeo (aparte del hormigón, sin OF): pedido con bomba o que ya tiene un remito del bombeo */}
+              {permisos.despachar && onRemitirBombeo && serviciosActivo[p.plant_id] && desp > 0 && (npPorPedido[p.id]?.nps || []).some((x) => x.estado === "ok" && x.numero) &&
+                (p.metodo_descarga === "bomba" || (serviciosPorPedido[p.id] || []).length > 0) && (
+                <DropdownMenuItem className="min-h-[32px]" onClick={() => onRemitirBombeo(p)}>🛻 Remitir bombeo</DropdownMenuItem>
               )}
               {/* Ajuste de la NP trabado: un gerencial lo resolvió a mano en Zomatik */}
               {permisos.gerencial && onSinAjustar && paraResolver(ajustesPorPedido[p.id], remitosPorPedido[p.id]).map((x, i, todos) => (

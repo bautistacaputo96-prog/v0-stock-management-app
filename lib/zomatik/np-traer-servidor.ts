@@ -43,6 +43,7 @@ import {
 import { MSJ_NP_AJUSTANDOSE } from "@/lib/zomatik/ajuste"
 import { avisoNpDeAridos } from "@/lib/zomatik/np-aridos-aviso"
 import { claveRemito } from "@/lib/zomatik/z1"
+import { serviciosConocidos } from "@/lib/zomatik/z1-servidor"
 import { hayPrevios, leerPendDet } from "@/lib/zomatik/saldo-cliente-servidor"
 import { equivalentesDe, formulasEquivalentes, type FormulaEquiv } from "@/lib/zomatik/saldo-cliente"
 import { numeroNormalizado } from "@/lib/zomatik/np"
@@ -342,7 +343,7 @@ async function leerYRegistrar(
     if (r !== "agregar") return r
     grupo = yaEstan.filter((x) => !CERRADAS.includes(x.estado))
   }
-  const remitosPropios = grupo.length ? await remitosDelGrupo(sb, grupo.map((x) => x.id)) : []
+  const remitosPropios = yaEstan.length ? await remitosDelGrupo(sb, grupo.map((x) => x.id), filaZ.codigo) : []
   const evaluar = (cliente: ClienteDB | null, articulo: PedidoTraer["articulo"]) => evaluarNpTraida({ fila: filaZ, ...leida, pedido: pedido(cliente, articulo), remitosPropios, previos })
 
   // 7. Los controles. En el alta (sin cliente o sin fórmula) se controla primero lo que no depende de ellos
@@ -600,14 +601,21 @@ async function articulosDe(sb: SB, formulaIds: string[]): Promise<Map<string, nu
   return new Map(((data as { id: string; zomatik_articulo_codigo: number | null }[] | null) || []).map((f) => [f.id, f.zomatik_articulo_codigo ?? null]))
 }
 
-/** Los remitos que grabó (o pudo grabar) el sistema contra las filas del grupo, como "RM 0001-00002250" (3.1.1). */
-async function remitosDelGrupo(sb: SB, npIds: string[]): Promise<string[]> {
-  if (!npIds.length) return []
-  const { data, error } = await sb.from("zomatik_remitos").select("remito_numero, comprobante, remito_estado, paso, estado").in("np_id", npIds).neq("estado", "anulado")
-  if (error) throw error
-  type Fila = { remito_numero: string | null; comprobante: "7" | "19" | null; remito_estado: string | null; paso: string | null; estado: string | null }
-  const grabado = (r: Fila) => r.remito_estado === "ok" || ["grabar_remito", "verificar_remito", "buscar_remito"].includes(r.paso || "")
-  return ((data as Fila[] | null) || []).filter((r) => r.remito_numero && grabado(r)).map((r) => claveRemito(r.remito_numero, r.comprobante)).filter((x): x is string => !!x)
+/**
+ * Los remitos que grabó (o pudo grabar) el sistema contra las filas del grupo, como "RM 0001-00002250" (3.1.1), y los
+ * remitos de servicios (bombeo) de la NP de ese código (08/12, D7; sin la migración 202612081300, ninguno).
+ */
+async function remitosDelGrupo(sb: SB, npIds: string[], npCodigo: number | null = null): Promise<string[]> {
+  const out: string[] = []
+  if (npIds.length) {
+    const { data, error } = await sb.from("zomatik_remitos").select("remito_numero, comprobante, remito_estado, paso, estado").in("np_id", npIds).neq("estado", "anulado")
+    if (error) throw error
+    type Fila = { remito_numero: string | null; comprobante: "7" | "19" | null; remito_estado: string | null; paso: string | null; estado: string | null }
+    const grabado = (r: Fila) => r.remito_estado === "ok" || ["grabar_remito", "verificar_remito", "buscar_remito"].includes(r.paso || "")
+    out.push(...((data as Fila[] | null) || []).filter((r) => r.remito_numero && grabado(r)).map((r) => claveRemito(r.remito_numero, r.comprobante)).filter((x): x is string => !!x))
+  }
+  if (npCodigo) out.push(...(await serviciosConocidos(sb, npCodigo)).map((r) => claveRemito(r.numero, r.comprobante)).filter((x): x is string => !!x))
+  return out
 }
 
 /** Los hormigones de las filas del grupo con sus m³ (para el aviso de varios hormigones). */

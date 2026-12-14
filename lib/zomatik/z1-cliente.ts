@@ -12,6 +12,19 @@ export type RemitoEstado = {
   of_mp_estado?: string | null; of_mp_mensaje?: string | null
 }
 
+/** Un remito del bombeo (servicios) del pedido (docs/specs/2026-12-08-remitir-bombeo.md). Lo arma remito-servicios-servidor. */
+export type ServicioEstado = {
+  id: string; estado: string; dia: string | null; fecha: string | null; np_numero: string; np_codigo: number
+  renglones: { codigo: number; nombre: string; cantidad: number }[]; remito_numero: string | null; mensaje: string | null; motivo: string | null
+  /** Se cortó o falló al grabar con el número guardado: lo resuelve un gerencial */
+  en_duda: boolean
+  /** Frenó antes de grabar: «Reintentar» */
+  reintentar: boolean
+  created_by: string | null
+  /** «A mano» del robot sin número: bloquea su día hasta que lo resuelva un gerencial */
+  bloquea?: boolean
+}
+
 /** El ajuste de una NP del pedido al finalizar (docs/specs/2026-11-06-ajustar-np-al-finalizar.md). */
 export type AjusteEstado = { id?: string; np_id?: string; paso?: string | null; estado: string; tipo: string | null; numero: string | null; m3_np: number | null; m3_objetivo: number | null; mensaje: string | null; con_factura: boolean | null }
 
@@ -82,6 +95,8 @@ export function useRemitos(ids: string[]) {
   const [porPedido, setPorPedido] = useState<Record<string, RemitoEstado[]>>({})
   const [ajustes, setAjustes] = useState<Record<string, AjusteEstado[]>>({})
   const [ajusteActivo, setAjusteActivo] = useState<Record<string, boolean>>({})
+  const [servicios, setServicios] = useState<Record<string, ServicioEstado[]>>({})
+  const [serviciosActivo, setServiciosActivo] = useState<Record<string, boolean>>({})
   const clave = [...ids].sort().join(",")
   const claveActual = useRef(clave)
   claveActual.current = clave
@@ -90,6 +105,7 @@ export function useRemitos(ids: string[]) {
     const n = ++ultimo.current
     if (!claveActual.current) {
       setAjustes({})
+      setServicios({})
       return setPorPedido({})
     }
     try {
@@ -100,6 +116,8 @@ export function useRemitos(ids: string[]) {
         setPorPedido(j?.porPedido || {})
         setAjustes(j?.ajustes || {})
         setAjusteActivo(j?.ajusteActivo || {})
+        setServicios(j?.servicios || {})
+        setServiciosActivo(j?.serviciosActivo || {})
       }
     } catch {
       /* sin remitos en pantalla */
@@ -109,7 +127,7 @@ export function useRemitos(ids: string[]) {
     cargar()
   }, [cargar, clave])
   const recargarEn = useCallback((ms = 15_000) => setTimeout(cargar, ms), [cargar])
-  return { porPedido, ajustes, ajusteActivo, recargar: cargar, recargarEn }
+  return { porPedido, ajustes, ajusteActivo, servicios, serviciosActivo, recargar: cargar, recargarEn }
 }
 
 /** Lo que se agrega al chip cuando la materia prima de una OF quedó sin descontar en Zomatik (spec 2026-11-19, 3.5). */

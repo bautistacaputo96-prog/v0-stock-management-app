@@ -1,7 +1,8 @@
 /**
  * Zomatik Z1 · OF + remito de un pedido (spec 26).
  *
- *   GET  /api/zomatik/remito?pedidos=id1,id2     estado de los remitos de cada pedido
+ *   GET  /api/zomatik/remito?pedidos=id1,id2     estado de los remitos de cada pedido (y los del bombeo, con la llave
+ *                                                de cada planta)
  *   POST /api/zomatik/remito {accion: "remitir", pedido_id, fecha?}
  *        Al finalizar el pedido (o "Remitir en Zomatik"): arma los remitos del día con lo despachado (uno por NP) y el
  *        robot hace la OF y el remito después de responder. Con la llave de remitir apagada no hace nada.
@@ -19,6 +20,7 @@ import { hoyAR } from "@/lib/zomatik/np"
 import { avisarFallaInesperada, esDeZomatik } from "@/lib/zomatik/np-servidor"
 import { estadoRemitos, prepararRemitos, procesarZ1 } from "@/lib/zomatik/z1-servidor"
 import { estadoAjustes, prepararAjustesSeguro, remitirSinAjustar, remitirSinControl } from "@/lib/zomatik/ajuste-servidor"
+import { estadoServicios } from "@/lib/zomatik/remito-servicios-servidor"
 
 export const dynamic = "force-dynamic"
 export const maxDuration = 60
@@ -62,8 +64,9 @@ export async function GET(req: Request) {
     const u = r.sesion.usuario
     if (!puedeCon(u, "programacion", "ver") && !puedeCon(u, "despacho", "ver")) return NextResponse.json({ error: "No tenés acceso." }, { status: 403 })
     const ids = (new URL(req.url).searchParams.get("pedidos") || "").split(",").map(uuid).filter(Boolean).slice(0, 300) as string[]
-    const [porPedido, ajustes] = await Promise.all([estadoRemitos(ids), estadoAjustes(ids)])
-    const res = NextResponse.json({ porPedido, ajustes: ajustes.porPedido, ajusteActivo: ajustes.activo })
+    const [porPedido, ajustes, servicios] = await Promise.all([estadoRemitos(ids), estadoAjustes(ids), estadoServicios(ids)])
+    // Remito del bombeo (spec 2026-12-08): las filas de cada pedido y la llave de cada planta (sin leer Zomatik)
+    const res = NextResponse.json({ porPedido, ajustes: ajustes.porPedido, ajusteActivo: ajustes.activo, servicios: servicios.porPedido, serviciosActivo: servicios.activo })
     res.headers.set("Cache-Control", "no-store")
     return res
   } catch (e) {
