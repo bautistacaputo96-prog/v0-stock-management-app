@@ -44,7 +44,9 @@ import { ObraUbicacion, type UbicacionObra } from "@/components/obra-ubicacion"
 import { NpBloque } from "@/components/zomatik/np-bloque"
 import { coincideBusqueda } from "@/lib/buscar-texto"
 import { NpChip } from "@/components/zomatik/np-chip"
-import { NpSaldos } from "@/components/zomatik/np-saldos"
+import { NpSaldos, type ResumenNp } from "@/components/zomatik/np-saldos"
+import { veTableroNuevo } from "@/components/despacho/pantalla-despacho"
+import { FilaSaldo, ResumenChips, SeccionSaldo, m3t, numeroCortoNp, type AccionFila, type Tono } from "@/components/zomatik/fila-saldo"
 import { NpSinProgramarDialogo } from "@/components/zomatik/np-sin-programar"
 import { MSJ_SIN_PROGRAMAR, precargaDeNp } from "@/lib/zomatik/sin-programar"
 import { NpPregunta, type ProyectoAlta } from "@/components/zomatik/np-pregunta"
@@ -248,12 +250,6 @@ function tieneNpQueFrenaBorrar(nps: NpFila[] | undefined | null): boolean {
   return (nps || []).some((x) => x.estado !== "anulada" && !((x.estado === "pendiente" || x.estado === "error") && !PASOS_EN_ZOMATIK.includes(x.paso || "")))
 }
 
-/** "NP 0001-00001203" → "NP 1203" (lo que dice la gente). */
-function numeroCortoNp(n: string) {
-  const m = n.match(/^(NP2?)\s*\d+-0*(\d+)$/)
-  return m ? `${m[1]} ${m[2]}` : n
-}
-
 /** Estado de la NP de un pendiente, en palabras (sin montos). */
 function textoEstadoNpPendiente(x: NpFila): string {
   if (x.estado === "anulada") return "anulada"
@@ -357,6 +353,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   // NP sin programar (08/12/2026): la sección (null = falta la migración: ni sección ni botón), el diálogo y la línea
   // «Datos de la NP sin programar: …» del pedido que la usa
   const [npSinProg, setNpSinProg] = useState<NpSinProgramar[] | null>(null)
+  // Resumen de arriba de las secciones (14/12): lo cuenta NpSaldos con su mismo filtro de planta
+  const [resumenNp, setResumenNp] = useState<ResumenNp | null>(null)
   // El bombeo de la NP sin programar (spec 2026-12-09): columnas en la base y plantas con la llave
   const [npSinProgBombeo, setNpSinProgBombeo] = useState<BombeoSinProgramar | null>(null)
   // ¿La base tiene las columnas de los precios por renglón? (spec 2026-12-09-np-sp-precio-items)
@@ -399,6 +397,10 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   const hayColumnasBombeo = columnasBombeo !== false && (!editingDispatch || "bomba_tipo" in editingDispatch)
   // Fase 2: viajes, solo para los usuarios con el interruptor de funciones nuevas
   const ve = useFuncionesNuevas()
+  // «Cargar viajes» de los pendientes: solo para quien ve el tablero nuevo de Plantista (el que abre en ?dia= y ?planta=).
+  // Se lee después de montar: la elección de pantalla está en el equipo
+  const [tableroNuevo, setTableroNuevo] = useState(false)
+  useEffect(() => { setTableroNuevo(veTableroNuevo(ve)) }, [ve])
   // Zomatik Z2: NP de los pedidos de la semana y la llave de cada planta (apagada = "se carga a mano")
   // Las NP de la semana y de los pendientes de días anteriores (para mostrar su número y su estado en Zomatik)
   const idsSemana = useMemo(() => [...new Set([...dispatches.map((d) => d.id), ...pendientes.map((d) => d.id)])], [dispatches, pendientes])
@@ -1956,44 +1958,68 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
         </Card>
       </div>
 
-      {/* Pendientes de días anteriores: Reprogramar = el formulario del pedido; Cancelar = el mismo cancelar de siempre */}
+      {/* Resumen (14/12): lo que hay abajo, antes de bajar. Solo lo que tiene algo */}
+      <ResumenChips
+        items={[
+          ...(pendientes.length ? [{ texto: `${pendientes.length} pendiente${pendientes.length === 1 ? "" : "s"} de días anteriores`, tono: "ambar" as const, href: "#pendientes-anteriores" }] : []),
+          ...(resumenNp?.sinProgramar ? [{ texto: `${resumenNp.sinProgramar} NP sin programar · ${m3t(resumenNp.sinProgramarLibres)} m³ libres`, tono: "azul" as const, href: "#np-sin-programar" }] : []),
+          ...(resumenNp?.conSaldo ? [{ texto: `${resumenNp.conSaldo} NP con saldo · ${m3t(resumenNp.conSaldoM3)} m³`, tono: "gris" as const, href: "#np-con-saldo" }] : []),
+        ]}
+      />
+
+      {/* Pendientes de días anteriores (fila común, spec 2026-12-14): Cargar viajes = Plantista en el día y la planta del pedido;
+          en «⋯» Reprogramar = el formulario del pedido, Cancelar = el mismo cancelar de siempre, Más información */}
       {pendientes.length > 0 && (
-        <div className="rounded-md border border-amber-300 bg-amber-50/40 px-3 py-2">
-          <div className="mb-1 flex items-center gap-2">
-            <h3 className="text-sm font-semibold">Pendientes de días anteriores</h3>
-            <span className="cursor-help text-xs text-muted-foreground" title="Pedidos de días que ya pasaron y no se despacharon. Reprogramalos o cancelalos.">
-              (?)
-            </span>
-          </div>
-          <div className="divide-y text-xs">
-            {pendientes.map((d) => {
-              const rx = d.remito_tipo || d.construction_sites?.remito_tipo || clients.find((c) => c.id === d.client_id)?.remito_tipo || null
-              const npsPed = (np.porPedido[d.id]?.nps || []).filter((x) => x.estado !== "anulada")
-              const abierto = pendienteAbierto === d.id
-              return (
-                <div key={d.id} className="py-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <button type="button" className="w-4 shrink-0 text-muted-foreground" title={abierto ? "Menos información" : "Más información"} onClick={() => setPendienteAbierto(abierto ? null : d.id)}>
-                    {abierto ? "▾" : "▸"}
-                  </button>
-                  <span className="w-24 shrink-0 tabular-nums">{format(parseISO(d.scheduled_arrival_time), "EEE dd/MM HH:mm", { locale: es })}</span>
-                  {selectedPlant === "all" && plantNameById[d.plant_id] && <span className="text-muted-foreground">{plantNameById[d.plant_id]}</span>}
-                  <span className="min-w-0 flex-1 truncate">
-                    <span className="font-medium">{d.clients?.name || "-"}</span> · {d.construction_sites?.name || "-"} · {d.formulas?.code || "-"} · <b className="tabular-nums">{d.quantity_m3} m³</b> · {rx || "R/X sin definir"}
-                    {npsPed.length > 0 && <> · <span className="font-medium">{npsPed.map((x) => x.numero ? numeroCortoNp(x.numero) : "NP sin generar").join(", ")}</span></>}
-                  </span>
-                  {d.suspendido_at && (
-                    <span className="text-[10px] font-semibold text-slate-700" title="Suspendido desde Despacho diario">⏸ Suspendido · {textoMotivo(d.suspendido_motivo_tipo)}</span>
-                  )}
-                  {ajustaPedido(d) && (
-                    <Button size="sm" className="h-6 px-2 text-[11px]" onClick={() => openEditDispatch(d)}>Reprogramar</Button>
-                  )}
-                  {puede("programacion", "borrar") && (
-                    <Button size="sm" variant="outline" className="h-6 px-2 text-[11px] text-destructive" onClick={() => setCancelar(d)}>Cancelar</Button>
-                  )}
-                </div>
-                {abierto && (
-                  <div className="ml-6 mt-1 space-y-0.5 rounded bg-white/70 px-2 py-1 text-[11px] text-muted-foreground">
+        <SeccionSaldo
+          id="pendientes-anteriores"
+          icono={AlertTriangle}
+          tonoIcono="ambar"
+          titulo="Pendientes de días anteriores"
+          contador={pendientes.length}
+          frase="no se despacharon"
+          ayuda="Pedidos de días que ya pasaron y no se despacharon. Reprogramalos o cancelalos."
+        >
+          {pendientes.map((d) => {
+            const rx = d.remito_tipo || d.construction_sites?.remito_tipo || clients.find((c) => c.id === d.client_id)?.remito_tipo || null
+            const npsPed = (np.porPedido[d.id]?.nps || []).filter((x) => x.estado !== "anulada")
+            const abierto = pendienteAbierto === d.id
+            const pedido = Number(d.quantity_m3) || 0
+            const despachado = Number(d.dispatched_m3 || 0)
+            const [estado, tono]: [string, Tono] = d.suspendido_at ? ["Suspendido", "gris"] : pedido > 0 && despachado >= pedido ? ["Despachado", "gris"] : despachado > 0 ? ["A medias", "azul"] : ["Faltan viajes", "ambar"]
+            const llegada = parseISO(d.scheduled_arrival_time)
+            const aPlantista: AccionFila | null = tableroNuevo && puede("despacho", "ver")
+              ? { texto: "Cargar viajes", href: `/plantista?dia=${format(llegada, "yyyy-MM-dd")}&planta=${encodeURIComponent(d.plant_id)}` } : null
+            const reprogramar: AccionFila | null = ajustaPedido(d) ? { texto: "Reprogramar", onClick: () => openEditDispatch(d) } : null
+            // Sin acceso a Plantista o con la pantalla de siempre (no abre en ese día), el botón a la vista es Reprogramar
+            const principal = aPlantista || reprogramar
+            const menu: AccionFila[] = [
+              ...(reprogramar && reprogramar !== principal ? [reprogramar] : []),
+              { texto: abierto ? "Menos información" : "Más información", onClick: () => setPendienteAbierto(abierto ? null : d.id) },
+              ...(puede("programacion", "borrar") ? [{ texto: "Cancelar", destructivo: true, onClick: () => setCancelar(d) }] : []),
+            ]
+            return (
+              <FilaSaldo
+                key={d.id}
+                estado={estado}
+                tono={tono}
+                linea={<>{format(llegada, "EEE dd/MM HH:mm", { locale: es })}{plantNameById[d.plant_id] ? <><br />{plantNameById[d.plant_id]}</> : null}</>}
+                que={<>{d.clients?.name || "-"} · {d.construction_sites?.name || "-"}</>}
+                detalle={
+                  <>
+                    {d.formulas?.code || "-"} · {rx || "R/X sin definir"}
+                    {npsPed.length > 0 && <> · usa {npsPed.map((x) => x.numero ? numeroCortoNp(x.numero) : "NP sin generar").join(", ")}</>}
+                    {d.suspendido_at && (
+                      <span className="block text-slate-700 dark:text-slate-300" title="Suspendido desde Despacho diario">⏸ Suspendido · {textoMotivo(d.suspendido_motivo_tipo)}</span>
+                    )}
+                  </>
+                }
+                barra={{ pct: pedido > 0 ? (despachado / pedido) * 100 : 0, tono }}
+                textoBarra={<><b className="text-foreground">{m3t(despachado)}</b> de {m3t(pedido)} m³ despachados</>}
+                principal={principal}
+                menu={menu}
+                seleccionada={abierto}
+                debajo={abierto ? (
+                  <div className="mx-3 mb-2 space-y-0.5 rounded bg-muted/50 px-2 py-1 text-[11px] text-muted-foreground sm:ml-[134px]">
                     <div>Programó: <span className="text-foreground">{d.created_by || "-"}</span>{d.confirmado_at ? ` · confirmado por ${d.confirmado_por || "-"}` : " · sin confirmar"}</div>
                     <div>Despachado: <span className="text-foreground tabular-nums">{Number(d.dispatched_m3 || 0)} de {d.quantity_m3} m³</span> · Descarga: <span className="text-foreground">{d.metodo_descarga === "bomba" ? `con bomba${d.bomba_la_pone ? ` (la pone ${d.bomba_la_pone === "rebucret" ? "Rebucret" : "el cliente"})` : ""}` : d.metodo_descarga === "directo" ? "directo / canaleta" : "-"}</span></div>
                     {(np.porPedido[d.id]?.nps || []).length === 0 ? (
@@ -2009,12 +2035,11 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                     )}
                     {d.observations && <div>Observaciones: <span className="text-foreground">{d.observations}</span></div>}
                   </div>
-                )}
-                </div>
-              )
-            })}
-          </div>
-        </div>
+                ) : null}
+              />
+            )
+          })}
+        </SeccionSaldo>
       )}
 
       {/* Formulario del pedido: ventana grande y compacta (pedido de Bautista del 21/10), con las 7 mejoras de la spec 19.3 */}
@@ -2882,7 +2907,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       {/* Zomatik Z2b: NP con saldo (pedidos cancelados o con sobrante): quedan pendientes hasta Reprogramar o Devolver */}
       <NpSaldos
         visible={hayNpActiva} puedeCargar={puedeCrear} plantId={selectedPlant} onReprogramar={reprogramarNp} recargarCon={npSaldosVersion}
-        sinProgramar={npSinProg} onProgramar={reprogramarNp} onCambioSinProgramar={() => setNpSaldosVersion((v) => v + 1)}
+        sinProgramar={npSinProg} onProgramar={reprogramarNp} onCambioSinProgramar={() => setNpSaldosVersion((v) => v + 1)} onResumen={setResumenNp}
       />
       {/* NP sin programar (08/12/2026): generar la NP antes del pedido */}
       {puedeSinProg && (
