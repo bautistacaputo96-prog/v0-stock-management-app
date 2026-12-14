@@ -218,7 +218,8 @@ export function NpSinProgramarDialogo({
   return (
     <>
       <Dialog open={open && !vincular} onOpenChange={(v) => !v && onCerrar()}>
-        <DialogContent className="max-w-3xl">
+        {/* sm:max-w-3xl: el sm:max-w-lg del diálogo le ganaba al max-w-3xl (quedaba angosto y sin scroll, 14/12/2026) */}
+        <DialogContent className="max-h-[94vh] gap-3 overflow-y-auto p-5 sm:max-w-3xl">
           <DialogHeader>
             <DialogTitle>{MSJ_SIN_PROGRAMAR.titulo}</DialogTitle>
             <DialogDescription>{MSJ_SIN_PROGRAMAR.bajada}</DialogDescription>
