@@ -8,14 +8,17 @@
  *   - Grupos: "En Rebucret", "En Zomatik (se trae al elegirlo)" y "Posibles parecidos" (errores de tipeo).
  *   - Elegir uno de Zomatik hace "Traer de Zomatik" en el momento (crea el cliente acá, vinculado; en Zomatik no
  *     se toca nada). Solo si no aparece en ninguno de los dos, se da de alta ("Agregar").
+ *   - La copia de Zomatik se llena de noche: abajo, «¿No está? Actualizar desde Zomatik» trae lo dado de alta hoy
+ *     y vuelve a buscar (como en el cartel de vincular; 14/12/2026).
  */
 import { useEffect, useRef, useState } from "react"
-import { ChevronsUpDown, Download, Loader2, Search } from "lucide-react"
+import { ChevronsUpDown, Download, Loader2, RefreshCw, Search } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
+import { actualizarCopiaZomatik } from "@/lib/zomatik/np-cliente"
 
 type HitR = { id: string; name: string; via: string; dado_de_baja: boolean }
 type HitZ = { codigo: number; razon_social: string; cuit: string | null; localidad: string | null; remitos_12m: number; ultimo_remito: string | null }
@@ -46,6 +49,9 @@ export function BuscadorCliente({
   const [trayendo, setTrayendo] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const pedido = useRef(0)
+  // «¿No está? Actualizar desde Zomatik»: "reciente" = ya se había traído hace menos de 2 min (no fue a Zomatik)
+  const [act, setAct] = useState<{ estado: "cargando" | "ok" | "reciente" | "error"; texto?: string } | null>(null)
+  const [vuelta, setVuelta] = useState(0)
 
   useEffect(() => {
     if (!open) return
@@ -73,7 +79,23 @@ export function BuscadorCliente({
       }
     }, 250)
     return () => clearTimeout(t)
-  }, [q, open])
+  }, [q, open, vuelta])
+  // Búsqueda nueva: vuelve a ofrecer el botón (salvo que esté actualizando)
+  useEffect(() => {
+    setAct((a) => (a?.estado === "cargando" ? a : null))
+  }, [q])
+
+  async function actualizarAhora() {
+    if (act?.estado === "cargando") return
+    setAct({ estado: "cargando" })
+    const r = await actualizarCopiaZomatik("clientes")
+    if (!r.ok) {
+      setAct({ estado: "error", texto: r.error })
+      return
+    }
+    setAct({ estado: r.reciente ? "reciente" : "ok" })
+    setVuelta((v) => v + 1)
+  }
 
   function elegir(c: { id: string; name: string }, nuevo = false) {
     onElegir(c, nuevo)
@@ -174,6 +196,23 @@ export function BuscadorCliente({
           )}
           {vacio && <div className="px-2 py-2 text-xs text-muted-foreground">No está ni en Rebucret ni en Zomatik. Si es nuevo, usá «Agregar».</div>}
         </div>
+        {res && res.puedeTraer && q.trim().length >= 2 && (
+          <div className="border-t px-2 py-1.5 text-xs">
+            {act?.estado === "cargando" ? (
+              <span className="flex items-center gap-1 text-muted-foreground"><Loader2 className="h-3 w-3 animate-spin" /> Leyendo los clientes de Zomatik…</span>
+            ) : act?.estado === "error" ? (
+              <span className="text-red-700">No se pudo actualizar: {act.texto}</span>
+            ) : act?.estado === "ok" ? (
+              <span className="text-muted-foreground">Actualizado recién con lo que hay en Zomatik.</span>
+            ) : act?.estado === "reciente" ? (
+              <span className="text-amber-800">Se actualizó hace un momento. Si lo acaban de dar de alta, probá en 2 minutos.</span>
+            ) : (
+              <button type="button" onClick={actualizarAhora} className="flex items-center gap-1 text-blue-700 hover:underline">
+                <RefreshCw className="h-3 w-3" /> ¿No está? Actualizar desde Zomatik (lo dado de alta hoy)
+              </button>
+            )}
+          </div>
+        )}
       </PopoverContent>
     </Popover>
   )
