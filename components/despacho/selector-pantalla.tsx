@@ -13,15 +13,14 @@ import { usePermisos } from "@/lib/current-user"
 import { cn } from "@/lib/utils"
 import { DespachoTablero } from "./despacho-tablero"
 import type { Planta } from "./tipos"
-
-const CLAVE = "rebucret_pantalla_despacho"
+import { CLAVE_PANTALLA_DESPACHO as CLAVE, pantallaDespachoGuardada } from "./pantalla-despacho"
 
 export function SelectorPantallaDespacho({ plants }: { plants: Planta[] }) {
   const { usuario, listo } = usePermisos()
   const ve = usuario?.veFuncionesNuevas === true
   const [pantalla, setPantalla] = useState<"nueva" | "vieja">("nueva")
   useEffect(() => {
-    try { if (window.localStorage.getItem(CLAVE) === "vieja") setPantalla("vieja") } catch { /* sin almacenamiento */ }
+    if (pantallaDespachoGuardada() === "vieja") setPantalla("vieja")
   }, [])
   const elegir = (p: "nueva" | "vieja") => {
     setPantalla(p)

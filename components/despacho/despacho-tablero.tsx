@@ -12,6 +12,7 @@
  *   para confirmar, viajes y editar total (los propios con cargar, todos con editar); cancelar es programacion.borrar.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useSearchParams } from "next/navigation"
 import { addDays, format, isToday, isTomorrow, isYesterday, subDays } from "date-fns"
 import { es } from "date-fns/locale"
 import { RefreshCw } from "lucide-react"
@@ -64,14 +65,11 @@ const inicioDia = (d: Date) => { const x = new Date(d); x.setHours(0, 0, 0, 0); 
 const leer = (k: string) => { try { return window.localStorage.getItem(k) } catch { return null } }
 const guardar = (k: string, v: string) => { try { window.localStorage.setItem(k, v) } catch { /* sin almacenamiento */ } }
 /** `?dia=AAAA-MM-DD` del link (p. ej. «Cargar viajes» de Programación): el día, si es una fecha válida; si no, null. */
-const diaDelLink = (): Date | null => {
-  try {
-    const v = new URLSearchParams(window.location.search).get("dia") || ""
-    const m = v.match(/^(\d{4})-(\d{2})-(\d{2})$/)
-    if (!m) return null
-    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
-    return d.getFullYear() === Number(m[1]) && d.getMonth() === Number(m[2]) - 1 && d.getDate() === Number(m[3]) ? d : null
-  } catch { return null }
+const diaDelLink = (v: string | null | undefined): Date | null => {
+  const m = String(v || "").match(/^(\d{4})-(\d{2})-(\d{2})$/)
+  if (!m) return null
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+  return d.getFullYear() === Number(m[1]) && d.getMonth() === Number(m[2]) - 1 && d.getDate() === Number(m[3]) ? d : null
 }
 
 type Tab = "viajes" | "camiones" | "pedidos"
@@ -85,7 +83,10 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
   const puedeHumedad = puede("materia_prima", "cargar")
 
   const [planta, setPlanta] = useState(plants[0]?.id || "")
-  const [dia, setDia] = useState(() => diaDelLink() || new Date())
+  // ?dia= y ?planta= del link (Programación, 14/12)
+  const params = useSearchParams()
+  const plantaLink = params?.get("planta") || null
+  const [dia, setDia] = useState(() => diaDelLink(params?.get("dia")) || new Date())
   const [ahora, setAhora] = useState(() => Date.now())
   const [angosta, setAngosta] = useState(false)
   const [tab, setTab] = useState<Tab>("viajes")
@@ -165,12 +166,10 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
 
   // Planta recordada en el equipo; `?planta=` del link (Programación, 14/12) gana si es una de las plantas de la pantalla
   useEffect(() => {
-    let q: string | null = null
-    try { q = new URLSearchParams(window.location.search).get("planta") } catch { /* sin URL */ }
-    if (q && plants.some((p) => p.id === q)) { setPlanta(q); return }
+    if (plantaLink && plants.some((p) => p.id === plantaLink)) { setPlanta(plantaLink); return }
     const g = leer(CLAVE_PLANTA)
     if (g && plants.some((p) => p.id === g)) setPlanta(g)
-  }, [plants])
+  }, [plants, plantaLink])
   const elegirPlanta = (id: string) => { setPlanta(id); guardar(CLAVE_PLANTA, id); setSelViaje(null); setSelCamion(null); setFiltroPedido(null) }
 
   // Reloj (atrasos y tiempos) y ancho de pantalla (tres columnas o pestañas)

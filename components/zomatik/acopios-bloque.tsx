@@ -156,8 +156,10 @@ export function AcopiosBloque() {
     ? new Date(lectura.fin).toLocaleString("es-AR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", timeZone: "America/Argentina/Buenos_Aires" })
     : null
 
-  // Las 3 primeras y «ver todos (N)» (spec 2026-12-14)
-  const visibles = verTodos ? filas : filas.slice(0, 3)
+  // Las 3 primeras (vienen por última entrega) más las que tienen saldo bajo o agotado, sin repetir y en el mismo orden;
+  // el resto detrás de «ver todos (N)» (spec 2026-12-14 y revisión)
+  const resumidas = filas.filter((f, i) => i < 3 || f.estado === "bajo" || f.estado === "agotado")
+  const visibles = verTodos ? filas : resumidas
 
   return (
     <SeccionSaldo
@@ -197,7 +199,7 @@ export function AcopiosBloque() {
       }
       pie={
         <>
-          {filas.length > 3 && (
+          {resumidas.length < filas.length && (
             <div className="border-t px-3 py-1.5 text-xs">
               <button type="button" className="text-blue-700 underline dark:text-blue-400" onClick={() => setVerTodos((v) => !v)}>
                 {verTodos ? "ver menos" : `ver todos (${filas.length})`}

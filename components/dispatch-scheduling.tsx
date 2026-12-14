@@ -45,6 +45,7 @@ import { NpBloque } from "@/components/zomatik/np-bloque"
 import { coincideBusqueda } from "@/lib/buscar-texto"
 import { NpChip } from "@/components/zomatik/np-chip"
 import { NpSaldos, type ResumenNp } from "@/components/zomatik/np-saldos"
+import { veTableroNuevo } from "@/components/despacho/pantalla-despacho"
 import { FilaSaldo, ResumenChips, SeccionSaldo, m3t, numeroCortoNp, type AccionFila, type Tono } from "@/components/zomatik/fila-saldo"
 import { NpSinProgramarDialogo } from "@/components/zomatik/np-sin-programar"
 import { MSJ_SIN_PROGRAMAR, precargaDeNp } from "@/lib/zomatik/sin-programar"
@@ -396,6 +397,10 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
   const hayColumnasBombeo = columnasBombeo !== false && (!editingDispatch || "bomba_tipo" in editingDispatch)
   // Fase 2: viajes, solo para los usuarios con el interruptor de funciones nuevas
   const ve = useFuncionesNuevas()
+  // «Cargar viajes» de los pendientes: solo para quien ve el tablero nuevo de Plantista (el que abre en ?dia= y ?planta=).
+  // Se lee después de montar: la elección de pantalla está en el equipo
+  const [tableroNuevo, setTableroNuevo] = useState(false)
+  useEffect(() => { setTableroNuevo(veTableroNuevo(ve)) }, [ve])
   // Zomatik Z2: NP de los pedidos de la semana y la llave de cada planta (apagada = "se carga a mano")
   // Las NP de la semana y de los pendientes de días anteriores (para mostrar su número y su estado en Zomatik)
   const idsSemana = useMemo(() => [...new Set([...dispatches.map((d) => d.id), ...pendientes.map((d) => d.id)])], [dispatches, pendientes])
@@ -1980,12 +1985,12 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
             const abierto = pendienteAbierto === d.id
             const pedido = Number(d.quantity_m3) || 0
             const despachado = Number(d.dispatched_m3 || 0)
-            const [estado, tono]: [string, Tono] = d.suspendido_at ? ["Suspendido", "gris"] : despachado > 0 && despachado < pedido ? ["A medias", "azul"] : ["Faltan viajes", "ambar"]
+            const [estado, tono]: [string, Tono] = d.suspendido_at ? ["Suspendido", "gris"] : pedido > 0 && despachado >= pedido ? ["Despachado", "gris"] : despachado > 0 ? ["A medias", "azul"] : ["Faltan viajes", "ambar"]
             const llegada = parseISO(d.scheduled_arrival_time)
-            const aPlantista: AccionFila | null = puede("despacho", "ver")
+            const aPlantista: AccionFila | null = tableroNuevo && puede("despacho", "ver")
               ? { texto: "Cargar viajes", href: `/plantista?dia=${format(llegada, "yyyy-MM-dd")}&planta=${encodeURIComponent(d.plant_id)}` } : null
             const reprogramar: AccionFila | null = ajustaPedido(d) ? { texto: "Reprogramar", onClick: () => openEditDispatch(d) } : null
-            // Sin acceso a Plantista, el botón a la vista es Reprogramar
+            // Sin acceso a Plantista o con la pantalla de siempre (no abre en ese día), el botón a la vista es Reprogramar
             const principal = aPlantista || reprogramar
             const menu: AccionFila[] = [
               ...(reprogramar && reprogramar !== principal ? [reprogramar] : []),
