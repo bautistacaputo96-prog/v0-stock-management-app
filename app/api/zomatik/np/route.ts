@@ -18,11 +18,16 @@
  *   /api/zomatik/np/precio).
  *   "sincronizar" acepta `descarte_saldo: { motivo, np_ids }` (03/12/2026): «No sirve» del aviso de NP con saldo del mismo
  *   hormigón. Motivo de 5 a 200 caracteres, ids uuid; si no, 400. Solo con programacion.cargar (como la elección).
+ *   "sincronizar" acepta `precios_items: { bombeo_m3?, bomba?, bomba_tipo?, fibra_kg? }` (11/12/2026, spec
+ *   2026-12-11-pedido-precio-items): los precios por renglón de la NP nueva, con la misma regla que `precio_m3` (número,
+ *   null = la lista, ausente = no se toca; algo que no es un precio: 400). `bomba_tipo` es solo de control: vale el del
+ *   pedido guardado. Con ellos viene `remito`.
  */
 import { NextResponse, after } from "next/server"
 import { esErrorDeConfiguracion, exigirSesion, respuestaError, respuestaModoLocal } from "@/lib/auth/servidor"
 import { puedeCon, puedeVincularDesdePedido, tipoDe } from "@/lib/permisos"
-import { precioDelCuerpo } from "@/lib/zomatik/np"
+import { precioDelCuerpo, preciosItemsDelCuerpo } from "@/lib/zomatik/np"
+import type { PreciosItems } from "@/lib/bombeo"
 import { avisarFallaInesperada, esDeZomatik, decidirSaldo, estadoPedidos, faltaMigracion, procesarNp, revisarNp, sincronizarPedido, type DescarteSaldo, type Eleccion } from "@/lib/zomatik/np-servidor"
 import { motivoDescarteValido } from "@/lib/zomatik/np-aviso-saldo"
 import { procesarEdiciones, resolverEdicion } from "@/lib/zomatik/edicion-servidor"
@@ -159,6 +164,12 @@ export async function POST(req: Request) {
     const pc = accion === "sincronizar" ? precioDelCuerpo(body, puedeCon(u, "precios_np", "editar")) : {}
     if ("error" in pc) return NextResponse.json({ error: pc.error }, { status: 400 })
     const precio = "precio" in pc ? pc.precio : undefined
+    // Precios por renglón de la NP (11/12): igual que el precio por m³ (sin el permiso se ignoran)
+    const pi = accion === "sincronizar" ? preciosItemsDelCuerpo(body, puedeCon(u, "precios_np", "editar")) : {}
+    if ("error" in pi) return NextResponse.json({ error: pi.error }, { status: 400 })
+    const tipoCuerpo = body?.precios_items?.bomba_tipo
+    const preciosItems: PreciosItems | undefined = Object.keys(pi).length ? { ...pi, ...(tipoCuerpo === "arrastre" || tipoCuerpo === "pluma" ? { bomba_tipo: tipoCuerpo } : {}) } : undefined
+    const remitoCuerpo = body?.remito === "R" || body?.remito === "X" ? (body.remito as "R" | "X") : null
     // «No sirve» del aviso de NP con saldo (03/12): motivo de 5 a 200 y las NP (uuid)
     let descarteSaldo: DescarteSaldo | null = null
     const ds = body?.descarte_saldo
@@ -170,7 +181,12 @@ export async function POST(req: Request) {
     let sync
     try {
       // El vendedor de las NP nuevas: el de quien guarda ahora (sesión del servidor)
-      sync = await sincronizarPedido(pedidoId, u.name, eleccion, undefined, { mover_fecha: moverFecha, usuarioId: u.id, descarteSaldo, ...(precio !== undefined ? { precio, usuario: u, remito: "remito" in pc ? pc.remito : null } : {}) })
+      sync = await sincronizarPedido(pedidoId, u.name, eleccion, undefined, {
+        mover_fecha: moverFecha, usuarioId: u.id, descarteSaldo,
+        ...(precio !== undefined || preciosItems ? { usuario: u, remito: "remito" in pc ? pc.remito : remitoCuerpo } : {}),
+        ...(precio !== undefined ? { precio } : {}),
+        ...(preciosItems ? { preciosItems } : {}),
+      })
     } catch (err) {
       if (faltaMigracion(err)) return NextResponse.json({ activo: false, motivo: "NP: se carga a mano en Zomatik", sinMigracion: true })
       throw err

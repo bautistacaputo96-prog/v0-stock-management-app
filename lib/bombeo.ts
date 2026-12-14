@@ -106,20 +106,25 @@ export function bombeoAdicional(o: { pedido: Bombeo | null; m3Pedido: number; li
 /**
  * Precios NETOS puestos a mano por renglón en la NP (spec 2026-12-09-np-sp-precio-items): por m³ bombeado, por bomba
  * (la del tipo del pedido) y por kg de fibra. null o ausente = el de la lista.
+ * `bomba_tipo` (pedido de Programación, D2 de 2026-12-11-pedido-precio-items): para qué bomba es el precio de `bomba`.
+ * El pedido puede cambiar de arrastre a pluma: entonces ese precio no se aplica (sale la lista).
  */
-export type PreciosItems = { bombeo_m3?: number | null; bomba?: number | null; fibra_kg?: number | null }
+export type PreciosItems = { bombeo_m3?: number | null; bomba?: number | null; bomba_tipo?: TipoBomba | null; fibra_kg?: number | null }
 
 const precioOk = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n > 0
 
 /**
  * Los renglones extra de la NP con su precio puesto a mano (D2 de 2026-12-09-np-sp-precio-items): m³ BOMBEADOS →
  * `bombeo_m3`; BOMBA DE ARRASTRE y BOMBA PLUMA → `bomba`; la fibra → `fibra_kg`. Sin precio puesto, el renglón queda
- * como venía (sin `precioManual`: sale con la lista).
+ * como venía (sin `precioManual`: sale con la lista). Con `bomba_tipo` (el pedido, D2 de 2026-12-11), `bomba` vale solo
+ * para la bomba de ese tipo; sin él (la NP sin programar), para la que haya.
  */
 export function conPreciosManuales<S extends { clave: ClaveServicio }, F extends object>(
   servicios: S[] | null | undefined, fibra: F | null | undefined, items: PreciosItems | null | undefined,
 ): { servicios: (S & { precioManual?: number })[] | null; fibra: (F & { precioManual?: number }) | null } {
-  const de = (clave: ClaveServicio) => (clave === "bombeo_m3" ? items?.bombeo_m3 : items?.bomba)
+  const tipo = items?.bomba_tipo
+  const bombaDe = (clave: ClaveServicio) => (!tipo || clave === (tipo === "pluma" ? "bomba_pluma" : "bomba_arrastre") ? items?.bomba : null)
+  const de = (clave: ClaveServicio) => (clave === "bombeo_m3" ? items?.bombeo_m3 : bombaDe(clave))
   return {
     servicios: servicios ? servicios.map((s) => (precioOk(de(s.clave)) ? { ...s, precioManual: de(s.clave) as number } : s)) : null,
     fibra: fibra ? (precioOk(items?.fibra_kg) ? { ...fibra, precioManual: items!.fibra_kg as number } : fibra) : null,
