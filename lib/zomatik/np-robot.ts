@@ -29,7 +29,7 @@ import { MSJ_NI_AUTORIZAR_NI_REMITO, diaSiguiente, msjSinPrecio } from "@/lib/zo
 import { msjFibraFueraDeTope, msjFibraSinArticulo, msjProyectoPocaFibra, msjProyectoSinFibra, msjSinPrecioFibra, subtotalRenglones } from "@/lib/zomatik/np"
 import { esNpSinProgramar, msjProyectoPocoBombeo, msjProyectoSinBombeo, msjServicioSinArticulo } from "@/lib/zomatik/np"
 import { FIBRA_MAX_KG_M3, fibraValida } from "@/lib/fibra"
-import { unidadServicio, type ClaveServicio } from "@/lib/bombeo"
+import { msjAgregadoDistinto, msjNoSePudoAgregar, msjYaCargadoAMano, unidadServicio, type ClaveServicio } from "@/lib/bombeo"
 import { RUTA_AUTORIZAR_NP } from "@/lib/zomatik/web"
 import { MSJ_FACTURA_NO_SE_SABE, TOL_AJUSTE, comprobantesDeNp, facturaDeNp, m3Texto, msjFacturaContradice, msjNpCambio, msjZomatikNoDejo, rechazoPorFactura, totalProporcional, type Comprobantes } from "@/lib/zomatik/ajuste"
 
@@ -983,14 +983,22 @@ export type DatosAjuste = {
    * puede poner, el hormigón se ajusta igual y vuelve `serviciosAviso`.
    */
   servicios?: ServicioAjuste[] | null
+  /**
+   * Agregar el bombeo (2026-12-15): el intento anterior se cortó mientras agregaba (paso `agregar_*` o `releer_np`, el GET
+   * con farticulo). Un renglón para agregar que ya aparece en la NP no se puede saber de quién es: «revisar» sin grabar.
+   */
+  agregarCortado?: boolean
 }
 
 /**
  * Un renglón de bombeo de la NP para el ajuste / la edición. `sinArticulo` (spec 2026-12-09): el pedido lo pide pero la
  * planta no tiene ese artículo configurado (la pluma sin la migración): no se busca en la NP, solo sale el aviso de que
  * la NP no lo tiene.
+ * `agregar` (docs/specs/2026-12-15-np-agregar-bombeo.md, 6.1): solo en la edición, en un renglón que el sistema no puso
+ * (`cantNp` null) con objetivo > 0 de una NP «agregable»: el código de sistema del artículo y el precio puesto a mano
+ * (neto). Si la NP no tiene ese renglón, el robot lo agrega (`farticulo`) en el mismo Grabar.
  */
-export type ServicioAjuste = { clave: ClaveServicio; codigo: number; nombre: string; cantNp: number | null; objetivo: number | null; sinArticulo?: boolean }
+export type ServicioAjuste = { clave: ClaveServicio; codigo: number; nombre: string; cantNp: number | null; objetivo: number | null; sinArticulo?: boolean; agregar?: { codigoSistema: number; precio: number } | null }
 
 export type ResultadoAjusteNp = {
   /** con_factura = Zomatik no deja editar la NP (no se tocó o no aceptó el Grabar por la factura) */
@@ -1017,6 +1025,8 @@ export type ResultadoAjusteNp = {
   servicios?: { clave: ClaveServicio; cantidad: number }[]
   /** Con "ok": el bombeo no se pudo poner como se quería (el hormigón sí quedó). Sin montos. */
   serviciosAviso?: string | null
+  /** Con "ok" y renglones para agregar: los que quedaron agregados en la NP (2026-12-15-np-agregar-bombeo, 6.2). */
+  agregados?: ClaveServicio[]
   /**
    * Con "ok": la fila de la NP en el listado (la que se leyó al verificar) tiene el ícono Autorizar (solo lectura,
    * `autorizacionEnListado`). null = no se pudo saber. La autoriza la pasada de siempre (spec 2026-11-18, 5.2 paso 5).
@@ -1166,13 +1176,23 @@ export async function ajustarCantidadNp(nav: NavegadorNp, d: DatosAjuste, o: Opc
   /** Lo mismo para cada renglón del bombeo (spec 2026-12-02, 6.5): la cantidad a poner (null = no se toca) y los avisos. */
   const svPoner = new Map<string, number>()
   const svAvisos: string[] = []
+  /** Los renglones del bombeo que la NP no tiene y se agregan (2026-12-15-np-agregar-bombeo, 6.2) y los que ya estaban
+   *  cargados a mano (D8: no se agregan ni se tocan). */
+  const aAgregar: ServicioAjuste[] = []
+  const aMano = new Set<string>()
   const cantSv = (x: { servicios?: LecturaAjuste["servicios"] }, clave: string) => x.servicios?.find((s) => s.clave === clave)?.cantidad ?? 0
-  /** ¿La lectura ya está en el objetivo? (el hormigón y, si se pone, la fibra y el bombeo; sin renglón = 0) */
+  /** ¿La lectura ya está en el objetivo? (el hormigón y, si se pone, la fibra y el bombeo; sin renglón = 0; nada por agregar) */
   const enObjetivo = (x: { cantidad: number; fibraCantidad: number | null; servicios?: LecturaAjuste["servicios"] }) =>
-    igual(x.cantidad, d.objetivo) && (kgPoner === null || igual(x.fibraCantidad ?? 0, kgPoner)) && [...svPoner].every(([k, q]) => igual(cantSv(x, k), q))
+    !aAgregar.length && igual(x.cantidad, d.objetivo) && (kgPoner === null || igual(x.fibraCantidad ?? 0, kgPoner)) && [...svPoner].every(([k, q]) => igual(cantSv(x, k), q))
+  const conAgregar = svs.some((s) => !!s.agregar)
+  /** Lo agregado que se leyó (para guardarlo aunque la verificación termine en «revisar», 2026-12-15). */
+  const deAgregados = (x: { servicios?: LecturaAjuste["servicios"] } | null) =>
+    x && conAgregar ? { servicios: svs.map((s) => ({ clave: s.clave, cantidad: cantSv(x, s.clave) })), agregados: svs.filter((s) => !!s.agregar && !aMano.has(s.clave) && cantSv(x, s.clave) > TOL_AJUSTE).map((s) => s.clave) } : {}
   const conFibraRes = (x: { fibraCantidad: number | null; servicios?: LecturaAjuste["servicios"] }) => ({
     ...(fb ? { fibraKg: x.fibraCantidad ?? 0, fibraAviso } : {}),
     ...(svs.length ? { servicios: svs.map((s) => ({ clave: s.clave, cantidad: cantSv(x, s.clave) })), serviciosAviso: svAvisos.length ? svAvisos.join(" ") : null } : {}),
+    // Los agregados: los renglones para agregar que la NP tiene ahora (salvo los que ya estaban cargados a mano)
+    ...(conAgregar ? { agregados: svs.filter((s) => !!s.agregar && !aMano.has(s.clave) && cantSv(x, s.clave) > TOL_AJUSTE).map((s) => s.clave) } : {}),
   })
   let leidoAntes: number | null = null
   try {
@@ -1196,6 +1216,21 @@ export async function ajustarCantidadNp(nav: NavegadorNp, d: DatosAjuste, o: Opc
     // El bombeo (spec 2026-12-02, 6.5): lo mismo, renglón por renglón (nunca frena el hormigón, D8)
     for (const s of svs) {
       const ls = l.servicios.find((x) => x.clave === s.clave)
+      // Agregar el que falta (2026-12-15, 6.2). Ya está y no hubo corte: lo cargó una persona (D8), no se toca. Con corte
+      // en el Grabar, el que está es el nuestro que llegó: va al objetivo como siempre
+      if (s.agregar && !s.sinArticulo && s.cantNp === null && s.objetivo !== null && s.objetivo > TOL_AJUSTE) {
+        if (!ls?.renglon) {
+          aAgregar.push(s)
+          continue
+        }
+        if (!d.cortado) {
+          // El intento anterior se cortó agregando (C2: el agregar pudo quedar escrito): no es «a mano», no se sabe
+          if (d.agregarCortado) throw new Corte("revisar", `Un intento anterior de agregar el bombeo se cortó y la ${d.numero || "NP"} ya tiene ${s.nombre}. No se grabó nada: revisala en Zomatik.`, false, l.det?.html || "")
+          aMano.add(s.clave)
+          svAvisos.push(msjYaCargadoAMano(d.numero, s.nombre))
+          continue
+        }
+      }
       const tiene = ls?.cantidad ?? 0
       const unidad = unidadServicio(s.clave)
       const dx = decidirExtra({
@@ -1220,25 +1255,92 @@ export async function ajustarCantidadNp(nav: NavegadorNp, d: DatosAjuste, o: Opc
     if (enObjetivo(l)) return { estado: "ok", mensaje: null, paso, leido: l.cantidad, totalAntes, totalDespues: totalAntes, yaEstaba: true, porAutorizar: l.fila.porAutorizar, ...conFibraRes(l) }
 
     await marcar("decidir")
+    // Agregar el bombeo que falta (2026-12-15-np-agregar-bombeo, 6.2, captura C1): como "agregar artículo" del navegador,
+    // `manage_pedidos.php` de ESTA NP (pedidos=N y su pedidos_unico) con los renglones de antes en fparam y el código de
+    // sistema en `farticulo`. Cada detalle tiene que traer los de antes y UNO nuevo de ese artículo; al nuevo se le pone
+    // la cantidad y el precio a mano, y a todos se les vuelve a poner lo que tenían (por si Zomatik rearma el borrador).
+    // `lect` es la lectura que se graba (la de recién o, si el agregar no salió, la relectura)
+    let lect = l
+    let det: Detalle | null = l.det
+    let filas: Renglon[] = l.renglones
+    /** El renglón nuevo (id del renglón en Zomatik) → el servicio que se agregó y su cantidad. */
+    const nuevos = new Map<string, { s: ServicioAjuste; q: number }>()
+    if (aAgregar.length) {
+      const c = l.form.campos
+      const proyecto = Number(c.proyecto || 0) || null
+      const baseQ: [string, string][] = [["fcliente", c.idcliente || "0"], ["facopio", c.acopio ?? ""], ["forigen", (c.origen as string) || "1"]]
+      /** Lo que tenía cada renglón (cantidad y costo, en el renglón y en sus campos), tal cual. */
+      const comoEn = (r: Renglon, de: Renglon): Renglon => {
+        const val = new Map(de.campos.filter((x) => /^(costo|cantidad)\d+$/i.test(x.nombre)).map((x) => [x.nombre.toLowerCase(), x.valor]))
+        return { ...r, costo: de.costo, cantidad: de.cantidad, campos: r.campos.map((x) => (val.has(x.nombre.toLowerCase()) ? { ...x, valor: val.get(x.nombre.toLowerCase())! } : x)) }
+      }
+      let bien = true
+      for (const s of aAgregar) {
+        await marcar(`agregar_${s.clave}`)
+        let nuevo: Detalle
+        try {
+          nuevo = await manage(nav, c, [...baseQ, ["fparam", fparamDe(filas)], ["farticulo", String(s.agregar!.codigoSistema)], ["flista", c.idlista || "0"]], proyecto, azar)
+        } catch (e) {
+          if (!(e instanceof Corte)) throw e // red o sesión: se reintenta todo (antes de Grabar)
+          bien = false
+          break
+        }
+        const ids = new Set(filas.map((r) => r.codigo))
+        const sumados = nuevo.renglones.filter((r) => !ids.has(r.codigo))
+        if (!esDetalle(nuevo.html) || nuevo.renglones.length !== filas.length + 1 || filas.some((r) => !nuevo.renglones.some((x) => x.codigo === r.codigo)) || sumados.length !== 1 || renglonesDeServicio(sumados, s).length !== 1) {
+          bien = false
+          break
+        }
+        nuevos.set(sumados[0].codigo, { s, q: Math.max(0, s.objetivo as number) })
+        det = nuevo
+        filas = nuevo.renglones.map((r) => {
+          const antes = filas.find((x) => x.codigo === r.codigo)
+          if (antes) return comoEn(r, antes)
+          const n = nuevos.get(r.codigo)!
+          return conCosto(conCantidad(r, n.q), n.s.agregar!.precio)
+        })
+      }
+      if (!bien) {
+        // No se graba ese detalle: se relee la NP (página nueva). Con renglones de más, el agregar escribió directo en la
+        // NP (C2): "revisar" sin grabar. Si no, sigue solo con lo que la NP ya tenía, con el aviso (nunca frena el hormigón)
+        await marcar("releer_np")
+        let r2: LecturaAjuste
+        try {
+          r2 = await leerNpParaAjuste(nav, d, { azar })
+        } catch (e) {
+          if (e instanceof Corte) return { estado: "revisar", mensaje: `No se pudo agregar el bombeo y la NP quedó distinta: ${e.message}`, paso, leido: l.cantidad, recorte: e.recorte }
+          throw e
+        }
+        if (r2.renglones.length !== l.renglones.length) return { estado: "revisar", mensaje: `Al agregar el bombeo la ${d.numero || "NP"} quedó con renglones de más sin grabar. No se grabó nada: revisala en Zomatik.`, paso, leido: l.cantidad, recorte: recorte(r2.det?.html || "") }
+        if (!igual(r2.cantidad, l.cantidad)) return { estado: "revisar", mensaje: msjNpCambio(r2.cantidad, d.m3Np), paso, leido: r2.cantidad }
+        for (const s of aAgregar) svAvisos.push(msjNoSePudoAgregar(d.numero, s.nombre))
+        aAgregar.length = 0
+        nuevos.clear()
+        lect = r2
+        det = r2.det
+        filas = r2.renglones
+        if (enObjetivo(lect)) return { estado: "ok", mensaje: null, paso, leido: l.cantidad, totalAntes, totalDespues: totalAntes, yaEstaba: true, porAutorizar: l.fila.porAutorizar, ...conFibraRes(lect) }
+      }
+    }
     await marcar("editar_detalle")
     // El hormigón en el objetivo y, si lleva, la fibra y el bombeo en sus cantidades (los demás campos como están)
-    const svDe = (r: Renglon) => l.servicios.find((x) => x.renglon === r)
-    const rs = l.renglones.map((r) => {
-      if (r === l.renglon) return conCantidad(r, d.objetivo)
-      if (r === l.fibraRenglon && kgPoner !== null) return conCantidad(r, kgPoner)
+    const svDe = (r: Renglon) => lect.servicios.find((x) => !!x.renglon && x.renglon.codigo === r.codigo)
+    const rs = filas.map((r) => {
+      if (r.codigo === lect.renglon.codigo) return conCantidad(r, d.objetivo)
+      if (lect.fibraRenglon && r.codigo === lect.fibraRenglon.codigo && kgPoner !== null) return conCantidad(r, kgPoner)
       const sv = svDe(r)
       return sv && svPoner.has(sv.clave) ? conCantidad(r, svPoner.get(sv.clave)!) : r
     })
-    // Para ver que el total quedó en proporción: con un renglón, las cantidades (como siempre); con fibra o bombeo, los
-    // subtotales. Sin un costo legible no se puede controlar: no se graba
-    const varios = l.renglones.length > 1
+    // Para ver que el total quedó en proporción: con un renglón, las cantidades (como siempre); con fibra o bombeo (antes
+    // o después de agregar), los subtotales. Sin un costo legible no se puede controlar: no se graba
+    const varios = l.renglones.length > 1 || rs.length > 1
     const subAntes = varios ? subtotalRenglones(l.renglones) : l.cantidad
-    if (subAntes === null || subtotalRenglones(rs) === null) return { estado: "revisar", mensaje: `No se pudo leer el costo de los renglones de la NP (con ${l.fibraRenglon ? "fibra" : "bombeo"}). No se tocó: revisala.`, paso, leido: l.cantidad, recorte: recorte(l.det?.html || "") }
+    if (subAntes === null || subtotalRenglones(rs) === null) return { estado: "revisar", mensaje: `No se pudo leer el costo de los renglones de la NP (con ${l.fibraRenglon ? "fibra" : "bombeo"}). No se tocó: revisala.`, paso, leido: l.cantidad, recorte: recorte(det?.html || "") }
     await marcar("grabar_np")
     grabado = true
     await aRebucret(nav)
-    const { cuerpo, tipo } = cuerpoGrabar(l.form.orden, {}, l.det, rs, boundary)
-    const g = await nav.post(l.accion, cuerpo, tipo)
+    const { cuerpo, tipo } = cuerpoGrabar(lect.form.orden, {}, det, rs, boundary)
+    const g = await nav.post(lect.accion, cuerpo, tipo)
     const no = rechazo(g)
 
     // Comprobar en Zomatik: la NP abierta de nuevo (página nueva) con UN renglón en el objetivo y el total en proporción
@@ -1249,6 +1351,12 @@ export async function ajustarCantidadNp(nav: NavegadorNp, d: DatosAjuste, o: Opc
     } catch (e) {
       if (!(e instanceof Corte)) throw e
     }
+    // Se agregaba el bombeo y Zomatik dijo que no: no quedó ninguno de los agregados ni cambió el hormigón (si solo se
+    // agregaba, el hormigón ya estaba en el objetivo): es el rechazo de siempre (2026-12-15)
+    if (v && no && nuevos.size && igual(v.cantidad, l.cantidad) && ![...nuevos.values()].some((n) => cantSv(v!, n.s.clave) > TOL_AJUSTE)) {
+      if (rechazoPorFactura(no)) return { estado: "con_factura", mensaje: null, paso: "grabar_np", leido: l.cantidad, facturaTexto: `Zomatik contestó: ${no}`, recorte: recorte(g.html) }
+      return { estado: "error", mensaje: msjZomatikNoDejo(no), paso: "grabar_np", leido: l.cantidad, recorte: recorte(g.html) }
+    }
     // El hormigón en el objetivo manda; la fibra que no quedó es un aviso (el total se compara con lo que quedó de verdad)
     if (v && igual(v.cantidad, d.objetivo)) {
       if (kgPoner !== null && !igual(v.fibraCantidad ?? 0, kgPoner)) fibraAviso = `Zomatik dejó la fibra de la ${d.numero || "NP"} en ${m3Texto(v.fibraCantidad ?? 0)} kg (se mandaron ${m3Texto(kgPoner)}): revisala.`
@@ -1256,22 +1364,28 @@ export async function ajustarCantidadNp(nav: NavegadorNp, d: DatosAjuste, o: Opc
         const s = svs.find((x) => x.clave === k)!
         if (!igual(cantSv(v, k), q)) svAvisos.push(`Zomatik dejó ${s.nombre} de la ${d.numero || "NP"} en ${m3Texto(cantSv(v, k))} ${unidadServicio(s.clave)} (se mandaron ${m3Texto(q)}): revisala.`)
       }
+      // Lo agregado: la cantidad y el costo mandados (sin montos en el aviso; los montos van a Actividad)
+      for (const n of nuevos.values()) {
+        const sv = v.servicios.find((x) => x.clave === n.s.clave)
+        const costo = sv?.renglon ? numeroZomatik(sv.renglon.costo) : null
+        if (!sv?.renglon || !igual(sv.cantidad, n.q) || costo === null || Math.abs(costo - n.s.agregar!.precio) > 0.005) svAvisos.push(msjAgregadoDistinto(d.numero, n.s.nombre))
+      }
       const despues = v.fila?.total ?? null
       const subDespues = varios ? subtotalRenglones(v.renglones) : d.objetivo
       if (despues !== null && subDespues !== null && totalProporcional(totalAntes, subAntes, despues, subDespues))
         return { estado: "ok", mensaje: null, paso, leido: l.cantidad, totalAntes, totalDespues: despues, grabado: true, porAutorizar: v.fila?.porAutorizar ?? null, ...conFibraRes(v) }
       // Sin montos en el mensaje (lo ve Programación y Despacho): los totales van en totalAntes / totalDespues (Actividad y mail)
-      return { estado: "revisar", mensaje: msjTotalNoCerro(d.objetivo), paso, leido: l.cantidad, totalAntes, totalDespues: despues, grabado: true, recorte: recorte(g.html) }
+      return { estado: "revisar", mensaje: msjTotalNoCerro(d.objetivo), paso, leido: l.cantidad, totalAntes, totalDespues: despues, grabado: true, recorte: recorte(g.html), ...deAgregados(v) }
     }
     if (v && igual(v.cantidad, l.cantidad)) {
       if (no && rechazoPorFactura(no)) return { estado: "con_factura", mensaje: null, paso: "grabar_np", leido: l.cantidad, facturaTexto: `Zomatik contestó: ${no}`, recorte: recorte(g.html) }
       if (no) return { estado: "error", mensaje: msjZomatikNoDejo(no), paso: "grabar_np", leido: l.cantidad, recorte: recorte(g.html) }
-      return { estado: "revisar", mensaje: `Se grabó pero la NP sigue en ${m3Texto(l.cantidad)} m³. Revisala en Zomatik.`, paso, leido: l.cantidad, grabado: true, recorte: recorte(g.html) }
+      return { estado: "revisar", mensaje: `Se grabó pero la NP sigue en ${m3Texto(l.cantidad)} m³. Revisala en Zomatik.`, paso, leido: l.cantidad, grabado: true, recorte: recorte(g.html), ...deAgregados(v) }
     }
     return {
       estado: "revisar",
       mensaje: `Después de grabar, la NP ${v ? `tiene ${m3Texto(v.cantidad)} m³ (se esperaban ${m3Texto(d.objetivo)})` : "no se pudo leer"}${no ? ` · Zomatik dijo: ${no}` : ""}. Revisala en Zomatik.`,
-      paso, leido: l.cantidad, grabado: true, recorte: recorte(g.html),
+      paso, leido: l.cantidad, grabado: true, recorte: recorte(g.html), ...deAgregados(v),
     }
   } catch (e) {
     if (e instanceof Corte) return { estado: e.estado === "ok" ? "revisar" : e.estado, mensaje: e.message, paso, leido: leidoAntes, recorte: e.recorte, grabado }

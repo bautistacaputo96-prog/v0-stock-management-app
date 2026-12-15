@@ -1,5 +1,8 @@
 # Pedido de Programación: precio a mano por renglón (11/12/2026)
 
+> **15/12: D3 cambia** por `2026-12-15-np-agregar-bombeo` (D5): el bloqueo es por renglón; el bombeo y la bomba se
+> pueden cambiar mientras ninguna NP del pedido tenga ese renglón del sistema. La fibra, como acá.
+
 Fase 2 de `2026-12-09-np-sp-precio-items.md` (publicada). Spec del arquitecto. Rama nueva desde **`origin/main`**
 (`9be1618`): el `main` local de este checkout está atrasado y no tiene la fase 1 (`preciosItemsDeNp` no existe acá).
 Sin montos, clientes ni CUIT en código, fixtures ni pruebas (repo público). Migración nueva **sin aplicar** (sección 8).

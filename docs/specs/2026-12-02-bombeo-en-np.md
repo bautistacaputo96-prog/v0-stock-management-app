@@ -2,6 +2,8 @@
 
 > **09/12: sin 6.6** (lo remite «Remitir bombeo», D4 de `2026-12-08-remitir-bombeo`). **La pluma va a la NP**: ver
 > `2026-12-09-np-sp-bombeo`.
+> **15/12: 6.7 cambia** por `2026-12-15-np-agregar-bombeo`: a la NP propia que salió sin el bombeo se le agrega (edición
+> de siempre, con el precio a mano del pedido); el aviso «agregalo a mano» queda para las demás.
 
 Rama `feat/bombeo-np` (sale de `origin/main` 421e9d9). Migración `supabase/migrations/202612021200_bombeo_np.sql`
 **sin aplicar** (sección 9). Todo lo del robot queda detrás de una llave **apagada** (`zomatik_np_config.bombeo_activo`).

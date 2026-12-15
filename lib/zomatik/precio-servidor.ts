@@ -14,7 +14,7 @@
  * Sin imports de np-servidor.ts (la Actividad la deja quien llama, con `log`).
  */
 import { sbServicio } from "@/lib/auth/servidor"
-import { MSJ_LISTA_SIN_REMITO, comprobanteDe, esNpSinProgramar, itemsBloqueados, listaActiva, precioBloqueado, precioValido, textoPrecio, type Lista } from "@/lib/zomatik/np"
+import { MSJ_LISTA_SIN_REMITO, algunaNpSalio, comprobanteDe, esNpSinProgramar, itemsBloqueados, listaActiva, precioBloqueado, precioValido, textoPrecio, type ItemsBloqueados, type Lista } from "@/lib/zomatik/np"
 import type { PreciosItems, TipoBomba } from "@/lib/bombeo"
 
 type SB = ReturnType<typeof sbServicio>
@@ -124,12 +124,47 @@ async function articuloDeFormula(sb: SB, formulaId: string): Promise<number | nu
   return num((data as { zomatik_articulo_codigo?: unknown } | null)?.zomatik_articulo_codigo)
 }
 
-type NpDelPedido = { n: number; tipo: string; formula_id: string | null; estado: string; paso: string | null; numero: string | null }
+type NpDelPedido = {
+  n: number; tipo: string; formula_id: string | null; estado: string; paso: string | null; numero: string | null
+  bombeo_m3?: number | null; bomba_unidades?: number | null; bomba_pluma_unidades?: number | null
+}
 
+/**
+ * Las NP del pedido con su bombeo del sistema (para el bloqueo por renglón, D5 de 2026-12-15-np-agregar-bombeo). Sin la
+ * columna de la pluma (42703) se lee sin ella; sin las del bombeo, sin ninguna (el bombeo queda como si no estuviera).
+ */
 async function npsDelPedido(sb: SB, pedidoId: string): Promise<NpDelPedido[]> {
-  const { data, error } = await sb.from("zomatik_np").select("n, tipo, formula_id, estado, paso, numero").eq("scheduled_dispatch_id", pedidoId).order("n")
-  if (error) throw error
-  return (data as NpDelPedido[]) || []
+  const base = "n, tipo, formula_id, estado, paso, numero"
+  let r: { data: unknown; error: unknown } = { data: null, error: null }
+  for (const cols of [`${base}, bombeo_m3, bomba_unidades, bomba_pluma_unidades`, `${base}, bombeo_m3, bomba_unidades`, base]) {
+    r = await sb.from("zomatik_np").select(cols).eq("scheduled_dispatch_id", pedidoId).order("n")
+    if (!(r.error && (r.error as { code?: string }).code === "42703")) break
+  }
+  if (r.error) throw r.error
+  return (r.data as NpDelPedido[]) || []
+}
+
+/** Un pedido que no existe: para preguntarle a la función de los precios por renglón qué versión es, sin tocar nada. */
+const PEDIDO_NINGUNO = "00000000-0000-0000-0000-000000000000"
+
+/**
+ * ¿La base tiene la función de los precios por renglón que bloquea por renglón (migración 202612151200, D5 de
+ * 2026-12-15-np-agregar-bombeo)? Se le pregunta con un pedido que no existe y sin precios (no bloquea filas ni escribe
+ * nada): la nueva contesta `bloqueadas`; la de antes, no. Sin la nueva, la pantalla trata los tres como bloqueados
+ * cuando salió una NP (como antes), porque la base los rechazaría.
+ */
+async function bloqueaPorRenglon(sb: SB): Promise<boolean> {
+  const { data, error } = await sb.rpc("zomatik_np_precio_items_guardar" as never, { p_pedido: PEDIDO_NINGUNO, p_items: {}, p_usuario: "sistema (control)" } as never)
+  if (error) return false
+  return Array.isArray((data as { bloqueadas?: unknown } | null)?.bloqueadas)
+}
+
+/** El tipo de bomba del pedido (para saber qué columna bloquea el precio de la bomba). null si no se puede leer. */
+async function bombaTipoDe(sb: SB, pedidoId: string): Promise<TipoBomba | null> {
+  const { data, error } = await sb.from("scheduled_dispatches").select("bomba_tipo").eq("id", pedidoId).maybeSingle()
+  if (error) return null
+  const t = (data as { bomba_tipo?: string | null } | null)?.bomba_tipo
+  return t === "arrastre" || t === "pluma" ? t : null
 }
 
 export type PrecioPedido = {
@@ -161,8 +196,11 @@ export type PrecioPedido = {
   items?: PreciosItemsPedido
 }
 
-/** Los precios por renglón del pedido, como los ve la pantalla (solo con «Precio en la NP»). */
-export type PreciosItemsPedido = { bombeo_m3: number | null; bomba: number | null; bomba_tipo: TipoBomba | null; fibra_kg: number | null; bloqueado: boolean }
+/**
+ * Los precios por renglón del pedido, como los ve la pantalla (solo con «Precio en la NP»). `bloqueados`: cuáles ya no se
+ * pueden cambiar (D5 de 2026-12-15-np-agregar-bombeo); `bloqueado`: los tres.
+ */
+export type PreciosItemsPedido = { bombeo_m3: number | null; bomba: number | null; bomba_tipo: TipoBomba | null; fibra_kg: number | null; bloqueado: boolean; bloqueados: ItemsBloqueados }
 
 /** Un artículo de servicio (bombeo) con su precio en la lista de la copia (neto). */
 export type PrecioServicio = { articulo: number; nombre: string; precio: number | null }
@@ -182,7 +220,11 @@ export async function precioParaPedido(o: { formulaId: string; remito: string | 
     out.numero_np = out.bloqueado ? nps.find((n) => n.tipo === "nueva" && n.formula_id === o.formulaId && n.numero)?.numero ?? null : null
     if (out.preciosItems) {
       const it = itemsDeFila(fila)
-      out.items = { bombeo_m3: it.bombeo_m3, bomba: it.bomba, bomba_tipo: it.bomba_tipo, fibra_kg: it.fibra_kg, bloqueado: itemsBloqueados(nps) }
+      // Lo que va a aceptar la base: con la función nueva, por renglón; con la de antes, los tres si salió una NP
+      const porRenglon = await bloqueaPorRenglon(sb)
+      const salio = algunaNpSalio(nps)
+      const bloqueados = porRenglon ? itemsBloqueados(nps, { bombaTipo: await bombaTipoDe(sb, o.pedidoId) }) : { bombeo_m3: salio, bomba: salio, fibra_kg: salio }
+      out.items = { bombeo_m3: it.bombeo_m3, bomba: it.bomba, bomba_tipo: it.bomba_tipo, fibra_kg: it.fibra_kg, bloqueado: bloqueados.bombeo_m3 && bloqueados.bomba && bloqueados.fibra_kg, bloqueados }
     }
   }
   const art = await articuloDeFormula(sb, o.formulaId)
@@ -376,14 +418,16 @@ export function hayItemsEnFila(f: FilaPrecio | null): boolean {
   return it.bombeo_m3 !== null || it.bomba !== null || it.fibra_kg !== null
 }
 
-export type ResultadoGuardarItems = { ok: boolean; bloqueado: boolean; cambio: boolean; sinMigracion?: boolean; error?: string }
+/** `bloqueadas`: los renglones pedidos que la base no cambió porque ya están en la NP (con la migración 202612151200). */
+export type ResultadoGuardarItems = { ok: boolean; bloqueado: boolean; cambio: boolean; bloqueadas?: string[]; sinMigracion?: boolean; error?: string }
 
 /**
  * Guarda los precios por renglón del pedido (D9 de 2026-12-11-pedido-precio-items), con las NP del pedido bloqueadas
  * en la base. `items`: las claves presentes se cambian (null = vuelve a la lista), las ausentes no se tocan. Solo se
  * guarda lo que va a la NP (`va`, D7) y distinto de la lista (D8), contra la lista de la copia de ahora. `bombaTipo`: el
  * del pedido guardado (D2); si `items.bomba_tipo` dice otro, la bomba no se toca (se tipeó para la otra). La base no
- * cambia nada si alguna NP nueva del pedido ya salió (`bloqueado`, D3). `log` deja la Actividad (con montos).
+ * cambia los renglones que ya están en la NP (`bloqueadas`, D5 de 2026-12-15-np-agregar-bombeo; con la función de antes,
+ * nada si alguna NP nueva salió: `bloqueado`, D3). `log` deja la Actividad (con montos).
  */
 export async function guardarPreciosItems(
   sb: SB,
@@ -409,9 +453,16 @@ export async function guardarPreciosItems(
     if (faltaColumna(error)) return { ok: false, bloqueado: false, cambio: false, sinMigracion: true }
     throw error
   }
-  const r = (data || {}) as { ok?: boolean; bloqueado?: boolean; cambio?: boolean; error?: string; antes?: { bombeo_m3?: unknown; bomba?: unknown; bomba_tipo?: unknown; fibra_kg?: unknown } | null }
-  const res: ResultadoGuardarItems = { ok: r.ok !== false, bloqueado: !!r.bloqueado, cambio: !!r.cambio, ...(r.error ? { error: r.error } : {}) }
-  if (log && res.bloqueado) await log({ "Qué pasó": "No se cambiaron los precios de la NP (bombeo y fibra): la NP ya salió" })
+  const r = (data || {}) as { ok?: boolean; bloqueado?: boolean; bloqueadas?: unknown; cambio?: boolean; error?: string; antes?: { bombeo_m3?: unknown; bomba?: unknown; bomba_tipo?: unknown; fibra_kg?: unknown } | null }
+  const bloqueadas = Array.isArray(r.bloqueadas) ? r.bloqueadas.filter((x): x is string => typeof x === "string") : null
+  const res: ResultadoGuardarItems = { ok: r.ok !== false, bloqueado: !!r.bloqueado, cambio: !!r.cambio, ...(bloqueadas ? { bloqueadas } : {}), ...(r.error ? { error: r.error } : {}) }
+  if (log && res.bloqueado) {
+    // Con la función nueva, renglón por renglón (D5); con la de antes, todos juntos (D3)
+    if (bloqueadas) {
+      const nombre = (k: string) => (k === "bombeo_m3" ? "m³ bombeados" : k === "bomba" ? (o.bombaTipo === "pluma" ? "bomba pluma" : "bomba de arrastre") : "fibra")
+      for (const k of bloqueadas) await log({ "Qué pasó": `No se cambió el precio de ${nombre(k)}: ya está en la NP` })
+    } else await log({ "Qué pasó": "No se cambiaron los precios de la NP (bombeo y fibra): la NP ya salió" })
+  }
   if (log && res.cambio) {
     const antes = r.antes || {}
     // La bomba que vuelve a la lista: la que tenía el precio
@@ -420,6 +471,7 @@ export async function guardarPreciosItems(
     const por = { bombeo_m3: "/m³", bomba: " c/u", fibra_kg: "/kg" } as const
     const partes: string[] = []
     for (const k of claves) {
+      if (bloqueadas?.includes(k)) continue // ya está en la NP: no cambió
       const v = precios[k]
       const a = num(antes[k])
       const mismoTipo = k !== "bomba" || v === null || antes.bomba_tipo === o.bombaTipo

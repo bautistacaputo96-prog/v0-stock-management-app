@@ -294,6 +294,95 @@ export const unidadServicio = (clave: ClaveServicio) => (clave === "bombeo_m3" ?
 
 export const MSJ_NP_SIN_BOMBEO = "La NP de este pedido no tiene el bombeo: agregalo a mano en Zomatik o avisale a quien hace las NP."
 
+// ── Agregar el bombeo a la NP que salió sin él (docs/specs/2026-12-15-np-agregar-bombeo.md) ──
+
+/** Un renglón de bombeo que se agrega a la NP: el artículo (código de sistema), cuánto y el precio puesto a mano (neto). */
+export type AgregarBombeo = { clave: ClaveServicio; cantidad: number; precio: number; codigoSistema: number }
+
+/** Lo que lee el servidor para saber si a la NP se le agrega el bombeo (sección 4). */
+export type EntradaAgregable = {
+  /** Las llaves de la planta: la NP, la edición (`editar_activo`), el bombeo y si tiene el artículo de la pluma. */
+  llaves: { np: boolean; editar: boolean; bombeo: boolean; pluma: boolean }
+  pedido: (PedidoBombeo & { id: string; status?: string | null }) | null
+  /** Al finalizar (D7): no mira si el pedido terminó (es para saber si había algo para agregar y avisar). */
+  alFinalizar?: boolean
+  np: {
+    scheduled_dispatch_id: string | null; tipo: string
+    /** Con la marca del sistema (ni traída ni sin programar) y `editableDe` (en Zomatik, sin factura conocida, sin decisión de saldo, sin otro pedido activo). */
+    editable: boolean
+    bombeo_m3?: number | string | null; bomba_unidades?: number | string | null; bomba_pluma_unidades?: number | string | null
+    bombeo_aviso_at?: string | null
+  }
+  /** Los m³ que tiene que quedar la NP (los de la NP, o el objetivo de la edición). */
+  m3Objetivo: number
+  /** Cuántas NP vigentes usa o tiene el pedido además de esta (D3: tiene que ser 0). */
+  otras: number
+  /** Los precios puestos a mano en el pedido (null = ninguno). */
+  precios: PreciosItems | null
+  /** El código visible y el de sistema (de la copia de artículos) de cada artículo del bombeo de la planta. */
+  articulos: Partial<Record<ClaveServicio, { codigo: number; codigoSistema: number | null } | null>>
+}
+
+export type Agregable =
+  | { estado: "no"; motivo: string }
+  | { estado: "falta_precio"; claves: ClaveServicio[] }
+  | { estado: "falta_articulo"; codigo: number }
+  | { estado: "listo"; objetivo: Bombeo; agregar: AgregarBombeo[] }
+
+const positivo = (v: unknown) => Number(v) > 0
+
+/**
+ * ¿A esta NP se le agrega el bombeo del pedido? (sección 4, sin imports): llaves; el pedido lleva bombeo y sigue vivo;
+ * la NP es propia, nueva, del sistema y editable; es la única del pedido (D3); sin aviso anterior (D6); y por cada
+ * renglón que el sistema no puso (su columna null) y el pedido pide (> 0): el precio a mano (D4) y el código de sistema.
+ * Cantidades: `objetivoBombeo` con los m³ objetivo de la NP y sin otras NP.
+ */
+export function bombeoAgregable(e: EntradaAgregable): Agregable {
+  const no = (motivo: string): Agregable => ({ estado: "no", motivo })
+  if (!e.llaves.np || !e.llaves.editar || !e.llaves.bombeo) return no("llaves")
+  const ped = e.pedido
+  if (!ped || !llevaBombeo(ped)) return no("sin bombeo")
+  const pluma = ped.bomba_tipo === "pluma"
+  if (pluma && !e.llaves.pluma) return no("sin pluma")
+  if (!e.alFinalizar && (ped.status === "cancelled" || ped.status === "completed")) return no("pedido cerrado")
+  if (e.np.scheduled_dispatch_id !== ped.id || e.np.tipo !== "nueva" || !e.np.editable) return no("NP no editable")
+  if (e.otras > 0) return no("otras NP")
+  if (e.np.bombeo_aviso_at) return no("ya avisado")
+  const objetivo = objetivoBombeo({ pedido: bombeoDelPedido(ped), m3Objetivo: e.m3Objetivo, otras: [] })
+  const columna: Record<ClaveServicio, unknown> = { bombeo_m3: e.np.bombeo_m3, bomba_arrastre: e.np.bomba_unidades, bomba_pluma: e.np.bomba_pluma_unidades }
+  const cuanto: Record<ClaveServicio, number> = { bombeo_m3: objetivo.m3, bomba_arrastre: objetivo.unidades, bomba_pluma: objetivo.pluma }
+  // Solo los renglones que el sistema no puso y el pedido pide (un renglón con 0 no se agrega)
+  const claves = CLAVES_SERVICIO.filter((k) => cuanto[k] > 0 && !positivo(columna[k]))
+  if (!claves.length) return no("nada para agregar")
+  const precioDe = (k: ClaveServicio) => (k === "bombeo_m3" ? e.precios?.bombeo_m3 : e.precios?.bomba_tipo === ped.bomba_tipo ? e.precios?.bomba : null)
+  const sinPrecio = claves.filter((k) => !precioOk(precioDe(k)))
+  if (sinPrecio.length) return { estado: "falta_precio", claves: sinPrecio }
+  for (const k of claves) {
+    const a = e.articulos[k]
+    if (!a || !a.codigoSistema) return { estado: "falta_articulo", codigo: a?.codigo ?? 0 }
+  }
+  return { estado: "listo", objetivo, agregar: claves.map((k) => ({ clave: k, cantidad: cuanto[k], precio: precioDe(k) as number, codigoSistema: e.articulos[k]!.codigoSistema as number })) }
+}
+
+/** Lo que ve Programación de la NP a la que se le agrega el bombeo (sin montos). null = no se agrega (el aviso de hoy). */
+export type EstadoAgregar = "listo" | "falta_precio" | "falta_articulo" | "en_curso"
+
+export const msjFaltaArticuloCopia = (codigo: number | string | null | undefined) => `Falta ${codigo || "el artículo"} en la copia de artículos: tocá «Actualizar desde Zomatik» en Vínculos.`
+export const MSJ_AGREGAR_SIN_PERMISO = "La NP no tiene el bombeo. Se agrega solo cuando alguien con permiso de precios ponga el precio."
+export const MSJ_AGREGAR_EN_MINUTOS = "Se agrega a la NP en unos minutos."
+export const MSJ_AGREGAR_PONE_PRECIO = "Poné el precio: no está en la lista."
+export const CHIP_AGREGANDO_BOMBEO = "NP: agregando bombeo"
+export const tituloAgregarBombeo = (numero: string | null | undefined) => `Bombeo para agregar a la ${numero || "NP"} (sin IVA)`
+/** D7: el pedido terminó con la edición de agregar pendiente. */
+export const MSJ_AGREGAR_FINALIZO = "El pedido terminó antes de agregar el bombeo a la NP: cargalo a mano en Zomatik y remitilo con «Remitir bombeo»."
+export const MSJ_AGREGAR_FACTURA = "La NP tiene factura: el bombeo no se pudo agregar. Cargalo a mano en Zomatik."
+export const msjAgregarRechazo = (texto: string | null | undefined) => `Zomatik no dejó agregar el bombeo: ${String(texto || "sin motivo").replace(/\.$/, "")}.`
+export const MSJ_AGREGAR_PRECIO_CAMBIO = "El precio del bombeo cambió mientras se agregaba: revisalo en Zomatik."
+/** Lo que dice el robot de un renglón que no agregó (sin montos). */
+export const msjYaCargadoAMano = (np: string | null | undefined, articulo: string) => `La ${np || "NP"} ya tiene ${articulo} cargado a mano: el sistema no lo agregó ni lo tocó.`
+export const msjNoSePudoAgregar = (np: string | null | undefined, articulo: string) => `No se pudo agregar ${articulo} a la ${np || "NP"}: cargalo a mano en Zomatik.`
+export const msjAgregadoDistinto = (np: string | null | undefined, articulo: string) => `Zomatik dejó ${articulo} de la ${np || "NP"} con otra cantidad o precio: revisala.`
+
 /**
  * ¿Mostrar el aviso de la NP sin bombeo? Con la llave del bombeo de la planta, un pedido que lleva bombeo y NP suyas ya
  * en Zomatik sin ningún renglón de bombeo del sistema (NP con saldo, de antes de prender la llave o que no se pudo
