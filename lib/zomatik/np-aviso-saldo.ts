@@ -188,15 +188,13 @@ export function npsQueFrenan(lista: CandidatoAvisoNp[], o: { descartadas?: strin
   return lista.filter((c) => c.origen === "sistema" && c.mismoArticulo === true && !c.otraFormula && c.usable !== false && !!c.np_id && Number(c.libre) > 0.001 && !fuera.has(c.np_id))
 }
 
-/** R/X: lo que dice cada uno, para el aviso de otro remito. */
-const textoRemito = (r: "R" | "X") => (r === "R" ? "con factura (R)" : "sin factura (X)")
 /**
  * La NP con saldo es de otro tipo de remito que el pedido (15/12/2026: Santa Rita 11/12, el pedido se cargó en X y la NP
- * 1218 con saldo era R; se generó una NP nueva y hubo que rehacer los remitos). No frena: lo dice claro y el botón
+ * 1218 con saldo era R; se generó una NP nueva y hubo que rehacer los remitos). No frena: pregunta y el botón
  * «Usar esta NP» pasa el pedido al remito de la NP.
  */
 export const msjOtroRemitoAviso = (np: "R" | "X", pedido: "R" | "X") =>
-  `Esta NP es ${textoRemito(np)} y el pedido está ${textoRemito(pedido)}. Si el pedido va ${np === "R" ? "con factura" : "sin factura"}, usala: el pedido pasa a ${np}.`
+  `Este cliente tiene una NP con saldo con remito ${np}. ¿Seguro que este pedido va con remito ${pedido}?`
 /** El botón «Usar esta NP» cuando el remito es otro. */
 export const botonOtroRemito = (np: "R" | "X") => `Usar esta NP (pasa a ${np})`
 
