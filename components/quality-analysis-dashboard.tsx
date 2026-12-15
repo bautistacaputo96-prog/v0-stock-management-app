@@ -6,6 +6,8 @@ import { todasLasFilas } from "@/lib/gps-viajes"
 import { limitesHistograma } from "@/lib/calidad"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
@@ -155,7 +157,8 @@ export function QualityAnalysisDashboard({ plants, selectedPlantId: initialPlant
   const [granulometriaTests, setGranulometriaTests] = useState<GranulometriaTest[]>([])
   const [loading, setLoading] = useState(true)
   const [selectedFormulaType, setSelectedFormulaType] = useState<string>("all")
-  const [selectedFormulaCode, setSelectedFormulaCode] = useState<string>("all")
+  // Códigos elegidos (15/12/2026: se pueden elegir varios). Vacío = todos
+  const [selectedFormulaCodes, setSelectedFormulaCodes] = useState<string[]>([])
   const [quantileType, setQuantileType] = useState<"10" | "5">("10") // 10% CIRSOC 201:2005, 5% for older
   const [busquedaMuestra, setBusquedaMuestra] = useState("")
   const [filtroEdad, setFiltroEdad] = useState<"todas" | "7" | "28">("todas")
@@ -291,12 +294,12 @@ export function QualityAnalysisDashboard({ plants, selectedPlantId: initialPlant
         if (!match || match[0].toUpperCase() !== selectedFormulaType.toUpperCase()) return false
       }
       // Formula code filter
-      if (selectedFormulaCode !== "all" && c.dispatch?.formula?.code !== selectedFormulaCode) {
+      if (selectedFormulaCodes.length > 0 && !selectedFormulaCodes.includes(c.dispatch?.formula?.code || "")) {
         return false
       }
       return true
     })
-  }, [cylinders, dateRange, selectedFormulaType, selectedFormulaCode])
+  }, [cylinders, dateRange, selectedFormulaType, selectedFormulaCodes])
 
   // Get 28-day results only for statistical analysis
   // Un resultado a 28 días por MUESTRA: las probetas de 28 días de un mismo camión
@@ -858,7 +861,7 @@ export function QualityAnalysisDashboard({ plants, selectedPlantId: initialPlant
 
             <div className="space-y-1">
               <Label className="text-xs">Tipo</Label>
-              <Select value={selectedFormulaType} onValueChange={(v) => { setSelectedFormulaType(v); setSelectedFormulaCode("all") }}>
+              <Select value={selectedFormulaType} onValueChange={(v) => { setSelectedFormulaType(v); setSelectedFormulaCodes([]) }}>
                 <SelectTrigger className="w-[100px] h-9">
                   <SelectValue placeholder="Tipo" />
                 </SelectTrigger>
@@ -873,19 +876,34 @@ export function QualityAnalysisDashboard({ plants, selectedPlantId: initialPlant
 
             <div className="space-y-1">
               <Label className="text-xs">Codigo</Label>
-              <Select value={selectedFormulaCode} onValueChange={setSelectedFormulaCode}>
-                <SelectTrigger className="w-[180px] h-9">
-                  <SelectValue placeholder="Codigo" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">Todos los codigos</SelectItem>
-                  {formulaCodes
-                    .filter(c => selectedFormulaType === "all" || c.match(new RegExp(selectedFormulaType, "i")))
-                    .map(c => (
-                      <SelectItem key={c} value={c}>{c}</SelectItem>
-                    ))}
-                </SelectContent>
-              </Select>
+              <Popover>
+                <PopoverTrigger asChild>
+                  <Button variant="outline" className="h-9 w-[220px] justify-between px-3 font-normal">
+                    <span className="truncate">
+                      {selectedFormulaCodes.length === 0 ? "Todos los codigos" : selectedFormulaCodes.length === 1 ? selectedFormulaCodes[0] : `${selectedFormulaCodes.length} codigos`}
+                    </span>
+                    <span className="ml-2 text-muted-foreground">▾</span>
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent className="w-[280px] p-2" align="start">
+                  <button type="button" className="mb-1 w-full rounded px-2 py-1 text-left text-sm hover:bg-muted" onClick={() => setSelectedFormulaCodes([])}>
+                    {selectedFormulaCodes.length === 0 ? "✓ " : ""}Todos los codigos
+                  </button>
+                  <div className="max-h-[300px] space-y-0.5 overflow-y-auto">
+                    {formulaCodes
+                      .filter(c => selectedFormulaType === "all" || c.match(new RegExp(selectedFormulaType, "i")))
+                      .map(c => (
+                        <label key={c} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm hover:bg-muted">
+                          <Checkbox
+                            checked={selectedFormulaCodes.includes(c)}
+                            onCheckedChange={(v) => setSelectedFormulaCodes(prev => (v ? [...prev.filter(x => x !== c), c] : prev.filter(x => x !== c)))}
+                          />
+                          <span className="truncate">{c}</span>
+                        </label>
+                      ))}
+                  </div>
+                </PopoverContent>
+              </Popover>
             </div>
 
             <div className="space-y-1">
