@@ -9,7 +9,10 @@
  *   gateAjuste       el remito (y su OF) de un pedido completo espera hasta que el ajuste de su NP esté ok, nada o a_mano;
  *                    y le da al remito el pendiente que tiene que traer Zomatik (4.4).
  *   remitirSinAjustar  escape gerencial: la NP se arregló a mano en Zomatik (con motivo). También es "Ya hice la
- *                    devolución" cuando la NP tiene factura (fase 1: la devolución es a mano).
+ *                    devolución" o "Dejar el saldo y remitir" de una NP con factura que quedó en revisar.
+ *
+ * NP con factura (docs/specs/2026-11-30-np-sin-abiertas.md, 6): si se despachó de menos no frena (ajuste "nada", la NP no
+ * se toca, OF y remito por lo despachado, lo que sobra queda de saldo y un mail a Juan). De más: como siempre, a mano.
  *
  * LLAVE PROPIA: `zomatik_np_config.ajustar_activo` (apagada por defecto), y además la de la NP y la de remitir.
  * `llaveAjuste()` es el único lugar que arma la llave que pide `navegadorAjuste()`. Con la llave apagada no se arma
@@ -19,7 +22,7 @@ import { sbServicio } from "@/lib/auth/servidor"
 import { mensajeZomatik, navegadorAjuste } from "@/lib/zomatik/cliente"
 import {
   PASO_AUTORIZADA, PASO_SIN_AUTORIZAR, actividadNp, deLasHermanas, avisarAjusteNp, avisarCaidaFila, avisarErrorZomatik, avisarFallaAcceso, avisarPendienteLargo, avisarZomatikVolvio, esFallaDeAcceso, tipoDeFalla,
-  type AvisarFn,
+  saldosDe, type AvisarFn,
 } from "@/lib/zomatik/np-servidor"
 import { avisarFibraNp, fibraCambia, fibraParaAjuste, guardarFibraNp, type FibraAjuste } from "@/lib/zomatik/np-servidor"
 import { avisarBombeoNp, bombeoCambia, bombeoDeServicios, bombeoParaAjuste, guardarBombeoNp } from "@/lib/zomatik/np-servidor"
@@ -28,8 +31,8 @@ import { ajustarCantidadNp, totalesDeAjuste, type LlaveAjuste, type NavegadorNp 
 import { comprobanteDeNumero, esNpSinProgramar, esNpTraida, hoyAR, quedaTiempo, trabajoPendiente, type UsoSaldo } from "@/lib/zomatik/np"
 import { errorInterno } from "@/lib/zomatik/z1-robot"
 import {
-  EDICION_ABIERTA, MSJ_AJUSTE_ESPERA_EDICION, MSJ_EDICION_LO_DEJA_EL_AJUSTE, MSJ_ESPERANDO_AJUSTE, MSJ_NP_NO_AJUSTADA, ORIGEN_FINALIZAR, ORIGEN_PEDIDO, PASOS_GRABAR_AJUSTE, PASO_ADICIONAL_A_MANO, PASO_DEVOL_A_MANO, PASO_NP_SIN_USO,
-  edicionFija, m3Texto, marcaAjuste, msjConFactura, msjConFacturaExceso, msjSaldoDecididoEnMedio, pendienteEsperado, planificarAjuste, saldoDecidido, textoAjuste,
+  EDICION_ABIERTA, MSJ_AJUSTE_ESPERA_EDICION, MSJ_EDICION_LO_DEJA_EL_AJUSTE, MSJ_ESPERANDO_AJUSTE, MSJ_NP_NO_AJUSTADA, ORIGEN_FINALIZAR, ORIGEN_PEDIDO, PASOS_GRABAR_AJUSTE, MSJ_FACTURA_BOMBEO, MSJ_FACTURA_FIBRA, PASO_ADICIONAL_A_MANO, PASO_DEVOL_A_MANO, PASO_SALDO_CON_FACTURA, TOL_AJUSTE,
+  edicionFija, esSinUso, facturaDeTexto, m3Texto, marcaAjuste, msjConFacturaExceso, msjSaldoConFactura, msjSaldoDecididoEnMedio, msjSaldoFacturada, pendienteEsperado, planificarAjuste, saldoDecidido, textoAjuste,
   type EstadoAjuste, type PlanAjuste,
 } from "@/lib/zomatik/ajuste"
 import { configZ1, prepararRemitos, type ConfigZ1 } from "@/lib/zomatik/z1-servidor"
@@ -149,7 +152,7 @@ export async function planDelPedido(sb: SB, pedidoId: string, cfgs?: Record<stri
     pedidoId: ped.id, status: ped.status,
     despachos: despachos.map((d) => ({ id: d.id, m3: Number(d.quantity_m3), created_at: d.created_at })),
     remitirDesde: cfg!.remitir_desde, usosDelPedido: usosPed.map((u) => ({ ...u, m3: Number(u.m3) })),
-    nps: nps.map((x) => ({ id: x.id, n: x.n, m3: Number(x.m3), estado: x.estado, numero: x.numero, zomatik_codigo: x.zomatik_codigo, saldo_decision: x.saldo_decision ?? null, saldo_decision_por: x.saldo_decision_por ?? null })),
+    nps: nps.map((x) => ({ id: x.id, n: x.n, m3: Number(x.m3), estado: x.estado, numero: x.numero, zomatik_codigo: x.zomatik_codigo, saldo_decision: x.saldo_decision ?? null, saldo_decision_por: x.saldo_decision_por ?? null, marca: x.marca })),
     usosSaldo, remitidoPorNp, sinRemitir,
     // NP sin programar (D11, 08/12): su saldo se conserva para otro pedido
     conservar: new Set(nps.filter((x) => esNpSinProgramar(x.marca)).map((x) => x.id)),
@@ -173,14 +176,14 @@ export const msjAjustePrevio = (numero: string | null) => `La ${numero || "NP"} 
 // Avisos
 // ---------------------------------------------------------------------------
 
-/** Ajuste en "revisar" o "error": un mail a Bautista por episodio (15.4). */
-async function avisarTrabado(sb: SB, avisar: AvisarFn, a: { marca: string; scheduled_dispatch_id: string | null }, numero: string | null, estado: "revisar" | "error", mensaje: string | null, recorte?: string, totales?: Record<string, string> | null) {
+/** Ajuste en "revisar" o "error": un mail a Bautista por episodio (15.4). Una NP sin uso (`paso`) no frena ningún remito. */
+async function avisarTrabado(sb: SB, avisar: AvisarFn, a: { marca: string; scheduled_dispatch_id: string | null; paso?: string | null }, numero: string | null, estado: "revisar" | "error", mensaje: string | null, recorte?: string, totales?: Record<string, string> | null) {
   const ref = refDe(a.scheduled_dispatch_id)
   const r = await avisar(sb, `Zomatik: ajuste de la NP ${estado === "error" ? "con error" : "para revisar"} · ${ref}`, [
     `${ref} · ${numero || "NP"}`,
     `Mensaje: ${mensaje || "(sin mensaje)"}`,
     ...Object.entries(totales || {}).map(([k, v]) => `${k}: ${v}`),
-    "El remito del pedido espera hasta que se resuelva. Si la NP se arregló a mano en Zomatik, un gerencial toca «Remitir sin ajustar la NP» en el pedido.",
+    esSinUso(a.paso) ? "El remito no espera por esta NP." : "El remito del pedido espera hasta que se resuelva. Si la NP se arregló a mano en Zomatik, un gerencial toca «Remitir sin ajustar la NP» en el pedido.",
     `Marca: ${a.marca}`,
     ...(recorte ? [`Respuesta de Zomatik (recorte): ${recorte}`] : []),
   ])
@@ -198,15 +201,48 @@ async function avisarTrabado(sb: SB, avisar: AvisarFn, a: { marca: string; sched
  */
 async function usoALoDespachado(sb: SB, o: { pl: PlanAjuste; np: NpDB | undefined; pedidoId: string; plantId: string; usuario: string }): Promise<void> {
   if (!o.np || !esNpSinProgramar(o.np.marca) || o.pl.estado !== "nada") return
-  if (Math.abs(Number(o.pl.m3_uso) - Number(o.pl.m3_despachado)) <= 0.001) return
-  const { data, error } = await sb.rpc("zomatik_np_reservar", { p_np: o.np.id, p_pedido: o.pedidoId, p_m3: o.pl.m3_despachado, p_usuario: o.usuario })
+  const uso = Number(o.pl.m3_uso)
+  await pasarUsoALoDespachado(sb, {
+    npId: o.np.id, numero: o.np.numero, pedidoId: o.pedidoId, plantId: o.plantId, usuario: o.usuario, m3Uso: uso, m3Despachado: Number(o.pl.m3_despachado),
+    que: (m3) => `NP sin programar: el pedido queda con lo despachado (${m3Texto(m3)} m³ de ${m3Texto(uso)} reservados); el resto sigue libre`,
+  })
+}
+
+/**
+ * NP con factura que queda con saldo (15/12/2026, spec 2026-11-30 6.1): si el pedido despachó MÁS de lo que reservaba en
+ * la NP, el uso pasa a lo despachado (así «NP con saldo» muestra el libre real: NP 130, uso 60, despachados 68 → 62, no
+ * 70). Si despachó menos, el uso no se toca. Nunca corta: si falla, el remito sale igual.
+ */
+async function usoFacturadaALoDespachado(sb: SB, o: { npId: string; numero: string | null; pedidoId: string | null; plantId: string; usuario: string; m3Despachado: number }): Promise<void> {
+  if (!o.pedidoId) return
+  try {
+    const { data, error } = await sb.from("zomatik_np_uso").select("m3").eq("np_id", o.npId).eq("scheduled_dispatch_id", o.pedidoId).eq("activo", true)
+    if (error) throw error
+    const uso = r3(((data as { m3: number }[] | null) || []).reduce((t, u) => t + (Number(u.m3) || 0), 0))
+    if (!(o.m3Despachado > uso + TOL_AJUSTE)) return
+    await pasarUsoALoDespachado(sb, {
+      ...o, pedidoId: o.pedidoId, m3Uso: uso,
+      que: (m3) => `NP con factura: el pedido queda con lo despachado (${m3Texto(m3)} m³ de ${m3Texto(uso)} reservados); el resto queda de saldo`,
+    })
+  } catch (e) {
+    console.error("[zomatik-ajuste] uso de la NP con factura a lo despachado", o.npId, (e as Error)?.message)
+  }
+}
+
+/**
+ * El uso del pedido en la NP pasa a lo despachado SOLO en la base (con la NP bloqueada, `zomatik_np_reservar`: crece hasta
+ * lo libre). Si creció, el despacho que había quedado afuera del remito ahora entra (como al agrandar la NP, 3.3).
+ */
+async function pasarUsoALoDespachado(sb: SB, o: { npId: string; numero: string | null; pedidoId: string; plantId: string; usuario: string; m3Uso: number; m3Despachado: number; que: (m3: number) => string }): Promise<void> {
+  if (Math.abs(o.m3Uso - o.m3Despachado) <= 0.001) return
+  const { data, error } = await sb.rpc("zomatik_np_reservar", { p_np: o.npId, p_pedido: o.pedidoId, p_m3: o.m3Despachado, p_usuario: o.usuario })
   if (error) throw error
   await actividadNp(sb, {
     usuario: o.usuario, pedidoId: o.pedidoId, plantId: o.plantId, referencia: refDe(o.pedidoId),
-    detalle: { "Qué pasó": `NP sin programar: el pedido queda con lo despachado (${m3Texto(Number(data))} m³ de ${m3Texto(o.pl.m3_uso)} reservados); el resto sigue libre`, NP: o.np.numero },
+    detalle: { "Qué pasó": o.que(Number(data)), NP: o.numero },
   })
   // Despachó de más: el despacho que había quedado afuera del remito ahora entra (como al agrandar la NP, 3.3)
-  if (Number(data) > Number(o.pl.m3_uso) + 0.001) {
+  if (Number(data) > o.m3Uso + 0.001) {
     try {
       await prepararRemitos(o.pedidoId, null, o.usuario, sb)
     } catch (e) {
@@ -258,7 +294,7 @@ export async function prepararAjustes(pedidoId: string, usuario: string, sb: SB 
     await usoALoDespachado(sb, { pl, np, pedidoId: p.pedido.id, plantId: p.pedido.plant_id, usuario })
     const que = pl.estado === "nada" ? `Ajuste de la NP: nada que cambiar (${np.numero} ${m3Texto(pl.m3_np)} m³)` : pl.estado === "pendiente" ? `Ajuste de la NP pendiente: ${textoAjuste(pl)}` : "Ajuste de la NP para revisar"
     await actividadNp(sb, { usuario, action: "crear", pedidoId: p.pedido.id, plantId: p.pedido.plant_id, referencia: refDe(p.pedido.id), detalle: { "Qué pasó": que, ...(pl.mensaje ? { Mensaje: pl.mensaje } : {}), NP: np.numero, Marca: marcaAjuste(p.pedido.id, np) } })
-    if (pl.estado === "revisar") await avisarTrabado(sb, avisar, { marca: marcaAjuste(p.pedido.id, np), scheduled_dispatch_id: p.pedido.id }, np.numero, "revisar", pl.mensaje)
+    if (pl.estado === "revisar") await avisarTrabado(sb, avisar, { marca: marcaAjuste(p.pedido.id, np), scheduled_dispatch_id: p.pedido.id, paso: pl.paso }, np.numero, "revisar", pl.mensaje)
   }
   const ahoraHay = await ajustesFinalizar(sb, (q) => q.eq("scheduled_dispatch_id", p.pedido.id))
   return {
@@ -376,6 +412,31 @@ async function guardarSi(sb: SB, id: string, cambios: Record<string, unknown>): 
   return ((data as unknown[]) || []).length > 0
 }
 
+const r3 = (n: number) => Math.round(Number(n) * 1000) / 1000
+/** NP con factura y los m³ justos: el texto según lo que cambiaba (el bombeo solo, o la fibra). */
+const msjFacturaSinSaldo = (soloBombeo: boolean) => (soloBombeo ? MSJ_FACTURA_BOMBEO : MSJ_FACTURA_FIBRA)
+
+/**
+ * La NP con factura quedó con saldo (spec 2026-11-30, 6.1): si de verdad le queda libre y ningún pedido activo la usa,
+ * queda "pendiente" en "NP con saldo" con su mensaje (si ya tenía fecha, la conserva). Solo si sigue en Zomatik y nadie
+ * decidió el saldo. No cambia la NP ni el uso; si falla, el remito sale igual (la lista "NP con saldo" se calcula sola).
+ */
+async function marcarSaldoFacturada(sb: SB, np: { id: string; m3: number }, mensaje: string): Promise<void> {
+  try {
+    const s = (await saldosDe(sb, [{ id: np.id, m3: Number(np.m3) }])).get(np.id)
+    if (!s || s.libre <= TOL_AJUSTE || s.conPedidoActivo) return
+    const ahora = new Date().toISOString()
+    // Si ya estaba en «NP con saldo» (`saldo_desde` con fecha), la fecha queda: solo cambia el mensaje
+    const { data, error } = await sb.from("zomatik_np").update({ saldo_desde: ahora, saldo_mensaje: mensaje, updated_at: ahora } as never).eq("id", np.id).eq("estado", "ok").is("saldo_decision", null).is("saldo_desde", null).select("id")
+    if (error) throw error
+    if (((data as unknown[]) || []).length) return
+    const { error: e2 } = await sb.from("zomatik_np").update({ saldo_mensaje: mensaje, updated_at: ahora } as never).eq("id", np.id).eq("estado", "ok").is("saldo_decision", null)
+    if (e2) throw e2
+  } catch (e) {
+    console.error("[zomatik-ajuste] saldo de la NP con factura", np.id, (e as Error)?.message)
+  }
+}
+
 /** Lo que el robot necesita de la NP y del pedido. */
 async function datosAjuste(sb: SB, a: AjusteDB) {
   const { data: np } = await sb.from("zomatik_np").select("id, n, m3, estado, numero, zomatik_codigo, marca, plant_id, formula_id, saldo_decision, saldo_decision_por, client_id").eq("id", a.np_id).maybeSingle()
@@ -447,7 +508,7 @@ export async function trabajarAjustes(sb: SB, ajustes: AjusteDB[], o: { usuario:
     const trabar = async (estado: "revisar" | "error" | "pendiente", mensaje: string | null, extra: Record<string, unknown> = {}, recorte?: string, totales?: Record<string, string> | null) => {
       const guardo = await guardarSi(sb, a.id, { estado, en_curso_desde: null, mensaje, proximo_intento: estado === "pendiente" ? despuesDe(10) : null, ...extra })
       await actividadNp(sb, { usuario: o.usuario, pedidoId: a.scheduled_dispatch_id, plantId: a.plant_id, referencia: ref, detalle: { "Qué pasó": "El ajuste de la NP no salió", Estado: estado, Mensaje: mensaje, Paso: (extra.paso as string) || ultimoPaso, NP: numero, Marca: a.marca, ...(totales || {}), ...(recorte ? { "Respuesta de Zomatik (recorte)": recorte } : {}) } })
-      if (guardo && estado !== "pendiente" && antes.estado !== estado) await avisarTrabado(sb, o.dep.avisarError, a, numero, estado, mensaje, recorte, totales)
+      if (guardo && estado !== "pendiente" && antes.estado !== estado) await avisarTrabado(sb, o.dep.avisarError, { ...a, paso: (extra.paso as string | undefined) ?? a.paso }, numero, estado, mensaje, recorte, totales)
       if (guardo && estado === "pendiente") await pendienteLargo(mensaje)
       hecho(estado, mensaje)
     }
@@ -555,7 +616,8 @@ export async function trabajarAjustes(sb: SB, ajustes: AjusteDB[], o: { usuario:
         fib = await fibraParaAjuste(sb, d.np, { pedidoId: a.scheduled_dispatch_id, m3Objetivo: pl.m3_objetivo, m3Despachado: pl.m3_despachado })
         bom = await bombeoParaAjuste(sb, d.np, { pedidoId: a.scheduled_dispatch_id, m3Objetivo: pl.m3_objetivo })
         // Los m³ ya están: solo si la fibra y el bombeo tampoco cambian no se toca Zomatik
-        if (pl.estado === "nada" && !fibraCambia(fib) && !bombeoCambia(bom)) {
+        // (una NP traída en 0 m³ tampoco se abre: queda con su saldo)
+        if (pl.estado === "nada" && (pl.m3_objetivo <= TOL_AJUSTE || (!fibraCambia(fib) && !bombeoCambia(bom)))) {
           if (await guardarSi(sb, a.id, { estado: "nada", tipo: "nada", en_curso_desde: null, proximo_intento: null, mensaje: null, m3_np: pl.m3_np, m3_objetivo: pl.m3_objetivo, m3_despachado: pl.m3_despachado, ok_at: new Date().toISOString() }))
             await usoALoDespachado(sb, { pl, np: p.aplica ? p.nps.get(pl.np_id) : undefined, pedidoId: a.scheduled_dispatch_id || "", plantId: a.plant_id, usuario: o.usuario })
           out.listos.add(a.scheduled_dispatch_id || "")
@@ -600,20 +662,57 @@ export async function trabajarAjustes(sb: SB, ajustes: AjusteDB[], o: { usuario:
         continue
       }
       if (res.estado === "con_factura") {
-        // 15.1 y fase 1: la NP no se toca; la devolución (o la NP adicional, si se despachó de más) la hace una persona
+        // 15.1: la NP no se toca. De más (exceso): la NP adicional la hace una persona y el remito espera. De menos (spec
+        // 2026-11-30, 6): no frena, sale la OF y el remito por lo despachado y lo que sobra queda de saldo. Justo: solo
+        // cambiaba la fibra
         const cant = res.leido ?? m3Np
-        const exceso = objetivo > cant + 0.001
+        const exceso = objetivo > cant + TOL_AJUSTE
         const fac = res.facturaNumero ?? null
-        const msj = exceso ? msjConFacturaExceso(objetivo - cant, fac) : msjConFactura(cant - objetivo, fac)
-        const guardo = await guardarSi(sb, a.id, { estado: "revisar", tipo: exceso ? "adicional" : "devol", con_factura: true, factura_texto: [fac, res.facturaTexto].filter(Boolean).join(" · ") || null, m3_np: cant, mensaje: msj, paso: exceso ? PASO_ADICIONAL_A_MANO : PASO_DEVOL_A_MANO, en_curso_desde: null, proximo_intento: null })
+        const facturaTexto = [fac, res.facturaTexto].filter(Boolean).join(" · ") || null
+        if (!exceso) {
+          const sobra = r3(cant - objetivo)
+          const conSaldo = sobra > TOL_AJUSTE
+          // Justo: lo que cambiaba era la fibra o el bombeo, que tampoco se tocan (va el aviso de cada uno)
+          const soloBombeo = !fibraCambia(fib) && bombeoCambia(bom)
+          const msj = conSaldo ? msjSaldoConFactura(sobra, fac) : msjFacturaSinSaldo(soloBombeo)
+          const listo = await guardarSi(sb, a.id, { estado: "nada", tipo: conSaldo ? "devol" : "nada", con_factura: true, factura_texto: facturaTexto, m3_np: cant, mensaje: msj, paso: conSaldo ? PASO_SALDO_CON_FACTURA : res.paso, ok_at: new Date().toISOString(), en_curso_desde: null, proximo_intento: null })
+          if (!listo) throw new Cambio("El ajuste cambió mientras se trabajaba")
+          out.listos.add(a.scheduled_dispatch_id || "")
+          hecho("nada", msj)
+          await actividadNp(sb, { usuario: o.usuario, pedidoId: a.scheduled_dispatch_id, plantId: a.plant_id, referencia: ref, detalle: { "Qué pasó": conSaldo ? "La NP tiene factura: se remite lo despachado y queda saldo" : soloBombeo ? "La NP tiene factura: el bombeo no se tocó" : "La NP tiene factura: la fibra no se tocó", Mensaje: msj, "Por qué": res.facturaTexto, NP: numero, ...(fac ? { Factura: fac } : {}), Marca: a.marca } })
+          if (fibraCambia(fib)) await avisarFibraNp(sb, o.dep.avisarError, { npId: a.np_id, numero, marca: a.marca, usuario: o.usuario, pedidoId: a.scheduled_dispatch_id, plantId: a.plant_id, titulo: "La fibra de la NP no se pudo ajustar", mensaje: MSJ_FACTURA_FIBRA })
+          if (bombeoCambia(bom)) await avisarBombeoNp(sb, o.dep.avisarError, { npId: a.np_id, numero, marca: a.marca, usuario: o.usuario, pedidoId: a.scheduled_dispatch_id, plantId: a.plant_id, titulo: "El bombeo de la NP no se pudo ajustar", mensaje: MSJ_FACTURA_BOMBEO })
+          // Despachó más de lo que reservaba: el uso pasa a lo despachado (antes de marcar el saldo, que lo lee)
+          await usoFacturadaALoDespachado(sb, { npId: a.np_id, numero, pedidoId: a.scheduled_dispatch_id, plantId: a.plant_id, usuario: o.usuario, m3Despachado: despachado })
+          if (conSaldo) {
+            await marcarSaldoFacturada(sb, { id: a.np_id, m3: m3Np }, msjSaldoFacturada(despachado, cant, fac))
+            if (!a.aviso_juan_at) {
+              const m = await o.dep.avisarJuan(sb, `NP con factura · quedó saldo · ${d.cliente || "cliente"} · ${numero || "NP"}${fac ? ` · ${fac}` : ""}`, [
+                `${d.cliente || "Cliente"}${d.obra ? ` · ${d.obra}` : ""}`,
+                `${numero || "NP"}: ${m3Texto(cant)} m³ en la NP y ${m3Texto(despachado)} m³ despachados.`,
+                fac ? `Factura de la NP: ${fac} (hecha antes de este remito: pago adelantado o remitos de días anteriores ya facturados).` : "La NP ya tiene factura (pago adelantado o remitos de días anteriores ya facturados).",
+                `El remito por ${m3Texto(despachado)} m³ sale igual. Podés: 1) dejar los ${m3Texto(sobra)} m³ para otro pedido (no hay que hacer nada); 2) devolverlos: «NP con saldo» › Devolver el saldo, hacé la DEVOL en Zomatik y tocá «Ya la devolví».`,
+                ...(linkNp(d.np.zomatik_codigo) ? [`Ver en Zomatik: ${linkNp(d.np.zomatik_codigo)}`] : []),
+                "Revisá si corresponde una nota de crédito.",
+                `Por qué el sistema cree que tiene factura: ${res.facturaTexto || "Zomatik no dejó editarla"}`,
+                `Marca: ${a.marca}`,
+              ])
+              await sb.from("zomatik_np_ajustes").update({ aviso_juan_at: new Date().toISOString() } as never).eq("id", a.id)
+              if (!m.enviado) await actividadNp(sb, { usuario: o.usuario, pedidoId: a.scheduled_dispatch_id, plantId: a.plant_id, referencia: ref, detalle: { "Qué pasó": "Mail a Juan (NP con factura): no salió", Motivo: m.motivo || "sin mail", Marca: a.marca } })
+            }
+          }
+          continue
+        }
+        const msj = msjConFacturaExceso(objetivo - cant, fac)
+        const guardo = await guardarSi(sb, a.id, { estado: "revisar", tipo: "adicional", con_factura: true, factura_texto: facturaTexto, m3_np: cant, mensaje: msj, paso: PASO_ADICIONAL_A_MANO, en_curso_desde: null, proximo_intento: null })
         await actividadNp(sb, { usuario: o.usuario, pedidoId: a.scheduled_dispatch_id, plantId: a.plant_id, referencia: ref, detalle: { "Qué pasó": "La NP tiene factura: no se tocó", Mensaje: msj, "Por qué": res.facturaTexto, NP: numero, ...(fac ? { Factura: fac } : {}), Marca: a.marca } })
         if (guardo && !a.aviso_juan_at) {
-          const m = await o.dep.avisarJuan(sb, `${exceso ? "NP adicional a mano" : "Devolución a mano"} · NP con factura · ${d.cliente || "cliente"} · ${numero || "NP"}${fac ? ` · ${fac}` : ""}`, [
+          const m = await o.dep.avisarJuan(sb, `NP adicional a mano · NP con factura · ${d.cliente || "cliente"} · ${numero || "NP"}${fac ? ` · ${fac}` : ""}`, [
             `${d.cliente || "Cliente"}${d.obra ? ` · ${d.obra}` : ""}`,
             `${numero || "NP"}: ${m3Texto(cant)} m³ en la NP y ${m3Texto(despachado)} m³ despachados.`,
             fac ? `Factura de la NP: ${fac} (hecha antes de este remito: pago adelantado o remitos de días anteriores ya facturados).` : "La NP ya tiene factura (pago adelantado o remitos de días anteriores ya facturados).",
-            exceso ? `Se despacharon ${m3Texto(objetivo - cant)} m³ de más: hacé una NP adicional por esa diferencia a mano en Zomatik.` : `Hacé la devolución (DEVOL) de ${m3Texto(cant - objetivo)} m³ a mano en Zomatik.`,
-            exceso ? "Después tocá «Ya hice la NP adicional» en el pedido (Despacho, menú ⋮): recién ahí sale el remito." : "Después tocá «Ya hice la devolución» en el pedido (Despacho, menú ⋮): recién ahí sale el remito.",
+            `Se despacharon ${m3Texto(objetivo - cant)} m³ de más: hacé una NP adicional por esa diferencia a mano en Zomatik.`,
+            "Después tocá «Ya hice la NP adicional» en el pedido (Despacho, menú ⋮): recién ahí sale el remito.",
             ...(linkNp(d.np.zomatik_codigo) ? [`Ver en Zomatik: ${linkNp(d.np.zomatik_codigo)}`] : []),
             "Revisá si corresponde una nota de crédito.",
             `Por qué el sistema cree que tiene factura: ${res.facturaTexto || "Zomatik no dejó editarla"}`,
@@ -670,13 +769,21 @@ export async function trabajarAjustes(sb: SB, ajustes: AjusteDB[], o: { usuario:
 /** Solo un ajuste trabado se resuelve a mano: nunca uno pendiente, generando, ok ni nada (I-3). */
 const TRABADOS: EstadoAjuste[] = ["revisar", "error"]
 
-export type ResolucionAjuste = { motivo: string; ajusteId?: string | null; /** NP sin uso (15.5): true = "ya la eliminé en Zomatik"; false = dejarla */ eliminada?: boolean | null }
+export type ResolucionAjuste = {
+  motivo: string; ajusteId?: string | null
+  /** NP sin uso (15.5): true = "ya la eliminé en Zomatik"; false = dejarla */
+  eliminada?: boolean | null
+  /** NP con factura (spec 2026-11-30, 6.3): "Dejar el saldo y remitir". Solo con un ajuste `devol_a_mano` */
+  dejarSaldo?: boolean | null
+}
 
 /**
  * Un gerencial resolvió a mano UN ajuste trabado (revisar o error) del pedido. Si hay uno solo, ese; si hay más, el que
  * eligió el diálogo (`ajusteId`). Según el caso:
  *   devol_a_mano     "Ya hice la devolución" (NP con factura): en la base lo mismo que `aplicar` (zomatik_ajuste_aplicar
  *                    con la NP bloqueada: m3 = objetivo, uso = lo despachado, saldo cerrado si corresponde) y 'a_mano'.
+ *                    Con `dejarSaldo` ("Dejar el saldo y remitir"): la NP y el uso no se tocan, el ajuste queda 'nada'
+ *                    (con el control del pendiente) y lo que sobra, en "NP con saldo".
  *   adicional_a_mano "Ya hice la NP adicional": 'a_mano', la NP no se toca.
  *   np_sin_uso       "Ya la eliminé en Zomatik" (la NP queda cerrada, como "Ya la devolví") o "dejarla" (no se toca).
  *   el resto         "Remitir sin ajustar la NP": 'a_mano', la NP no se toca.
@@ -689,10 +796,26 @@ export async function remitirSinAjustar(pedidoId: string, usuario: string, r: Re
   const a = r.ajusteId ? trabados.find((x) => x.id === r.ajusteId) : trabados.length === 1 ? trabados[0] : null
   if (!a) return { ok: false, error: r.ajusteId ? "Ese ajuste ya no está trabado. Actualizá la pantalla." : "Hay más de un ajuste trabado: elegí cuál." }
   const ahora = new Date().toISOString()
-  const { data: np } = await sb.from("zomatik_np").select("id, numero").eq("id", a.np_id).maybeSingle()
+  const { data: np } = await sb.from("zomatik_np").select("id, numero, m3, plant_id").eq("id", a.np_id).maybeSingle()
   const numero = (np as { numero?: string | null } | null)?.numero ?? null
   let que: string
-  if (a.paso === PASO_DEVOL_A_MANO) {
+  if (r.dejarSaldo && a.paso !== PASO_DEVOL_A_MANO) return { ok: false, error: "El ajuste no está esperando la devolución. Actualizá la pantalla." }
+  if (r.dejarSaldo) {
+    const sobra = r3(Number(a.m3_np) - Number(a.m3_objetivo))
+    const fac = facturaDeTexto(a.factura_texto)
+    // Sin saldo: lo que cambiaba era la fibra o el bombeo (como en el robot)
+    const npx = np as { id: string; plant_id?: string | null } | null
+    const soloBombeo = sobra <= TOL_AJUSTE && !!npx
+      && !fibraCambia(await fibraParaAjuste(sb, npx, { pedidoId, m3Objetivo: Number(a.m3_objetivo), m3Despachado: Number(a.m3_despachado) || 0 }))
+      && bombeoCambia(await bombeoParaAjuste(sb, npx, { pedidoId, m3Objetivo: Number(a.m3_objetivo) }))
+    const msj = sobra > TOL_AJUSTE ? msjSaldoConFactura(sobra, fac) : msjFacturaSinSaldo(soloBombeo)
+    const { data, error } = await sb.from("zomatik_np_ajustes").update({ estado: "nada", paso: PASO_SALDO_CON_FACTURA, ok_at: ahora, resuelto_por: usuario, resuelto_motivo: r.motivo, mensaje: msj, en_curso_desde: null, proximo_intento: null, updated_at: ahora } as never).eq("id", a.id).eq("paso", PASO_DEVOL_A_MANO).in("estado", TRABADOS).select("id")
+    if (error) throw error
+    if (!((data as unknown[]) || []).length) return { ok: false, error: "El ajuste cambió. Actualizá la pantalla." }
+    await usoFacturadaALoDespachado(sb, { npId: a.np_id, numero, pedidoId, plantId: a.plant_id, usuario, m3Despachado: Number(a.m3_despachado) || 0 })
+    if (np) await marcarSaldoFacturada(sb, np as { id: string; m3: number }, msjSaldoFacturada(Number(a.m3_despachado) || 0, Number(a.m3_np) || 0, fac))
+    que = `NP con factura: se deja el saldo (${m3Texto(sobra)} m³) y se remite`
+  } else if (a.paso === PASO_DEVOL_A_MANO) {
     const { data, error } = await sb.rpc("zomatik_ajuste_aplicar", { p_id: a.id, p_resuelto_por: usuario, p_motivo: r.motivo })
     if (error) throw error
     const x = data as { ok?: boolean; error?: string } | null
@@ -700,15 +823,15 @@ export async function remitirSinAjustar(pedidoId: string, usuario: string, r: Re
     que = `Devolución hecha a mano: ${textoAjuste({ numero, m3_np: a.m3_np, m3_objetivo: a.m3_objetivo })}`
   } else {
     const msj = a.paso === PASO_ADICIONAL_A_MANO ? `NP adicional hecha a mano por ${usuario}: ${r.motivo}`
-      : a.paso === PASO_NP_SIN_USO ? `${r.eliminada ? "Eliminada en Zomatik" : "Se deja pendiente"} (${usuario}): ${r.motivo}`
+      : esSinUso(a.paso) ? `${r.eliminada ? "Eliminada en Zomatik" : "Se deja pendiente"} (${usuario}): ${r.motivo}`
       : `Resuelto a mano por ${usuario}: ${r.motivo}`
     const { data, error } = await sb.from("zomatik_np_ajustes").update({ estado: "a_mano", resuelto_por: usuario, resuelto_motivo: r.motivo, mensaje: msj, en_curso_desde: null, proximo_intento: null, updated_at: ahora } as never).eq("id", a.id).in("estado", TRABADOS).select("id")
     if (error) throw error
     if (!((data as unknown[]) || []).length) return { ok: false, error: "El ajuste cambió. Actualizá la pantalla." }
     // 15.5 "Ya la eliminé": la NP sale de "NP con saldo" (como "Ya la devolví")
-    if (a.paso === PASO_NP_SIN_USO && r.eliminada)
+    if (esSinUso(a.paso) && r.eliminada)
       await sb.from("zomatik_np").update({ saldo_decision: "cerrada", saldo_decision_por: usuario, saldo_decision_at: ahora, saldo_mensaje: `Eliminada a mano en Zomatik por ${usuario}: ${r.motivo}`, updated_at: ahora } as never).eq("id", a.np_id)
-    que = a.paso === PASO_ADICIONAL_A_MANO ? "NP adicional hecha a mano (la NP tiene factura)" : a.paso === PASO_NP_SIN_USO ? `NP sin uso: ${r.eliminada ? "eliminada a mano en Zomatik" : "queda pendiente"}` : "Remitir sin ajustar la NP (se arregló a mano en Zomatik)"
+    que = a.paso === PASO_ADICIONAL_A_MANO ? "NP adicional hecha a mano (la NP tiene factura)" : esSinUso(a.paso) ? `NP sin uso: ${r.eliminada ? "eliminada a mano en Zomatik" : "queda pendiente"}` : "Remitir sin ajustar la NP (se arregló a mano en Zomatik)"
   }
   // Los remitos que esperaban el ajuste salen ahora
   await sb.from("zomatik_remitos").update({ proximo_intento: ahora, updated_at: ahora } as never).eq("scheduled_dispatch_id", pedidoId).eq("estado", "pendiente").eq("paso", "esperando_ajuste")

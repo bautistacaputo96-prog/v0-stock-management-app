@@ -2295,3 +2295,18 @@ Specs: `docs/specs/2026-12-02-bombeo-en-np.md` (sin su 6.6) y `docs/specs/2026-1
   en el pedido (spec 2026-12-11-pedido-precio-items, ver 27). Con precio a mano el renglón sale aunque el artículo no
   esté en la lista. El precio de la bomba es para un tipo: si el pedido pasa de arrastre a pluma (o al revés), sale la
   lista.
+
+## 39. NP con factura que no frena (NP sin abiertas, parte C; 30/11/2026, traído el 15/12/2026) — cambia 25.2 y el ajuste al finalizar
+
+Spec: `docs/specs/2026-11-30-np-sin-abiertas.md`. Sin migración. Caso (datos cambiados): un pedido (50 m³, NP2 9001 traída de 46 con
+factura + NP2 9002 de 4 creada al programar; se cerró en 38,5).
+
+**C. La NP con factura no frena.** Al finalizar, el robot lee la NP y tiene factura:
+- **de menos:** ajuste `nada` (`paso saldo_con_factura`). No se toca la NP ni el uso; la OF y el remito salen en la misma
+  pasada (con el control del pendiente: espera los m³ de la NP), lo que sobra queda en «NP con saldo» y va un mail a Juan.
+- **justo** (solo cambiaba la fibra o el bombeo): `nada`, sin mail a Juan; el aviso de la fibra o del bombeo, una vez por
+  NP. **De más:** como siempre (`adicional_a_mano`).
+- NP **traída** en 0 m³: `nada` (no es del sistema, queda con su saldo).
+- Los `devol_a_mano` que ya estaban: el diálogo suma «Dejar el saldo y remitir» (`dejar_saldo`), además de «Ya hice la
+  devolución». Una NP sin uso nunca frena el remito de otra: el chip muestra el remito + "NP sin uso".
+- Vale igual para una NP traída con renglones de bombeo (m³ bombeados, bomba): esos renglones no se tocan.
