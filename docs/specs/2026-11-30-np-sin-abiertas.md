@@ -364,6 +364,11 @@ función (como z1 ↔ ajuste), no en constantes de módulo.
 
 Con `sobra > TOL`, si además `fibraCambia`: `avisarFibraNp`. "No se sabe", "contradice", sin marca, etc.: como hoy (frenan).
 
+**Cambio del 15/12/2026:** si el pedido despachó **más** de lo que reservaba en la NP (`m3_despachado > m3_uso`), el uso pasa a
+lo despachado (`zomatik_np_reservar`, como la NP sin programar), en el robot y en «Dejar el saldo y remitir»; si despachó menos,
+el uso no se toca. `zomatik_np.m3` sigue sin tocarse. Ej.: NP 130, uso 60, despachados 68 → libre 62 (no 70). Si `saldo_desde`
+ya tenía fecha, se conserva (solo cambia `saldo_mensaje`).
+
 **`planificarAjuste`:** objetivo 0 con NP **traída** → `nada`, sin `np_sin_uso` (no es del sistema: queda con su saldo).
 `NpAjuste` suma `marca?: string`; `planDelPedido` ya la lee. Las del sistema, como hoy.
 
