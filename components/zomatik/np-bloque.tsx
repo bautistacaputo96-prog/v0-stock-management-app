@@ -473,7 +473,8 @@ export function NpBloque({
     const sp = saldos?.find((x) => x.id === c.np_id)
     if (sp?.sin_programar && onPrecargaNp) onPrecargaNp(sp)
     if (!formulaId && c.formula_id && onFormula) onFormula(c.formula_id)
-    if (!remito && c.remito && onRemito) onRemito(c.remito)
+    // Sin remito, o con el otro (15/12: «Usar esta NP (pasa a R)»): el pedido toma el de la NP
+    if (c.remito && c.remito !== remito && onRemito) onRemito(c.remito)
   }
 
   // Freno (03/12): con «NP nueva» (o «de un proyecto»), el pedido sin NP propia y NP con saldo del mismo hormigón (la lista
@@ -642,6 +643,7 @@ export function NpBloque({
           saldos={saldos}
           pasarVieja={pasarVieja}
           pedidoId={pedidoId || null}
+          remitoPedido={remito === "R" || remito === "X" ? remito : null}
           deshabilitado={deshabilitado}
           trayendo={trayendoAviso}
           onUsarSistema={usarDelAviso}

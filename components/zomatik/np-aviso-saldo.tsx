@@ -20,11 +20,13 @@ import { useEffect, useState } from "react"
 import { Input } from "@/components/ui/input"
 import { cargarNpPendientesZomatik, cargarNpSaldosConVieja, type NpSaldo } from "@/lib/zomatik/np-cliente"
 import {
-  MOTIVO_DESCARTE_MAX, TITULO_FRENO_SALDO, candidatosAvisoNp, claveCandidato, motivoDescarteValido, msjOtraFormulaAviso, textoCandidato, textoDescarte, type CandidatoAvisoNp, type DescarteSaldoForm, type NpPendienteZomatik,
+  MOTIVO_DESCARTE_MAX, TITULO_FRENO_SALDO, botonOtroRemito, candidatosAvisoNp, claveCandidato, motivoDescarteValido, msjOtraFormulaAviso, msjOtroRemitoAviso, textoCandidato, textoDescarte, type CandidatoAvisoNp, type DescarteSaldoForm, type NpPendienteZomatik,
 } from "@/lib/zomatik/np-aviso-saldo"
 
-export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, saldos, pasarVieja, pedidoId, deshabilitado, trayendo, onUsarSistema, onUsarZomatik, frena, numerosFreno, descarte, onDescartar, onCambiarDescarte, onVerTodo }: {
+export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, saldos, pasarVieja, pedidoId, remitoPedido, deshabilitado, trayendo, onUsarSistema, onUsarZomatik, frena, numerosFreno, descarte, onDescartar, onCambiarDescarte, onVerTodo }: {
   clientId: string
+  /** R/X del pedido (15/12): si una NP con saldo es del otro, se avisa y «Usar esta NP» pasa el pedido a ese remito. */
+  remitoPedido?: "R" | "X" | null
   formulaId: string
   plantId?: string
   /** Con «NP de un proyecto»: el proyecto elegido (solo sus NP del sistema). */
@@ -132,6 +134,8 @@ export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, sal
         const otraFormula = c.otraFormula || null
         const sinFormula = c.origen === "zomatik" && !formulaId
         const k = claveCandidato(c)
+        // Otro remito (15/12): solo las del sistema, que saben su R/X
+        const otroRemito = c.origen === "sistema" && c.remito && remitoPedido && c.remito !== remitoPedido ? c.remito : null
         return (
           <div key={k} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <span className="min-w-0 flex-1 tabular-nums">{textoCandidato(c)}</span>
@@ -142,10 +146,11 @@ export function NpAvisoSaldo({ clientId, formulaId, plantId, proyectoCodigo, sal
               className="rounded border border-amber-400 bg-white px-2 py-0.5 font-medium disabled:opacity-50"
               onClick={() => (c.origen === "sistema" ? onUsarSistema(c) : usarZomatik(c))}
             >
-              {c.origen === "zomatik" && trayendo === c.numero ? "Buscando en Zomatik…" : "Usar esta NP"}
+              {c.origen === "zomatik" && trayendo === c.numero ? "Buscando en Zomatik…" : otroRemito && !otroHormigon && !otraFormula ? botonOtroRemito(otroRemito) : "Usar esta NP"}
             </button>}
             {otroHormigon && <span className="w-full text-amber-800">Es de otro hormigón: para usarla, cambiá la fórmula del pedido.</span>}
             {otraFormula && <span className="w-full text-amber-800">{msjOtraFormulaAviso(otraFormula)}</span>}
+            {otroRemito && remitoPedido && !otroHormigon && !otraFormula && <span className="w-full font-medium text-amber-900">{msjOtroRemitoAviso(otroRemito, remitoPedido)}</span>}
             {sinFormula && <span className="w-full text-amber-800">Elegí la fórmula del pedido para usarla.</span>}
             {errores[k] && <span className="w-full text-red-700">{errores[k]}</span>}
           </div>
