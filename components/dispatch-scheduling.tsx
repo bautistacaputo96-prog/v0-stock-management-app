@@ -1296,7 +1296,11 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
           // Se edita la misma NP en Zomatik (spec 2026-11-18): sale en la pasada, después de 2 min sin cambios. Si además
           // sale una NP nueva (lo de un proyecto con tope), se ven los dos avisos
           const editada = !!(rnp.editadas && rnp.edicion)
-          if (editada) toast({ title: `NP: pasa a ${String(rnp.edicion!.m3).replace(".", ",")} m³`, description: "En unos minutos queda en Zomatik." })
+          // La edición solo agrega el bombeo a la NP (2026-12-15): los m³ no cambian, no se avisa «pasa a»
+          const npEditada = editada ? rnp.nps?.find((x) => x.numero === rnp.edicion!.numero) : null
+          const soloBombeo = !!rnp.agregaBombeo && !!npEditada && Math.abs(Number(npEditada.m3) - rnp.edicion!.m3) < 0.001
+          if (editada && !soloBombeo) toast({ title: `NP: pasa a ${String(rnp.edicion!.m3).replace(".", ",")} m³`, description: "En unos minutos queda en Zomatik." })
+          if (rnp.agregaBombeo) toast({ title: "NP: se agrega el bombeo", description: "En unos minutos queda en Zomatik." })
           if (rnp.creadas) toast({ title: "Generando la NP en Zomatik…", description: "En unos segundos aparece el número en el pedido." })
           else if (!editada && rnp.usadas) toast({ title: "El pedido usa la NP elegida", description: "No se generó otra NP." })
           else if (!editada && rnp.avisos?.length) toast({ title: "NP", description: rnp.avisos.join(" ") })

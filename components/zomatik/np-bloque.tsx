@@ -40,6 +40,8 @@
  * columnas y NP nueva (o el resto de un proyecto con tope) editable, el bloque «Precios de la NP (sin IVA)» (hormigón,
  * m³ bombeados, bomba, fibra) en lugar de las líneas del precio, la fibra y el bombeo. Ya salida una NP nueva del
  * pedido, una línea gris con los precios de los renglones (el hormigón, con su línea de siempre).
+ * Agregar el bombeo (15/12, docs/specs/2026-12-15-np-agregar-bombeo.md, sección 8): si la NP salió sin el bombeo y se le
+ * puede agregar, el mismo bloque solo con las filas del bombeo («Bombeo para agregar a la NP …»); el resto, en la línea gris.
  */
 import { useEffect, useRef, useState } from "react"
 import { cn } from "@/lib/utils"
@@ -52,7 +54,7 @@ import { MSJ_LISTA_SIN_REMITO, MSJ_PRECIO_INVALIDO, MSJ_SIN_CLIENTE, MSJ_TRAER, 
 import { fibraValida, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
 import { FibraNpAviso } from "@/components/despacho/fibra-np-aviso"
 import { BombeoNpAviso } from "@/components/despacho/bombeo-np-aviso"
-import { bombeoDelPedido, bombeoParaNp, textoBombas, textoNum, type Bombeo, type PedidoBombeo, type TipoBomba } from "@/lib/bombeo"
+import { MSJ_AGREGAR_EN_MINUTOS, MSJ_AGREGAR_PONE_PRECIO, bombeoDelPedido, bombeoParaNp, textoBombas, textoNum, tituloAgregarBombeo, type Bombeo, type PedidoBombeo, type TipoBomba } from "@/lib/bombeo"
 import { BloquePreciosNp, LineaPreciosEnNp, type FilaPrecioEditable } from "@/components/zomatik/precios-np"
 import { NpAvisoSaldo } from "@/components/zomatik/np-aviso-saldo"
 import { NpElegirFormula } from "@/components/zomatik/np-elegir-formula"
@@ -356,7 +358,9 @@ export function NpBloque({
   // Precios por renglón (spec 2026-12-11-pedido-precio-items): solo con la base con sus columnas y en una NP nueva (o el
   // resto de un proyecto con tope). Las filas: lo que va a la NP nueva (sin otras NP); el bloque, si se puede editar
   const conItems = puedePrecio && usable && !!infoPrecio!.preciosItems && paraNueva && !!preciosItems && !!onPreciosItems
-  const itemsBloq = conItems && !!infoPrecio!.items?.bloqueado
+  // Ya salió una NP nueva del pedido (la fibra queda bloqueada; el bombeo solo si la NP lo tiene, D5 de 2026-12-15)
+  const bloqueados = infoPrecio?.items?.bloqueados
+  const itemsBloq = conItems && (!!infoPrecio!.items?.bloqueado || !!bloqueados?.fibra_kg)
   const conBloque = conItems && editable && !itemsBloq
   const bombaTipoPed: TipoBomba | null = bombeo?.bomba_tipo === "arrastre" || bombeo?.bomba_tipo === "pluma" ? bombeo.bomba_tipo : null
   const bDelPedido = bombeoDelPedido(bombeo)
@@ -364,6 +368,13 @@ export function NpBloque({
     info: infoPrecio!, bombeo: bDelPedido ? bombeoParaNp({ pedido: bDelPedido, m3Np: m3 }) : null, bombaTipo: bombaTipoPed,
     kgFibra: fibraValida(fibraKgM3 ?? 0) ? kgDeFibra(fibraKgM3 ?? 0, m3) : 0, m3, formula: formulaNombre || "",
   }) : []
+  // Agregar el bombeo a la NP que salió sin él (2026-12-15, sección 8): las filas del bombeo que todavía se pueden cambiar
+  const npAgregar = estado?.nps.find((x) => !!x.bombeo_agregar) ?? null
+  const agregarEstado = npAgregar?.bombeo_agregar ?? null
+  const filasAgregar = itemsBloq && agregarEstado && agregarEstado !== "falta_articulo"
+    ? filasItems.filter((f) => (f.clave === "bombeo_m3" && !bloqueados?.bombeo_m3) || (f.clave === "bomba" && !bloqueados?.bomba))
+    : []
+  const conAgregar = filasAgregar.length > 0
   const puestos = infoPrecio?.items
   // Lo guardado: la bomba solo si es para la bomba que pide el pedido ahora (D2)
   const inicialItems = {
@@ -373,7 +384,7 @@ export function NpBloque({
   }
   const estadoItems = (["bombeo_m3", "bomba", "fibra_kg"] as const).map((k) => {
     const f = filasItems.find((x) => x.clave === k)
-    return { k, editable: conBloque && !!f, lista: f && precioValido(f.lista) ? f.lista : null, inicial: inicialItems[k] }
+    return { k, editable: (conBloque && !!f) || filasAgregar.some((x) => x.clave === k), lista: f && precioValido(f.lista) ? f.lista : null, inicial: inicialItems[k] }
   })
   const claveItems = JSON.stringify(estadoItems)
   useEffect(() => {
@@ -814,9 +825,20 @@ export function NpBloque({
           placeholderLista
         />
       ) : puedePrecio && usable && valor.tipo !== "saldo" && <LineaPrecio info={infoPrecio!} valor={valor} precio={precio!} onPrecio={onPrecio!} editable={editable} lista={precioLista} actualizando={actualizando} onActualizar={actualizarLista} aviso={avisoActualizar} />}
+      {conAgregar && (
+        <BloquePreciosNp
+          filas={filasAgregar.map((f): FilaPrecioEditable => ({ ...f, valor: preciosItems![f.clave as keyof PreciosItemsForm].texto, set: (v) => onPreciosItems!((p) => ({ ...p, [f.clave]: { ...p[f.clave as keyof PreciosItemsForm], texto: v, tocado: true } })) }))}
+          titulo={tituloAgregarBombeo(npAgregar!.numero)}
+          sinLista={MSJ_AGREGAR_PONE_PRECIO}
+          pie={agregarEstado === "listo" || agregarEstado === "en_curso" ? MSJ_AGREGAR_EN_MINUTOS : null}
+          actualizando={actualizando}
+          onActualizar={actualizarLista}
+          aviso={avisoActualizar}
+        />
+      )}
       {itemsBloq && puestos && (
         <LineaPreciosEnNp
-          filas={filasItems}
+          filas={conAgregar ? filasItems.filter((f) => !filasAgregar.includes(f)) : filasItems}
           puestos={puestos}
           bombaTipo={bombaTipoPed}
           nombres={{ bombeo_m3: infoPrecio?.bombeo?.m3.nombre, bomba: (bombaTipoPed === "pluma" ? infoPrecio?.bombeo?.pluma : infoPrecio?.bombeo?.arrastre)?.nombre, fibra_kg: infoPrecio?.fibra?.nombre }}
@@ -830,7 +852,7 @@ export function NpBloque({
         <LineaFibra fibra={infoPrecio!.fibra} kg={kgDeFibra(fibraKgM3 ?? 0, m3)} proyecto={valor.tipo === "proyecto"} actualizando={actualizando} onActualizar={actualizarLista} />
       )}
       {/* El bombeo (spec 2026-12-02): la NP ya está hecha sin el bombeo del pedido (6.7) y lo que va a la NP con su precio (6.8) */}
-      <BombeoNpAviso estado={estado} pedido={bombeo} />
+      <BombeoNpAviso estado={estado} pedido={bombeo} conBloque={conAgregar} />
       {(() => {
         const b = bDelPedido
         return !conBloque && !itemsBloq && puedePrecio && usable && infoPrecio!.bombeo && b && (b.m3 > 0 || b.unidades > 0 || b.pluma > 0) && valor.tipo !== "saldo" ? (

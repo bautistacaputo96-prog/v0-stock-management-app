@@ -599,13 +599,31 @@ export function precioBloqueado(nps: { tipo: string; formula_id?: string | null;
   return nps.some((n) => npSalio(n) && (n.formula_id ?? null) === (formulaId ?? null))
 }
 
-/**
- * ¿Los precios por renglón del pedido (m³ bombeados, bomba, fibra) ya no se pueden cambiar? (D3 de
- * 2026-12-11-pedido-precio-items): CUALQUIER NP nueva del pedido salió o pudo salir, de la fórmula que sea (la bomba y el
- * bombeo ya quedaron en la primera). La misma regla que `zomatik_np_precio_items_guardar` en la base.
- */
-export function itemsBloqueados(nps: { tipo: string; estado: string; paso?: string | null }[]): boolean {
+/** ¿Alguna NP nueva del pedido salió o pudo salir, de la fórmula que sea? (D3 de 2026-12-11-pedido-precio-items) */
+export function algunaNpSalio(nps: { tipo: string; estado: string; paso?: string | null }[]): boolean {
   return nps.some(npSalio)
+}
+
+/** Los precios por renglón del pedido que ya no se pueden cambiar (por renglón). */
+export type ItemsBloqueados = { bombeo_m3: boolean; bomba: boolean; fibra_kg: boolean }
+
+/**
+ * ¿Qué precios por renglón del pedido ya no se pueden cambiar? (D5 de docs/specs/2026-12-15-np-agregar-bombeo.md, que
+ * cambia el D3 de 2026-12-11 solo para el bombeo). Si salió (o pudo salir) alguna NP nueva del pedido: la fibra, siempre;
+ * los m³ bombeados, si alguna NP del pedido tiene ese renglón del sistema (`bombeo_m3`) o hay una edición del pedido en
+ * curso (`generando`); la bomba, igual con la columna de su tipo (`bomba_unidades` arrastre, `bomba_pluma_unidades`
+ * pluma; sin tipo, cualquiera de las dos). Las NP anuladas o vaciadas no cuentan. La misma regla que
+ * `zomatik_np_precio_items_guardar` en la base (migración 202612151200).
+ */
+export function itemsBloqueados(
+  nps: { tipo: string; estado: string; paso?: string | null; bombeo_m3?: number | string | null; bomba_unidades?: number | string | null; bomba_pluma_unidades?: number | string | null }[],
+  o: { bombaTipo?: TipoBomba | null; generando?: boolean } = {},
+): ItemsBloqueados {
+  if (!algunaNpSalio(nps)) return { bombeo_m3: false, bomba: false, fibra_kg: false }
+  const vivas = nps.filter((n) => n.estado !== "anulada" && n.estado !== "vaciada")
+  const tiene = (k: "bombeo_m3" | "bomba_unidades" | "bomba_pluma_unidades") => vivas.some((n) => Number(n[k]) > 0)
+  const bomba = o.bombaTipo === "arrastre" ? tiene("bomba_unidades") : o.bombaTipo === "pluma" ? tiene("bomba_pluma_unidades") : tiene("bomba_unidades") || tiene("bomba_pluma_unidades")
+  return { bombeo_m3: !!o.generando || tiene("bombeo_m3"), bomba: !!o.generando || bomba, fibra_kg: true }
 }
 
 /** ¿El precio se aparta más de 25 % de la lista? (aviso en ámbar, no frena; P1 de 2026-12-09-np-sp-precio-items). */

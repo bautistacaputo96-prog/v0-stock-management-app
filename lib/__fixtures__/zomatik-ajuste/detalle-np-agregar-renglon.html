@@ -1,0 +1,47 @@
+<!-- Un renglón del detalle de la NP (manage_pedidos.php) como lo trae Zomatik después de «agregar artículo» en una NP
+     grabada (farticulo, captura C1 del 15/12/2026): la misma forma real que detalle-np.html, con plantillas {{ID}} (id del
+     renglón), {{CODIGO}} (código visible), {{NOMBRE}}, {{COSTO}} y {{CANT}}. Datos de relleno. -->
+<tr>
+			<td class="itemformulario" >
+				{{CODIGO}}			</td>
+			<td class="itemformulario">
+				{{NOMBRE}}&nbsp;<input type="text" name="observacionesdetalle{{ID}}" id="observacionesdetalle{{ID}}" value="">
+
+
+
+
+			</td>
+			<td class="campoformulario">
+				<input type="hidden" size="10" name="codigo{{ID}}" id="codigo{{ID}}" value="{{ID}}">
+				<input type="hidden" size="10" name="peso{{ID}}" id="peso{{ID}}" value="0.000">
+				<input type="hidden" name="hcosto{{ID}}" id="hcosto{{ID}}" value="{{COSTO}}">
+				<input type="TEXT"  name="costo{{ID}}" id="costo{{ID}}" onkeyup="CalcularTotales()" value="{{COSTO}}" size="10" maxlength="20">
+			</td>
+			<td class="campoformulario">
+				<input type="hidden" name="apallet{{ID}}" id="apallet{{ID}}" value="0.000">
+				<input type="TEXT" name="palletcant{{ID}}" id="palletcant{{ID}}" value="" size="6" maxlength="20" onkeydown="if(event.keyCode==13){ AplicarPallet({{ID}}); return false; }" title="Cant. pallets x Enter">
+			</td>
+			<td class="campoformulario">
+				<input type="TEXT" name="cantidad{{ID}}" id="cantidad{{ID}}" onkeyup="CalcularTotales()" value="{{CANT}}" size="10" maxlength="20" onkeydown="if(event.keyCode==13){ AplicarPallet({{ID}}); return false; }">
+			</td>
+
+			<!--<td class="campoformulario">
+							</td>-->
+			<td class="itemformulario">
+				0 - Lista OCTUBRE 2026<br>								<input type="hidden" size="10" name="coeficiente{{ID}}" id="coeficiente{{ID}}" value="0.000">
+			</td>
+
+
+			<td class="campoformulario" align="center">
+				<a href="#" onclick="AsignarNPDetalle({{ID}})"><img src="images/compra.png" border="0"></a>
+			</td>
+
+
+						<td align="center" class="campoformulario">
+				<a href="#" onclick="Circuito({{ID}})"><img src="images/ico_info.gif"></a>
+			</td>
+
+			<td align="center" class="campoformulario">
+								<a href="#" onclick="return verificar({{ID}}); return false;"><img src="images/ico_borrar.gif" width="12" height="12" border="0"></a>
+							</td>
+		</tr>

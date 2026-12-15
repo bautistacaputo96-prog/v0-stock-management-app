@@ -2310,3 +2310,20 @@ factura + NP2 9002 de 4 creada al programar; se cerró en 38,5).
 - Los `devol_a_mano` que ya estaban: el diálogo suma «Dejar el saldo y remitir» (`dejar_saldo`), además de «Ya hice la
   devolución». Una NP sin uso nunca frena el remito de otra: el chip muestra el remito + "NP sin uso".
 - Vale igual para una NP traída con renglones de bombeo (m³ bombeados, bomba): esos renglones no se tocan.
+
+## 40. Agregar el bombeo a una NP que salió sin él (15/12/2026) — se suma a 29 y 38
+
+Spec: `docs/specs/2026-12-15-np-agregar-bombeo.md`. Migración `202612151200_np_precio_items_bombeo.sql` (solo reemplaza
+la función de los precios por renglón, sin tablas; sin aplicarla, no hay agregado).
+
+- Es la edición de la NP de siempre (29), con una capacidad más: si la NP propia del pedido (nueva, del sistema, la única
+  vigente, editable y sin factura) no tiene el bombeo que ahora pide el pedido, el robot le agrega los renglones (m³
+  BOMBEADOS y la bomba) con el precio puesto a mano en el pedido, en el mismo Grabar, y la autoriza en el mismo turno
+  (al grabar vuelve a «por autorizar», C3).
+- Agregar viaja por `GET manage_pedidos.php?…pedidos=N&pedidos_unico=…&fparam=<renglones>&farticulo=<código de sistema>`
+  (captura C1). La lista cerrada del ajuste lo deja solo con la lista que arma el servidor para la edición (los artículos
+  del bombeo de la planta) y un `farticulo` por pedido; el ajuste al finalizar no la pasa (no agrega nunca, D7).
+- Sin precio a mano no hay agregado (D4). Un intento que no sale (factura, Zomatik dijo que no, renglón cargado a mano)
+  avisa una vez (`bombeo_aviso_at`) y no se reintenta solo (D6).
+- Precios del bombeo del pedido: se pueden cambiar mientras ninguna NP del pedido tenga ese renglón del sistema (D5); la
+  fibra sigue bloqueada si salió una NP nueva.

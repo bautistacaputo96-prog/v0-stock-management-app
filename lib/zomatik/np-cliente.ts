@@ -10,7 +10,7 @@ import type { NpPendienteZomatik } from "@/lib/zomatik/np-aviso-saldo"
 import type { NpSaldoCliente } from "@/lib/zomatik/saldo-cliente"
 import type { ReservaVieja } from "@/lib/zomatik/np-reservada"
 import type { DatosSinProgramarPublico } from "@/lib/zomatik/sin-programar"
-import type { PreciosItems, TipoBomba } from "@/lib/bombeo"
+import { CHIP_AGREGANDO_BOMBEO, type EstadoAgregar, type PreciosItems, type TipoBomba } from "@/lib/bombeo"
 
 export type NpFila = {
   id: string; n: number; estado: EstadoNp; tipo: TipoNp; m3: number; numero: string | null; zomatik_codigo: number | null
@@ -27,6 +27,10 @@ export type NpFila = {
   bombeo_m3?: number | null
   bomba_unidades?: number | null
   bomba_pluma_unidades?: number | null
+  /** Agregar el bombeo a esta NP, que salió sin él (2026-12-15-np-agregar-bombeo): null = no se agrega (el aviso de siempre). */
+  bombeo_agregar?: EstadoAgregar | null
+  /** Con `falta_articulo`: el código del artículo que falta en la copia de artículos. */
+  bombeo_agregar_articulo?: number | null
   /** Con la llave de la edición (spec 2026-11-18): si se edita en Zomatik cuando el pedido cambia, y su último cambio. */
   editable?: boolean
   edicion?: EdicionNp | null
@@ -260,7 +264,7 @@ export async function traerNpDeZomatik(o: { numero: string; plantId?: string | n
  */
 /** `descarte`: «No sirve» del aviso de NP con saldo del mismo hormigón (03/12/2026), con el motivo y las NP descartadas. */
 /** `preciosItems` (spec 2026-12-11-pedido-precio-items): los precios por renglón tocados (undefined = no se manda). */
-export async function avisarNp(pedidoId: string, eleccion?: EleccionNp | null, moverFecha?: boolean | null, precio?: number | null, remito?: string | null, descarte?: { motivo: string; np_ids: string[] } | null, preciosItems?: PreciosItems): Promise<{ activo?: boolean; creadas?: number; usadas?: number; avisos?: string[]; error?: string; editadas?: number; edicion?: { numero: string | null; m3: number } | null }> {
+export async function avisarNp(pedidoId: string, eleccion?: EleccionNp | null, moverFecha?: boolean | null, precio?: number | null, remito?: string | null, descarte?: { motivo: string; np_ids: string[] } | null, preciosItems?: PreciosItems): Promise<{ activo?: boolean; creadas?: number; usadas?: number; avisos?: string[]; error?: string; editadas?: number; edicion?: { numero: string | null; m3: number } | null; agregaBombeo?: boolean; nps?: { numero: string | null; m3: number }[] }> {
   try {
     const conItems = !!preciosItems && Object.keys(preciosItems).length > 0
     const r = await fetch("/api/zomatik/np", {
@@ -299,7 +303,7 @@ export type PrecioNp = {
   /** La base tiene las columnas de los precios por renglón del pedido (spec 2026-12-11-pedido-precio-items). */
   preciosItems?: boolean
   /** Con pedido: los precios por renglón puestos a mano (null = la lista) y si ya salió alguna NP nueva del pedido. */
-  items?: { bombeo_m3: number | null; bomba: number | null; bomba_tipo: TipoBomba | null; fibra_kg: number | null; bloqueado: boolean }
+  items?: { bombeo_m3: number | null; bomba: number | null; bomba_tipo: TipoBomba | null; fibra_kg: number | null; bloqueado: boolean; bloqueados?: { bombeo_m3: boolean; bomba: boolean; fibra_kg: boolean } }
 }
 
 /** Un artículo del bombeo con su precio en la lista (neto). */
@@ -582,6 +586,9 @@ export function chipNp(e: EstadoPedidoNp | undefined | null): { texto: string; c
     const x = editando[0]
     const ed = x.edicion!
     const espera = ed.mensaje && /^Esperando/.test(ed.mensaje) ? `\n${ed.mensaje}` : ""
+    // La edición agrega el bombeo a la NP (2026-12-15-np-agregar-bombeo, sección 8)
+    const agrega = editando.find((y) => y.bombeo_agregar === "en_curso")
+    if (agrega) return { texto: CHIP_AGREGANDO_BOMBEO, clase: "aviso", titulo: `${agrega.numero || "NP"}: se le agrega el bombeo en Zomatik${espera}` }
     return { texto: `NP: actualizando a ${m3c(ed.m3_objetivo)} m³`, clase: "aviso", titulo: `${x.numero || "NP"}: ${m3c(ed.m3_np ?? x.m3)} → ${m3c(ed.m3_objetivo)} m³ en Zomatik${espera}` }
   }
   // NP generada pero sin autorizar en Zomatik (03/11): sin autorizar no se puede remitir

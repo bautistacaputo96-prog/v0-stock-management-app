@@ -16,14 +16,18 @@
  * abre Zomatik. El robot nunca borra en Zomatik y nunca pide links de acción por GET (la lista cerrada del ajuste).
  */
 import { sbServicio } from "@/lib/auth/servidor"
-import { mensajeZomatik, navegadorAjuste } from "@/lib/zomatik/cliente"
+import { mensajeZomatik, navegadorAjuste, navegadorAutorizarNp } from "@/lib/zomatik/cliente"
 import {
   COLUMNAS_EDICION, COLUMNAS_NP, PASO_AUTORIZADA, PASO_SIN_AUTORIZAR, deLasHermanas, PENDIENTE_LARGO_INTENTOS, actividadNp, avisarCaidaFila, avisarErrorZomatik, avisarFallaAcceso, avisarPendienteLargo, avisarZomatikVolvio, contextoEdicion, datosObjetivo,
   editableDe, esFallaDeAcceso, faltaMigracionEdicion, llaveEdicion, plantasNp, sincronizarPedido, tipoDeFalla,
   type AvisarFn, type FilaEdicionDB, type FilaNpDB, type PlantaNpDB, type FibraAjuste, avisarFibraNp, fibraCambia, fibraParaAjuste, guardarFibraNp,
   avisarBombeoNp, bombeoCambia, bombeoDeServicios, bombeoParaAjuste, guardarBombeoNp,
+  articulosParaAgregar, avisarGerenciales, bombeoAgrega, clavesDelSistema, llaveDe, registrarAutorizacion,
 } from "@/lib/zomatik/np-servidor"
-import { ajustarCantidadNp, totalesDeAjuste as totalesDe, type LlaveAjuste, type NavegadorNp, type ServicioAjuste } from "@/lib/zomatik/np-robot"
+import { ajustarCantidadNp, autorizarNp, totalesDeAjuste as totalesDe, type LlaveAjuste, type LlaveNp, type NavegadorNp, type ResultadoAutorizar, type ServicioAjuste } from "@/lib/zomatik/np-robot"
+import { preciosItemsDeNp } from "@/lib/zomatik/precio-servidor"
+import { MSJ_AGREGAR_FACTURA, MSJ_AGREGAR_PRECIO_CAMBIO, msjAgregarRechazo, textoBombas, textoNum } from "@/lib/bombeo"
+import { textoPrecio } from "@/lib/zomatik/np"
 import { hoyAR, quedaTiempo, trabajoPendiente } from "@/lib/zomatik/np"
 import { errorInterno } from "@/lib/zomatik/z1-robot"
 import {
@@ -37,12 +41,22 @@ type SB = ReturnType<typeof sbServicio>
 
 /** Lo que el robot de la edición necesita de afuera (en las pruebas se reemplaza). */
 export type DependenciasEdicion = {
-  navegador: (llave: LlaveAjuste, codigoNp: number) => Promise<NavegadorNp>
+  /** `o.agregar`: los códigos de sistema que la edición puede agregar (solo si agrega el bombeo, 2026-12-15 6.3). */
+  navegador: (llave: LlaveAjuste, codigoNp: number, o?: { agregar?: number[] }) => Promise<NavegadorNp>
   robot: { ajustarCantidadNp: typeof ajustarCantidadNp }
   /** Mail a Bautista: edición en revisar o error, Zomatik la rechazó, robot caído, pendiente largo */
   avisarError: AvisarFn
+  /**
+   * Autorizar la NP en el mismo turno después de agregarle el bombeo (C3 de 2026-12-15: vuelve a «por autorizar» y sin
+   * autorizar no salen los remitos): el `autorizarNp` de siempre con un navegador atado a ESA NP (`navegadorAutorizarNp`:
+   * la lectura de siempre, abrirla y autorizar=<esa NP>; con la llave de la NP). Sin esto, la autoriza la pasada de siempre.
+   */
+  autorizar?: (llave: LlaveNp, d: { codigo: number; numero: string | null; marca: string }, o: { latir?: () => Promise<void> }) => Promise<ResultadoAutorizar>
 }
-export const DEPENDENCIAS_EDICION: DependenciasEdicion = { navegador: navegadorAjuste, robot: { ajustarCantidadNp }, avisarError: avisarErrorZomatik }
+export const DEPENDENCIAS_EDICION: DependenciasEdicion = {
+  navegador: navegadorAjuste, robot: { ajustarCantidadNp }, avisarError: avisarErrorZomatik,
+  autorizar: async (llave, d, o) => autorizarNp(await navegadorAutorizarNp(llave, d.codigo), d, o),
+}
 
 export type ResultadoEdiciones = { ocupado?: boolean; sinTiempo?: boolean; hechas: { id: string; estado: string; mensaje: string | null }[] }
 
@@ -224,6 +238,29 @@ async function trabajarEdicion(sb: SB, lista: FilaEdicionDB, c: Ctx): Promise<{ 
     })
   }
 
+  /**
+   * Actividad del bombeo agregado (2026-12-15, 7.2; con montos: Actividad es de gerenciales): «Bombeo agregado a la NP …:
+   * 15 m³ bombeados ($ X/m³) + 1 bomba de arrastre ($ Y), puesto a mano». Si el precio del pedido cambió mientras se
+   * agregaba, otra línea para revisarlo en Zomatik.
+   */
+  const logAgregado = async (claves: string[], servicios: { clave: string; cantidad: number | null }[], bombeo: ServicioAjuste[], antes: Awaited<ReturnType<typeof preciosItemsDeNp>>) => {
+    try {
+      const precioDe = (k: string) => bombeo.find((x) => x.clave === k)?.agregar?.precio ?? null
+      const partes = claves.map((k) => {
+        const q = servicios.find((x) => x.clave === k)?.cantidad ?? 0
+        const p = precioDe(k)
+        const pr = p !== null ? ` ($ ${textoPrecio(p)}${k === "bombeo_m3" ? "/m³" : ""})` : ""
+        return k === "bombeo_m3" ? `${textoNum(q)} m³ bombeados${pr}` : `${textoBombas(q, k === "bomba_pluma" ? "pluma" : "arrastre")}${pr}`
+      })
+      await log({ "Qué pasó": `Bombeo agregado a la ${numero || "NP"}: ${partes.join(" + ")}, puesto a mano` })
+      const ahora = await preciosItemsDeNp(sb, { id: a.np_id, tipo: "nueva", scheduled_dispatch_id: pedidoId || null })
+      const igual = (x: number | null | undefined, y: number | null | undefined) => (x ?? null) === (y ?? null) || (x != null && y != null && Math.abs(x - y) < 0.005)
+      if (!igual(ahora?.bombeo_m3, antes?.bombeo_m3) || !igual(ahora?.bomba, antes?.bomba) || (ahora?.bomba_tipo ?? null) !== (antes?.bomba_tipo ?? null)) await log({ "Qué pasó": MSJ_AGREGAR_PRECIO_CAMBIO, NP: numero })
+    } catch (e) {
+      console.error("[zomatik-edicion] actividad del bombeo agregado", a.id, (e as Error)?.message)
+    }
+  }
+
   try {
     const { data: nd, error: en } = await sb.from("zomatik_np").select(COLUMNAS_NP).eq("id", a.np_id).maybeSingle()
     if (en) throw en
@@ -233,8 +270,9 @@ async function trabajarEdicion(sb: SB, lista: FilaEdicionDB, c: Ctx): Promise<{ 
     if (ep) throw ep
     const ped = pd as { id: string; status: string; quantity_m3: number; plant_id: string } | null
 
-    /** Pasa a la base la NP y la reserva juntas (`zomatik_np_edicion_aplicar`) y lo que sigue (paso 5). */
-    const aplicar = async (objetivo: number, m3Uso: number, m3Antes: number, porAutorizar: boolean | null, nada = false) => {
+    /** Pasa a la base la NP y la reserva juntas (`zomatik_np_edicion_aplicar`) y lo que sigue (paso 5). `agrego`: se le
+     *  agregó el bombeo (2026-12-15): la NP vuelve a «por autorizar» y se autoriza en el mismo turno (C3). */
+    const aplicar = async (objetivo: number, m3Uso: number, m3Antes: number, porAutorizar: boolean | null, nada = false, agrego = false) => {
       // Con lo que quedó en Zomatik y la reserva que se decidió: si la fila no dice eso, la base no aplica nada
       const { data, error } = await sb.rpc("zomatik_np_edicion_aplicar", { p_id: a.id, p_m3_objetivo: objetivo, p_m3_uso: m3Uso })
       const r = data as { ok?: boolean; error?: string } | null
@@ -256,10 +294,13 @@ async function trabajarEdicion(sb: SB, lista: FilaEdicionDB, c: Ctx): Promise<{ 
         // Si después de editarla la NP volvió a "por autorizar", o subió la cantidad y no se pudo saber, deja de figurar
         // "autorizada" y la autoriza la pasada de siempre (sinAutorizar). Solo desde "autorizada": no pisa una NP que no se
         // autoriza sola (autorizar_revisar). Como el ajuste al finalizar
-        if (!nada && (porAutorizar === true || (porAutorizar === null && objetivo > m3Antes + TOL_AJUSTE))) {
+        if (!nada && (porAutorizar === true || (porAutorizar === null && (objetivo > m3Antes + TOL_AJUSTE || agrego)))) {
           const mensaje = porAutorizar ? "NP sin autorizar en Zomatik (después de editarla). Se reintenta." : "Se editó la NP: falta confirmar que siga autorizada en Zomatik. Se reintenta."
           await deLasHermanas(sb.from("zomatik_np").update({ paso: PASO_SIN_AUTORIZAR, mensaje, updated_at: new Date().toISOString() } as never), { id: a.np_id, zomatik_codigo: np?.zomatik_codigo ?? null }).eq("estado", "ok").eq("paso", PASO_AUTORIZADA)
         }
+        // Con el bombeo agregado (C3): se autoriza ya, en este turno (solo si quedó "sin_autorizar": no pisa una NP que
+        // no se autoriza sola). Si no se puede, queda para la pasada de siempre
+        if (!nada && agrego && porAutorizar !== false) await autorizarEnElTurno()
         // El despacho que había quedado afuera de un remito ahora entra (solo si el pedido ya empezó a remitirse)
         if (pedidoId && llaveZ1(c.cfg[a.plant_id])) {
           const { data: rs } = await sb.from("zomatik_remitos").select("id").eq("scheduled_dispatch_id", pedidoId).neq("estado", "anulado").limit(1)
@@ -270,6 +311,21 @@ async function trabajarEdicion(sb: SB, lista: FilaEdicionDB, c: Ctx): Promise<{ 
       }
       await sincronizar()
       return hecha(nada ? "nada" : "ok", textoEdicion(numero, m3Antes, objetivo))
+    }
+
+    /** Autoriza la NP en el turno de la edición (C3 de 2026-12-15) con el robot de siempre (`autorizarNp`). Nunca corta. */
+    const autorizarEnElTurno = async () => {
+      const llaveN = llaveDe(planta)
+      if (!llaveN || !c.dep.autorizar) return
+      try {
+        const { data: fresca } = await sb.from("zomatik_np").select(COLUMNAS_NP).eq("id", a.np_id).maybeSingle()
+        const f = fresca as unknown as FilaNpDB | null
+        if (!f || f.estado !== "ok" || f.paso !== PASO_SIN_AUTORIZAR || !f.zomatik_codigo) return
+        const r = await c.dep.autorizar(llaveN, { codigo: f.zomatik_codigo, numero: f.numero, marca: f.marca }, { latir: c.renovar })
+        await registrarAutorizacion(sb, f, r, { usuario: c.usuario, avisar: avisarGerenciales })
+      } catch (e) {
+        console.error("[zomatik-edicion] autorizar", a.np_id, (e as Error)?.message)
+      }
     }
 
     // Solo faltaba pasarlo a la base: no se vuelve a abrir Zomatik
@@ -303,9 +359,10 @@ async function trabajarEdicion(sb: SB, lista: FilaEdicionDB, c: Ctx): Promise<{ 
       if (!o.ok) return await trabar("revisar", o.mensaje, { m3_objetivo: o.m3_objetivo, m3_np: m3Np })
       objetivo = o.m3_objetivo
       fibra = await fibraParaAjuste(sb, np, { pedidoId, m3Objetivo: objetivo, m3Despachado: o.m3_despachado })
-      bombeo = await bombeoParaAjuste(sb, np, { pedidoId, m3Objetivo: objetivo })
-      // Cambió solo la fibra del pedido (Bautista 25/11) o su bombeo (spec 2026-12-02): la NP también se edita
-      const nada = Math.abs(objetivo - m3Np) <= TOL_AJUSTE && !fibraCambia(fibra) && !bombeoCambia(bombeo)
+      bombeo = await bombeoParaAjuste(sb, np, { pedidoId, m3Objetivo: objetivo, agregar: true })
+      // Cambió solo la fibra del pedido (Bautista 25/11) o su bombeo (spec 2026-12-02), o hay bombeo para agregar
+      // (2026-12-15): la NP también se edita
+      const nada = Math.abs(objetivo - m3Np) <= TOL_AJUSTE && !fibraCambia(fibra) && !bombeoCambia(bombeo) && !bombeoAgrega(bombeo)
       // La cantidad y la reserva van juntas: son las que después pasan a la base
       if (!(await guardarSi(sb, a.id, { tipo: nada ? "nada" : "editar", m3_np: m3Np, m3_objetivo: objetivo, m3_uso_objetivo: m3Uso, m3_despachado: o.m3_despachado, ...(nada ? { paso: "aplicar" } : {}) }))) throw new Cambio("La edición cambió mientras se trabajaba")
       // Ya está en la cantidad: solo la base (la reserva), sin abrir Zomatik
@@ -314,17 +371,23 @@ async function trabajarEdicion(sb: SB, lista: FilaEdicionDB, c: Ctx): Promise<{ 
       return await trabar("revisar", "La NP no está en Zomatik: no se puede cambiar.")
     } else {
       fibra = await fibraParaAjuste(sb, np, { pedidoId, m3Objetivo: objetivo, m3Despachado: Number(a.m3_despachado) || 0 })
-      bombeo = await bombeoParaAjuste(sb, np, { pedidoId, m3Objetivo: objetivo })
+      bombeo = await bombeoParaAjuste(sb, np, { pedidoId, m3Objetivo: objetivo, agregar: true })
     }
 
     // 3. Zomatik: el mismo camino del ajuste (marca, un renglón, cantidad = la de la base, factura, Grabar, verificar)
     const llave = llaveEdicion(planta)
     if (!llave) return await cerrar("pendiente", "La edición de la NP está apagada en la planta.")
     const art = await articuloDeNp(sb, np)
-    const nav = await c.dep.navegador(llave, np.zomatik_codigo!)
+    // Agregar el bombeo (2026-12-15, 6.3): el navegador lleva la lista cerrada de lo que se puede agregar (los artículos
+    // del bombeo de la planta), solo si esta edición agrega. El precio con que sale, para avisar si cambió en el medio
+    const agrega = bombeoAgrega(bombeo)
+    const preciosAntes = agrega ? await preciosItemsDeNp(sb, np) : null
+    const nav = agrega ? await c.dep.navegador(llave, np.zomatik_codigo!, { agregar: await articulosParaAgregar(sb, planta) }) : await c.dep.navegador(llave, np.zomatik_codigo!)
     await c.alAbrir()
     const res = await c.dep.robot.ajustarCantidadNp(nav, {
       codigo: np.zomatik_codigo!, numero: np.numero, marca: np.marca, articuloCodigo: art.codigo, articuloNombre: art.nombre, m3Np, objetivo, cortado,
+      // El intento anterior se cortó agregando el bombeo (GET con farticulo): un renglón que aparezca no es «a mano»
+      ...(agrega && /^(agregar_|releer_np$)/.test(antes.paso || "") ? { agregarCortado: true } : {}),
       ...(fibra ? { fibra } : {}),
       ...(bombeo ? { servicios: bombeo } : {}),
     }, {
@@ -342,19 +405,27 @@ async function trabajarEdicion(sb: SB, lista: FilaEdicionDB, c: Ctx): Promise<{ 
       if (!(await guardarSi(sb, a.id, { paso: "aplicar", m3_np: m3Np, con_factura: false, factura_texto: null }))) throw new Cambio("La edición cambió mientras se trabajaba")
       if (fibra && res.fibraKg !== undefined && res.fibraKg !== null) await guardarFibraNp(sb, np.id, res.fibraKg)
       if (res.fibraAviso) await avisarFibraNp(sb, c.dep.avisarError, { npId: np.id, numero: np.numero, marca: a.marca, usuario: c.usuario, pedidoId, plantId: a.plant_id, titulo: "La fibra de la NP no se pudo cambiar", mensaje: res.fibraAviso, lineas: ["El hormigón de la NP sí quedó cambiado."] })
-      // El bombeo: solo el nuestro pasa a lo que dice Zomatik (el de una NP traída no se toca ni se anota)
-      if (bombeo?.some((x) => x.objetivo !== null) && res.servicios) await guardarBombeoNp(sb, np.id, bombeoDeServicios(res.servicios))
-      if (res.serviciosAviso) await avisarBombeoNp(sb, c.dep.avisarError, { npId: np.id, numero: np.numero, marca: a.marca, usuario: c.usuario, pedidoId, plantId: a.plant_id, titulo: "El bombeo de la NP no se pudo cambiar", mensaje: res.serviciosAviso, lineas: ["El hormigón de la NP sí quedó cambiado."] })
-      return await aplicar(objetivo, m3Uso, m3Np, res.porAutorizar ?? null)
+      // El bombeo: solo el nuestro (el que el sistema puso o agregó) pasa a lo que dice Zomatik; el de una NP traída o un
+      // renglón del vendedor no se toca ni se anota (2026-12-15, 7.1)
+      if (bombeo?.some((x) => x.objetivo !== null) && res.servicios) await guardarBombeoNp(sb, np.id, bombeoDeServicios(res.servicios, clavesDelSistema(bombeo, res.agregados)))
+      if (res.serviciosAviso) await avisarBombeoNp(sb, c.dep.avisarError, { npId: np.id, numero: np.numero, marca: a.marca, usuario: c.usuario, pedidoId, plantId: a.plant_id, titulo: agrega ? "El bombeo de la NP no se pudo agregar o cambiar" : "El bombeo de la NP no se pudo cambiar", mensaje: res.serviciosAviso, lineas: ["El hormigón de la NP sí quedó cambiado."] })
+      const agrego = !!res.agregados?.length
+      if (agrego) await logAgregado(res.agregados!, res.servicios || [], bombeo || [], preciosAntes)
+      return await aplicar(objetivo, m3Uso, m3Np, res.porAutorizar ?? null, false, agrego)
     }
     const cant = res.leido ?? m3Np
     const crece = objetivo > cant + TOL_AJUSTE
     const rechazo = res.estado === "error" && res.paso === "grabar_np"
     if (res.estado === "con_factura" || rechazo) {
-      // No se pudo: crece → NP adicional (como antes); achica → no se toca y lo resuelve el ajuste al finalizar
-      const mensaje = res.estado === "con_factura"
+      // No se pudo: crece → NP adicional (como antes); achica → no se toca y lo resuelve el ajuste al finalizar. Si solo
+      // se agregaba el bombeo (los m³ no cambian), el mensaje es del bombeo, sin NP adicional (2026-12-15, 7.2)
+      const msjAgregar = res.estado === "con_factura" ? MSJ_AGREGAR_FACTURA : msjAgregarRechazo(String(res.mensaje || "").replace(/^Zomatik no dejó cambiar la NP: /, ""))
+      const soloAgregar = agrega && Math.abs(objetivo - cant) <= TOL_AJUSTE
+      const mensaje = soloAgregar ? msjAgregar : res.estado === "con_factura"
         ? crece ? `Zomatik no dejó cambiarla (tiene factura): va una NP adicional por ${m3Texto(objetivo - cant)} m³.` : "Tiene factura: se ajusta al terminar."
         : `${res.mensaje || "Zomatik no dejó cambiar la NP."}${crece ? ` Va una NP adicional por ${m3Texto(objetivo - cant)} m³.` : " Se ajusta al terminar."}`
+      // D6: el bombeo que no se pudo agregar se avisa una vez y la NP deja de ser «agregable» (no se reintenta solo)
+      if (agrega) await avisarBombeoNp(sb, c.dep.avisarError, { npId: np.id, numero: np.numero, marca: a.marca, usuario: c.usuario, pedidoId, plantId: a.plant_id, titulo: "El bombeo de la NP no se pudo agregar", mensaje: msjAgregar })
       const guardo = await guardarSi(sb, a.id, {
         estado: "nada", tipo: crece ? "adicional" : "devol", con_factura: res.estado === "con_factura", factura_texto: res.estado === "con_factura" ? [res.facturaNumero, res.facturaTexto].filter(Boolean).join(" · ") || null : null,
         m3_np: cant, mensaje, paso: res.paso, en_curso_desde: null, proximo_intento: null,
@@ -365,6 +436,9 @@ async function trabajarEdicion(sb: SB, lista: FilaEdicionDB, c: Ctx): Promise<{ 
       if (guardo) await sincronizar()
       return hecha("nada", mensaje)
     }
+    // Se grabó y quedó para revisar con el bombeo ya agregado en Zomatik: se anota igual (solo lo agregado que se leyó), así
+    // «Dejar la NP como está» no deja la NP sin su bombeo en la base (y una NP adicional no lo cobra otra vez)
+    if (res.grabado && res.agregados?.length && res.servicios) await guardarBombeoNp(sb, np.id, bombeoDeServicios(res.servicios, res.agregados))
     return await trabar(res.estado, res.mensaje, { paso: res.paso, ...(res.leido !== undefined && res.leido !== null ? { m3_np: res.leido } : {}) }, res.recorte, totalesDe(res))
   } catch (e) {
     if (e instanceof Cambio) return hecha("cambió", e.message)

@@ -25,7 +25,8 @@ import {
   saldosDe, type AvisarFn,
 } from "@/lib/zomatik/np-servidor"
 import { avisarFibraNp, fibraCambia, fibraParaAjuste, guardarFibraNp, type FibraAjuste } from "@/lib/zomatik/np-servidor"
-import { avisarBombeoNp, bombeoCambia, bombeoDeServicios, bombeoParaAjuste, guardarBombeoNp } from "@/lib/zomatik/np-servidor"
+import { agregableDe, avisarBombeoNp, bombeoCambia, bombeoDeServicios, bombeoParaAjuste, clavesDelSistema, guardarBombeoNp } from "@/lib/zomatik/np-servidor"
+import { MSJ_AGREGAR_FINALIZO } from "@/lib/bombeo"
 import type { ServicioAjuste } from "@/lib/zomatik/np-robot"
 import { ajustarCantidadNp, totalesDeAjuste, type LlaveAjuste, type NavegadorNp } from "@/lib/zomatik/np-robot"
 import { comprobanteDeNumero, esNpSinProgramar, esNpTraida, hoyAR, quedaTiempo, trabajoPendiente, type UsoSaldo } from "@/lib/zomatik/np"
@@ -268,7 +269,18 @@ export async function prepararAjustes(pedidoId: string, usuario: string, sb: SB 
     if (e.estado !== "pendiente" || edicionFija(e)) continue
     const { data: an, error: ea } = await sb.from("zomatik_np_ajustes").update({ estado: "anulado", mensaje: MSJ_EDICION_LO_DEJA_EL_AJUSTE, proximo_intento: null, updated_at: new Date().toISOString() } as never).eq("id", e.id).eq("estado", "pendiente").select("id")
     if (ea) throw ea
-    if (((an as unknown[]) || []).length) await actividadNp(sb, { usuario, pedidoId: p.pedido.id, plantId: p.pedido.plant_id, referencia: refDe(p.pedido.id), detalle: { "Qué pasó": "Cambio de la NP anulado", Mensaje: MSJ_EDICION_LO_DEJA_EL_AJUSTE, Marca: e.marca } })
+    if (!((an as unknown[]) || []).length) continue
+    await actividadNp(sb, { usuario, pedidoId: p.pedido.id, plantId: p.pedido.plant_id, referencia: refDe(p.pedido.id), detalle: { "Qué pasó": "Cambio de la NP anulado", Mensaje: MSJ_EDICION_LO_DEJA_EL_AJUSTE, Marca: e.marca } })
+    // Era (también) para agregar el bombeo (2026-12-15, D7): el ajuste no lo agrega; se avisa para cargarlo a mano
+    try {
+      const ag = await agregableDe(sb, e.np_id, p.pedido.id, { alFinalizar: true })
+      if (ag.estado === "listo") {
+        const npx = p.nps.get(e.np_id)
+        await avisarBombeoNp(sb, avisar, { npId: e.np_id, numero: npx?.numero ?? null, marca: e.marca, usuario, pedidoId: p.pedido.id, plantId: p.pedido.plant_id, titulo: "El bombeo de la NP no se agregó", mensaje: MSJ_AGREGAR_FINALIZO })
+      }
+    } catch (x) {
+      console.error("[zomatik-ajuste] bombeo para agregar", e.np_id, (x as Error)?.message)
+    }
   }
   const ya = await ajustesFinalizar(sb, (q) => q.eq("scheduled_dispatch_id", p.pedido.id))
   let creados = 0
@@ -656,7 +668,7 @@ export async function trabajarAjustes(sb: SB, ajustes: AjusteDB[], o: { usuario:
         if (fib && res.fibraKg !== undefined && res.fibraKg !== null) await guardarFibraNp(sb, a.np_id, res.fibraKg)
         if (res.fibraAviso) await avisarFibraNp(sb, o.dep.avisarError, { npId: a.np_id, numero, marca: a.marca, usuario: o.usuario, pedidoId: a.scheduled_dispatch_id, plantId: a.plant_id, titulo: "La fibra de la NP no se pudo ajustar", mensaje: res.fibraAviso, lineas: ["El hormigón de la NP sí quedó ajustado."] })
         // El bombeo: solo el nuestro pasa a lo que dice Zomatik (el de una NP traída no se toca ni se anota)
-        if (bom?.some((x) => x.objetivo !== null) && res.servicios) await guardarBombeoNp(sb, a.np_id, bombeoDeServicios(res.servicios))
+        if (bom?.some((x) => x.objetivo !== null) && res.servicios) await guardarBombeoNp(sb, a.np_id, bombeoDeServicios(res.servicios, clavesDelSistema(bom)))
         if (res.serviciosAviso) await avisarBombeoNp(sb, o.dep.avisarError, { npId: a.np_id, numero, marca: a.marca, usuario: o.usuario, pedidoId: a.scheduled_dispatch_id, plantId: a.plant_id, titulo: "El bombeo de la NP no se pudo ajustar", mensaje: res.serviciosAviso, lineas: ["El hormigón de la NP sí quedó ajustado."] })
         await aplicar(objetivo, m3Np, res.porAutorizar ?? null)
         continue

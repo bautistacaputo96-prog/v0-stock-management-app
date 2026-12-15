@@ -265,34 +265,78 @@ export function rutaEscrituraZ1(path: string, metodo: "GET" | "POST", ofARemitir
 //    solo con la llave del ajuste prendida (zomatik_np_config.ajustar_activo) y ATADO A UNA NP (codigoNp)
 // ---------------------------------------------------------------------------
 
-/** Lo que el ajuste nunca manda: borrar renglones, acciones en lote, autorizar ni agregar artículos. */
-const AJUSTE_PROHIBIDO = /[?&](fborrar|faccion|fitems|fautorizar|farticulo|borrar)=/i
+/** Lo que el ajuste nunca manda: borrar renglones, acciones en lote ni autorizar. `farticulo` va aparte (solo la edición). */
+const AJUSTE_PROHIBIDO = /[?&](fborrar|faccion|fitems|fautorizar|borrar)=/i
+/** Los mismos, como claves ya decodificadas (`f%62orrar` también es `fborrar`). */
+const AJUSTE_PROHIBIDAS = ["fborrar", "faccion", "fitems", "fautorizar", "borrar", "codigo"]
+/**
+ * La forma de una clave que se deja salir: letras, números y `_`. PHP toma `x[]` / `x[a]` como `x` (también codificado,
+ * `x%5B%5D`) y pasa espacios y puntos a `_`: cualquier otra forma podría saltear los controles de abajo.
+ */
+const CLAVE_SIMPLE = /^[a-z_][a-z0-9_]*$/i
 
 /**
  * Rutas del ajuste de una NP (fase 1: editar la cantidad), cada una atada a la NP `codigoNp` (cualquier otro código o
  * pedido se rechaza antes de salir):
  *   GET  modificar_pedidos.php?codigo=N                abrir la NP (marca, botón Grabar, pedidos_unico)
  *   GET  manage_pedidos.php?…pedidos=N&pedidos_unico=… cargar el detalle grabado, como la página (sin fborrar, faccion,
- *                                                      fitems, fautorizar ni farticulo)
+ *                                                      fitems, fautorizar ni codigo)
  *   POST grabar_pedidos.php?codigo=N                   grabar la cantidad nueva (N > 0: nunca codigo=0)
  *   GET  listado_pedidos.php / POST …?enviado=1        la fila de la NP (total y estado): ya es lectura
  *   GET  _comprobantes.php?ftarget=pedidos&ftargetid=N  LECTURA: los comprobantes de la NP (remitos y facturas), lo que
  *                                                      abre "COMPROBANTES / OPERACIONES" (MostrarComprobantes, REAL 06/11)
  * La DEVOL (fase 2) no está: ni listado ni alta ni grabar de devoluciones. El vaciado sigue con el grupo de la NP.
+ * Agregar el bombeo (docs/specs/2026-12-15-np-agregar-bombeo.md, 6.3, captura C1): SOLO con `agregar` (los códigos de
+ * sistema de los artículos del bombeo de la planta, los arma el servidor para la edición) y solo en
+ *   GET  manage_pedidos.php?…pedidos=N&pedidos_unico=…&fparam=…&farticulo=A   UN `farticulo`, con un valor de `agregar`.
+ * Sin `agregar` (el ajuste al finalizar), `farticulo` no sale nunca.
  */
-export function rutaEscrituraAjuste(path: string, metodo: "GET" | "POST", codigoNp: number): boolean {
+export function rutaEscrituraAjuste(path: string, metodo: "GET" | "POST", codigoNp: number, agregar?: readonly number[] | null): boolean {
   if (!Number.isInteger(codigoNp) || codigoNp <= 0) return false
   const p = path.replace(/^\/+/, "")
   if (AJUSTE_PROHIBIDO.test(p)) return false
+  const esManage = /^manage_pedidos\.php\?/i.test(p)
+  // `farticulo` en cualquier otra ruta o por POST: no
+  if (/[?&]farticulo/i.test(p) && !(esManage && metodo === "GET")) return false
   if (metodo === "POST") return /^listado_pedidos\.php\?enviado=1$/i.test(p) || p.toLowerCase() === `grabar_pedidos.php?codigo=${codigoNp}`
   if (/^listado_pedidos\.php$/i.test(p)) return true
   if (p.toLowerCase() === `modificar_pedidos.php?codigo=${codigoNp}`) return true
   if (new RegExp(`^_comprobantes\\.php\\?ftarget=pedidos&ftargetid=${codigoNp}(&rnd=\\d+)?$`, "i").test(p)) return true
-  if (/^manage_pedidos\.php\?/i.test(p)) {
+  if (esManage) {
     const q = new URLSearchParams(p.slice(p.indexOf("?") + 1))
-    return q.getAll("pedidos").length === 1 && q.get("pedidos") === String(codigoNp) && /^\d+$/.test(q.get("pedidos_unico") || "") && !q.has("codigo")
+    // Claves con corchetes, espacios o puntos (decodificadas): no salen
+    if ([...q.keys()].some((k) => !CLAVE_SIMPLE.test(k))) return false
+    const claves = [...q.keys()].map((k) => k.toLowerCase())
+    if (claves.some((k) => AJUSTE_PROHIBIDAS.includes(k))) return false
+    if (claves.filter((k) => k === "pedidos").length !== 1) return false
+    // Agregar un artículo: uno solo, de la lista que armó el servidor para ESTA edición
+    const articulos = claves.filter((k) => k === "farticulo")
+    if (articulos.length) {
+      const v = q.getAll("farticulo")
+      if (!agregar?.length || articulos.length !== 1 || v.length !== 1 || !/^\d{1,15}$/.test(v[0]) || !agregar.includes(Number(v[0]))) return false
+    }
+    return q.getAll("pedidos").length === 1 && q.get("pedidos") === String(codigoNp) && /^\d+$/.test(q.get("pedidos_unico") || "")
   }
   return false
+}
+
+/**
+ * Autorizar UNA NP en el turno de la edición, después de agregarle el bombeo (docs/specs/2026-12-15-np-agregar-bombeo.md,
+ * C3). Lo justo que usa `autorizarNp` además de la lectura de siempre (sucursal y el listado de pedidos), atado a la NP
+ * `codigoNp`:
+ *   GET  modificar_pedidos.php?codigo=N              abrir esa NP para ver la marca
+ *   POST _autorizarpedido.php?orden=…&torden=       autorizar; el cuerpo tiene que ser exactamente autorizar=N (lo
+ *                                                    controla `cuerpoAutorizarEsta` en el cliente antes de mandar)
+ */
+export function rutaAutorizarNp(path: string, metodo: "GET" | "POST", codigoNp: number): boolean {
+  if (!Number.isInteger(codigoNp) || codigoNp <= 0) return false
+  const p = path.replace(/^\/+/, "")
+  if (metodo === "POST") return p === RUTA_AUTORIZAR_NP
+  return p.toLowerCase() === `modificar_pedidos.php?codigo=${codigoNp}`
+}
+/** El cuerpo de autorizar ESA NP: exactamente `autorizar=<codigoNp>`. */
+export function cuerpoAutorizarEsta(cuerpo: string | null | undefined, codigoNp: number): boolean {
+  return Number.isInteger(codigoNp) && codigoNp > 0 && String(cuerpo ?? "") === `autorizar=${codigoNp}`
 }
 
 // ---------------------------------------------------------------------------

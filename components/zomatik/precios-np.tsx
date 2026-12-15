@@ -12,7 +12,7 @@ import { diferenciaConLista, lejosDeLista, precioDeTexto, precioValido, textoPre
 /** Una fila con lo tipeado y cómo cambiarlo. */
 export type FilaPrecioEditable = FilaPrecioNp & { valor: string; set: (v: string) => void }
 
-export function BloquePreciosNp({ filas, avisoHormigon, actualizando, onActualizar, aviso, placeholderLista }: {
+export function BloquePreciosNp({ filas, avisoHormigon, actualizando, onActualizar, aviso, placeholderLista, titulo, sinLista, pie }: {
   filas: FilaPrecioEditable[]
   /** Por qué no se sabe la lista del hormigón (p. ej. «Elegí R o X…»): va en lugar de «no está en la lista». */
   avisoHormigon?: string | null
@@ -22,13 +22,19 @@ export function BloquePreciosNp({ filas, avisoHormigon, actualizando, onActualiz
   aviso?: string | null
   /** El placeholder de cada input es el precio de lista (el pedido); si no, «sin IVA» (la NP sin programar). */
   placeholderLista?: boolean
+  /** Otro título (el bombeo para agregar a una NP que salió sin él, 2026-12-15): sin «vacío = el de la lista». */
+  titulo?: string
+  /** Lo que se dice de un renglón que no está en la lista (en lugar de «no está en la lista: poné uno…»). */
+  sinLista?: string
+  /** Una línea abajo (p. ej. «Se agrega a la NP en unos minutos.»). */
+  pie?: string | null
 }) {
   if (!filas.length) return null
   return (
     <div className="space-y-1 rounded border px-2 py-1.5 text-[12px]">
       <div className="flex items-center gap-2">
-        <span className="font-medium">Precios de la NP (sin IVA)</span>
-        <span className="text-muted-foreground">· vacío = el de la lista</span>
+        <span className="font-medium">{titulo || "Precios de la NP (sin IVA)"}</span>
+        {!titulo && <span className="text-muted-foreground">· vacío = el de la lista</span>}
         <button type="button" disabled={actualizando} className="ml-auto rounded border px-2 py-0.5 text-[11px] hover:bg-muted/50" onClick={onActualizar}>
           {actualizando ? "Actualizando…" : "Actualizar lista"}
         </button>
@@ -43,13 +49,14 @@ export function BloquePreciosNp({ filas, avisoHormigon, actualizando, onActualiz
             <span className="w-20 tabular-nums text-muted-foreground">{f.cantidad}</span>
             {f.lista !== null
               ? <span className="w-36 tabular-nums text-muted-foreground">lista $ {textoPrecio(f.lista)}{f.por}</span>
-              : <span className={cn("w-36", precioValido(p) ? "text-muted-foreground" : "text-amber-700")}>{f.clave === "hormigon" && avisoHormigon ? avisoHormigon : "no está en la lista: poné uno o la NP no sale"}</span>}
+              : <span className={cn("w-36", precioValido(p) ? "text-muted-foreground" : "text-amber-700")}>{f.clave === "hormigon" && avisoHormigon ? avisoHormigon : sinLista || "no está en la lista: poné uno o la NP no sale"}</span>}
             <span className="flex items-center gap-1">$ <Input className="h-7 w-28" inputMode="decimal" value={f.valor} onChange={(e) => f.set(e.target.value)} placeholder={placeholderLista && f.lista !== null ? textoPrecio(f.lista) : "sin IVA"} /></span>
             {f.valor.trim() && !precioValido(p) && <span className="text-red-700">El precio no se entiende.</span>}
             {dif && <span className={lejosDeLista(p, f.lista) ? "text-amber-700" : "text-muted-foreground"}>{dif}</span>}
           </div>
         )
       })}
+      {pie && <p className="text-muted-foreground">{pie}</p>}
     </div>
   )
 }

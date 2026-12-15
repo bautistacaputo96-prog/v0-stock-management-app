@@ -30,7 +30,7 @@ import {
   AJUSTE_EN_CURSO, EDICION_ABIERTA, MIN_JUNTAR_EDICION, MSJ_EDICION_CANCELADO, MSJ_EDICION_YA_NO_HACE_FALTA, MSJ_NP_AJUSTANDOSE, ORIGEN_FINALIZAR, ORIGEN_PEDIDO, TOL_AJUSTE,
   edicionFija, esSinUso, marcaEdicion, msjEdicionPendiente, npEditable, objetivoEdicion, type EntradaEdicion, type UsoAjuste,
 } from "@/lib/zomatik/ajuste"
-import { MSJ_PRECIO_BLOQUEADO, MSJ_SIN_MIGRACION_ITEMS_PEDIDO, itemsBloqueados, msjPreciosItemsNoGuardados, precioBloqueado, precioValido, textoPrecio } from "@/lib/zomatik/np"
+import { MSJ_PRECIO_BLOQUEADO, MSJ_SIN_MIGRACION_ITEMS_PEDIDO, algunaNpSalio, msjPreciosItemsNoGuardados, precioBloqueado, precioValido, textoPrecio } from "@/lib/zomatik/np"
 import { MAX_ESPERA_AUTORIZAR, MSJ_NI_AUTORIZAR_NI_REMITO, intentosAutorizar, msjNiAutorizarNiRemito } from "@/lib/zomatik/np"
 import { msjResumenSaldo, msjUsaEquivalente, npsParaUsar } from "@/lib/zomatik/np"
 import { equivalentesDe, formulasEquivalentes, type FormulaEquiv } from "@/lib/zomatik/saldo-cliente"
@@ -41,7 +41,7 @@ import { candidatosAvisoNp, motivoDescarteValido, npsQueFrenan } from "@/lib/zom
 import { disponibleCon, msjActividadNuevo, msjActividadViejo, msjNoSePudoPasar, pedidoViejoSinDespachar, reservaViejaDe, type PedidoViejo, type ReservaVieja } from "@/lib/zomatik/np-reservada"
 import { MSJ_SIN_PROGRAMAR, fechaParaZomatik, type DatosSinProgramarPublico } from "@/lib/zomatik/sin-programar"
 import { datosParaRobotSinProgramar, datosSinProgramar, haySinProgramar, refSinProgramar, rehacerSinProgramar } from "@/lib/zomatik/sin-programar-servidor"
-import { bombeoDelPedido, bombeoParaNp, conPreciosManuales, objetivoBombeo, textoBombas, textoNum, type Bombeo, type ClaveServicio, type PedidoBombeo, type PreciosItems, type TipoBomba } from "@/lib/bombeo"
+import { bombeoAgregable, bombeoDelPedido, bombeoParaNp, conPreciosManuales, llevaBombeo, objetivoBombeo, textoBombas, textoNum, type Agregable, type Bombeo, type ClaveServicio, type EstadoAgregar, type PedidoBombeo, type PreciosItems, type TipoBomba } from "@/lib/bombeo"
 
 type SB = ReturnType<typeof sbServicio>
 
@@ -513,6 +513,8 @@ export type ResultadoSync =
       activo: true; fuera?: boolean; error?: string; creadas: number; usadas: number; desvinculadas: number; anuladas: number; avisos: string[]; nps: FilaNpDB[]
       /** Ediciones de la NP que se crearon o cambiaron (spec 2026-11-18) y la última: "NP: pasa a 9 m³". */
       editadas?: number; edicion?: { numero: string | null; m3: number } | null
+      /** Alguna de esas ediciones agrega el bombeo a la NP (2026-12-15-np-agregar-bombeo): «NP: se agrega el bombeo». */
+      agregaBombeo?: boolean
     }
 
 type PedidoDB = {
@@ -739,23 +741,35 @@ async function aplicarEdiciones(
 /**
  * Las NP del pedido a editar SOLO por la fibra (spec 2026-11-25) o por el bombeo (spec 2026-12-02, 6.5): las que tienen
  * fibra (`fibra_kg`) o bombeo nuestro (`bombeo_m3` / `bomba_unidades`), se pueden editar, no tienen ya una edición por m³
- * y cuya fibra o bombeo objetivo no es el que tienen. Nunca corta.
+ * y cuya fibra o bombeo objetivo no es el que tienen. También la NP «agregable» (2026-12-15-np-agregar-bombeo, D1): la
+ * NP propia, sin el bombeo del pedido, con el precio puesto (`agrega`). Nunca corta.
  */
-async function edicionesPorFibra(sb: SB, ped: PedidoDB, usoPlan: UsoPlan[], yaEditar: { np_id: string }[], conBombeo: boolean): Promise<{ uso_id: string; np_id: string; m3_uso: number; porFibra: true }[]> {
-  const out: { uso_id: string; np_id: string; m3_uso: number; porFibra: true }[] = []
+async function edicionesPorFibra(sb: SB, ped: PedidoDB, usoPlan: UsoPlan[], yaEditar: { np_id: string }[], conBombeo: boolean): Promise<{ uso_id: string; np_id: string; m3_uso: number; porFibra: true; agrega?: boolean }[]> {
+  const out: { uso_id: string; np_id: string; m3_uso: number; porFibra: true; agrega?: boolean }[] = []
+  // ¿El pedido lleva bombeo? (sin eso no hay nada para agregar: no se calcula nada más)
+  let lleva: boolean | null = null
+  const llevaBombeoPedido = async () => (lleva ??= conBombeo && llevaBombeo(await pedidoBombeoDe(sb, ped.id)))
   for (const u of usoPlan) {
     if (!u.editable || u.edicion?.fija || u.np.estado !== "ok" || yaEditar.some((e) => e.np_id === u.np.id)) continue
     try {
       const f0 = await fibraDeLaNp(sb, u.np as FilaNpDB)
       // Con la llave del bombeo apagada en la planta, el bombeo no arma ediciones (ni se consulta)
       const b0 = conBombeo ? await bombeoDeLaNp(sb, u.np as FilaNpDB) : null
-      // sin fibra ni bombeo nuestro: no se le agregan (lo avisa el despacho / Programación)
-      if (!f0?.kgNp && !b0?.nuestro) continue
+      // sin fibra ni bombeo nuestro: no se le cambian; sí se le agrega el bombeo si es «agregable» (2026-12-15)
+      const agregable = !!b0 && !b0.nuestro && (await llevaBombeoPedido())
+      if (!f0?.kgNp && !b0?.nuestro && !agregable) continue
       const o = objetivoEdicion({ ...(await datosObjetivo(sb, u.np.id, ped.id)), m3Uso: u.m3 })
       if (!o.ok) continue
       const cambiaFibra = !!f0?.kgNp && fibraCambia(await fibraParaAjuste(sb, u.np as FilaNpDB, { pedidoId: ped.id, m3Objetivo: o.m3_objetivo, m3Despachado: o.m3_despachado }))
-      const cambiaBombeo = !cambiaFibra && !!b0?.nuestro && bombeoCambia(await bombeoParaAjuste(sb, u.np as FilaNpDB, { pedidoId: ped.id, m3Objetivo: o.m3_objetivo }))
-      if (cambiaFibra || cambiaBombeo) out.push({ uso_id: u.uso_id, np_id: u.np.id, m3_uso: r3m(u.m3), porFibra: true })
+      // Con bombeo nuestro, como siempre; si además falta un renglón que el pedido pide, se mira si se puede agregar
+      let sv: ServicioAjuste[] | null = null
+      if (!cambiaFibra && b0?.nuestro) {
+        sv = await bombeoParaAjuste(sb, u.np as FilaNpDB, { pedidoId: ped.id, m3Objetivo: o.m3_objetivo })
+        if ((sv || []).some((x) => x.cantNp === null && !x.sinArticulo && x.objetivo !== null && x.objetivo > TOL_AJUSTE)) sv = await bombeoParaAjuste(sb, u.np as FilaNpDB, { pedidoId: ped.id, m3Objetivo: o.m3_objetivo, agregar: true })
+      } else if (!cambiaFibra && agregable) sv = await bombeoParaAjuste(sb, u.np as FilaNpDB, { pedidoId: ped.id, m3Objetivo: o.m3_objetivo, agregar: true })
+      const agrega = bombeoAgrega(sv)
+      const cambiaBombeo = !cambiaFibra && ((!!b0?.nuestro && bombeoCambia(sv)) || agrega)
+      if (cambiaFibra || cambiaBombeo) out.push({ uso_id: u.uso_id, np_id: u.np.id, m3_uso: r3m(u.m3), porFibra: true, ...(agrega ? { agrega: true } : {}) })
     } catch (e) {
       console.error("[zomatik-np] edición por la fibra o el bombeo", ped.id, (e as Error)?.message)
     }
@@ -1224,6 +1238,8 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
   const editarFibra = conEdicion && !incompleto && ped.status !== "cancelled" ? await edicionesPorFibra(sb, ped, usoPlan, plan.editar, !!bombeoDe(planta)) : []
   const aEditar = [...plan.editar, ...editarFibra]
   if (conEdicion && !incompleto && aEditar.length) ({ editadas, ultima: edicion } = await aplicarEdiciones(sb, ped, aEditar, usoPlan, ctxEd.ajustes!, usuario, log))
+  // La edición agrega el bombeo a la NP (2026-12-15): para el aviso de la pantalla
+  const agregaBombeo = editadas > 0 && editarFibra.some((e) => e.agrega)
   // Las ediciones abiertas que el plan ya no pide se anulan (salvo las fijas). Un pedido completo no: lo resuelve el robot
   // (con el ajuste al finalizar prendido se anula; si no, termina igual)
   if (!incompleto && ped.status !== "completed") {
@@ -1244,7 +1260,7 @@ export async function sincronizarPedido(pedidoId: string, usuario: string, elecc
   await marcarPendientes(sb, [...new Set([...(await usosDe(sb, "scheduled_dispatch_id", [ped.id])).map((u) => u.np_id), ...propias.map((x) => x.id)])], ahora)
   usos = (await usosDe(sb, "scheduled_dispatch_id", [ped.id])).filter((u) => u.activo)
   const nps = await npsPorId(sb, usos.map((u) => u.np_id))
-  return { activo: true, creadas, usadas, desvinculadas: plan.desvincular.length, anuladas, avisos: [...plan.avisos, ...avisosPrecio], nps, editadas, edicion }
+  return { activo: true, creadas, usadas, desvinculadas: plan.desvincular.length, anuladas, avisos: [...plan.avisos, ...avisosPrecio], nps, editadas, edicion, ...(agregaBombeo ? { agregaBombeo } : {}) }
 }
 
 /**
@@ -1424,7 +1440,7 @@ async function precioAlSincronizar(sb: SB, ped: PedidoDB, el: EleccionDB, propia
       if (f?.origen === "manual" && f.formula_id === ped.formula_id && !precioBloqueado(propias, ped.formula_id))
         await guardarPrecio(sb, { pedidoId: ped.id, precio: null, formulaId: ped.formula_id, remito: await remito(), usuario }, log)
       // Los de los renglones también (D6), si ninguna NP nueva del pedido salió
-      if (hayItemsEnFila(f) && !itemsBloqueados(propias))
+      if (hayItemsEnFila(f) && !algunaNpSalio(propias))
         await guardarPreciosItems(sb, { pedidoId: ped.id, items: { bombeo_m3: null, bomba: null, fibra_kg: null }, remito: null, usuario, bombaTipo: null }, log)
       return []
     }
@@ -2006,8 +2022,11 @@ export async function bombeoDeLaNp(sb: SB, np: { id: string; plant_id?: string |
  * D5 de 2026-12-09: un renglón que el sistema no puso (cantidad en la NP nula) solo se toca si el pedido pide algo de
  * ese artículo; el que sí puso va al objetivo (0 si el pedido dejó de llevarlo).
  * D7: una NP sin programar nunca: su bombeo es de toda la venta (varios días), no de un pedido.
+ * `agregar` (SOLO la edición, docs/specs/2026-12-15-np-agregar-bombeo.md 7.1): con la NP «agregable» (`agregableDe`),
+ * el objetivo (`objetivoBombeo`) y, en cada renglón que el sistema no puso y el pedido pide, `agregar` con el código de
+ * sistema y el precio puesto a mano. Sin `agregar` (el ajuste al finalizar): exactamente como antes.
  */
-export async function bombeoParaAjuste(sb: SB, np: { id: string; plant_id?: string | null }, o: { pedidoId: string | null; m3Objetivo: number }): Promise<ServicioAjuste[] | null> {
+export async function bombeoParaAjuste(sb: SB, np: { id: string; plant_id?: string | null }, o: { pedidoId: string | null; m3Objetivo: number; agregar?: boolean }): Promise<ServicioAjuste[] | null> {
   const b = await bombeoDeLaNp(sb, np)
   if (!b) return null
   const sin = (objetivo: Bombeo | null): ServicioAjuste[] => {
@@ -2022,15 +2041,92 @@ export async function bombeoParaAjuste(sb: SB, np: { id: string; plant_id?: stri
     if (!b.arts.bomba_pluma && objetivo && objetivo.pluma > 0) out.push({ clave: "bomba_pluma", codigo: 0, nombre: "BOMBA PLUMA", cantNp: null, objetivo: objetivo.pluma, sinArticulo: true })
     return out
   }
+  // Agregar el bombeo que falta (solo la edición): con la NP «agregable», los renglones a agregar llevan `agregar`
+  let ag: Agregable | null = null
+  if (o.agregar && o.pedidoId && !b.sinProgramar) {
+    try {
+      ag = await agregableDe(sb, np.id, o.pedidoId, { m3Objetivo: o.m3Objetivo })
+    } catch (e) {
+      console.error("[zomatik-np] bombeo para agregar", np.id, (e as Error)?.message)
+    }
+  }
+  const conAgregar = (xs: ServicioAjuste[]): ServicioAjuste[] => {
+    if (ag?.estado !== "listo") return xs
+    const lista = ag.agregar
+    return xs.map((x) => {
+      const a = lista.find((y) => y.clave === x.clave)
+      return a && x.cantNp === null && !x.sinArticulo && x.objetivo !== null && x.objetivo > TOL_AJUSTE ? { ...x, agregar: { codigoSistema: a.codigoSistema, precio: a.precio } } : x
+    })
+  }
+  if (!b.nuestro && ag?.estado === "listo") return conAgregar(sin(ag.objetivo))
   if (!b.nuestro || !o.pedidoId || b.sinProgramar) return sin(null)
   try {
     // Lo remitido del bombeo = 0 (D11 de 2026-12-09): el remito de Z1 no lleva bombeo; lo remite «Remitir bombeo»
     const [pedido, otras] = await Promise.all([bombeoDePedido(sb, o.pedidoId), bombeoOtrasNp(sb, o.pedidoId, np.id)])
-    return sin(objetivoBombeo({ pedido, m3Objetivo: o.m3Objetivo, otras }))
+    return conAgregar(sin(objetivoBombeo({ pedido, m3Objetivo: o.m3Objetivo, otras })))
   } catch (e) {
     console.error("[zomatik-np] bombeo para ajustar", np.id, (e as Error)?.message)
     return sin(null)
   }
+}
+
+/** ¿La edición agrega algún renglón de bombeo? (2026-12-15-np-agregar-bombeo, 7.1) */
+export const bombeoAgrega = (s: ServicioAjuste[] | null | undefined) => (s || []).some((x) => !!x.agregar && x.objetivo !== null && x.objetivo > TOL_AJUSTE)
+
+/**
+ * ¿A esta NP se le agrega el bombeo del pedido? (2026-12-15-np-agregar-bombeo, sección 4): lee de la base lo que pide
+ * `bombeoAgregable` (lib/bombeo.ts). `m3Objetivo`: los m³ que tienen que quedar en la NP (sin él, los de la NP).
+ * `alFinalizar` (D7): no mira si el pedido terminó. Si falta algo de la base (una migración), no se agrega.
+ */
+export async function agregableDe(sb: SB, npId: string, pedidoId: string, o: { m3Objetivo?: number; alFinalizar?: boolean; planta?: PlantaNpDB; ctx?: { ajustes: FilaEdicionDB[] | null; activos: Map<string, Set<string>> } } = {}): Promise<Agregable> {
+  const [np] = await npsPorId(sb, [npId])
+  if (!np) return { estado: "no", motivo: "sin NP" }
+  const planta = o.planta ?? (await plantasNp(sb))[np.plant_id || ""]
+  const cfg = bombeoDe(planta)
+  if (!cfg || !llaveEdicion(planta)) return { estado: "no", motivo: "llaves" }
+  const [{ data: pd, error: ep }, bomb, { data: av, error: ea }] = await Promise.all([
+    sb.from("scheduled_dispatches").select(`id, status, ${COLUMNAS_BOMBEO_PEDIDO}`).eq("id", pedidoId).maybeSingle(),
+    leerBombeoNps(sb, "id", [npId]),
+    sb.from("zomatik_np").select("bombeo_aviso_at").eq("id", npId).maybeSingle(),
+  ])
+  if (ep || ea) return { estado: "no", motivo: "sin migración" }
+  const pedido = pd as (PedidoBombeo & { id: string; status: string }) | null
+  if (!pedido || !llevaBombeo(pedido)) return { estado: "no", motivo: "sin bombeo" }
+  const ctx = o.ctx ?? (await contextoEdicion(sb, [npId]))
+  const ed = editableDe(planta, np, pedidoId, ctx)
+  // D3: ningún otro uso activo del pedido ni otra NP propia vigente
+  const [usos, propias] = await Promise.all([usosDe(sb, "scheduled_dispatch_id", [pedidoId]), npsDePedidos(sb, [pedidoId])])
+  const otras = new Set([...usos.filter((u) => u.activo && u.np_id !== npId).map((u) => u.np_id), ...propias.filter((x) => x.id !== npId && VIGENTES.includes(x.estado)).map((x) => x.id)]).size
+  const [precios, arts] = await Promise.all([preciosItemsDeNp(sb, np), articulosBombeo(sb, cfg)])
+  const f = bomb[0]
+  return bombeoAgregable({
+    llaves: { np: true, editar: true, bombeo: true, pluma: !!cfg.plumaArticulo },
+    pedido, alFinalizar: o.alFinalizar,
+    np: {
+      scheduled_dispatch_id: np.scheduled_dispatch_id, tipo: np.tipo, editable: ed.editable && !ed.espera,
+      bombeo_m3: f?.bombeo_m3 ?? null, bomba_unidades: f?.bomba_unidades ?? null, bomba_pluma_unidades: f?.bomba_pluma_unidades ?? null,
+      bombeo_aviso_at: (av as { bombeo_aviso_at?: string | null } | null)?.bombeo_aviso_at ?? null,
+    },
+    m3Objetivo: o.m3Objetivo ?? Number(np.m3),
+    otras,
+    precios,
+    articulos: {
+      bombeo_m3: { codigo: arts.bombeo_m3.codigo, codigoSistema: arts.bombeo_m3.codigoSistema },
+      bomba_arrastre: { codigo: arts.bomba_arrastre.codigo, codigoSistema: arts.bomba_arrastre.codigoSistema },
+      bomba_pluma: arts.bomba_pluma ? { codigo: arts.bomba_pluma.codigo, codigoSistema: arts.bomba_pluma.codigoSistema } : null,
+    },
+  })
+}
+
+/**
+ * Los códigos de sistema de los artículos del bombeo de la planta (m³, arrastre y pluma si está): la ÚNICA lista de lo
+ * que la edición puede agregar a la NP (`navegadorAjuste(..., { agregar })`, 6.3). El ajuste al finalizar no la pasa.
+ */
+export async function articulosParaAgregar(sb: SB, planta: PlantaNpDB | undefined): Promise<number[]> {
+  const cfg = bombeoDe(planta)
+  if (!cfg) return []
+  const a = await articulosBombeo(sb, cfg)
+  return [a.bombeo_m3, a.bomba_arrastre, a.bomba_pluma].map((x) => Number(x?.codigoSistema) || 0).filter((x) => x > 0)
 }
 
 /**
@@ -2048,20 +2144,38 @@ export const bombeoCambia = (s: ServicioAjuste[] | null | undefined) =>
  */
 export async function guardarBombeoNp(sb: SB, npId: string, b: { m3?: number | null; unidades?: number | null; pluma?: number | null }): Promise<void> {
   const v = (x: number | null | undefined, d: number) => (x !== null && x !== undefined && x > 0 ? Math.round(x * 10 ** d) / 10 ** d : null)
-  const base = { bombeo_m3: v(b.m3, 3), bomba_unidades: v(b.unidades, 2) }
+  // Solo las claves que vienen (2026-12-15, 7.1: un renglón del vendedor no se manda y no pasa a «nuestro»)
+  const base = { ...(b.m3 !== undefined ? { bombeo_m3: v(b.m3, 3) } : {}), ...(b.unidades !== undefined ? { bomba_unidades: v(b.unidades, 2) } : {}) }
+  if (!Object.keys(base).length && b.pluma === undefined) return
   try {
     let { error } = await sb.from("zomatik_np").update({ ...base, ...(b.pluma !== undefined ? { bomba_pluma_unidades: v(b.pluma, 2) } : {}) } as never).eq("id", npId)
-    if (error && b.pluma !== undefined && ["42703", "PGRST204"].includes(String((error as { code?: string }).code))) ({ error } = await sb.from("zomatik_np").update(base as never).eq("id", npId))
+    if (error && b.pluma !== undefined && Object.keys(base).length && ["42703", "PGRST204"].includes(String((error as { code?: string }).code))) ({ error } = await sb.from("zomatik_np").update(base as never).eq("id", npId))
     if (error) console.error("[zomatik-np] bombeo de la NP:", error.message)
   } catch (e) {
     console.error("[zomatik-np] bombeo de la NP:", (e as Error)?.message)
   }
 }
 
-/** Lo que el robot dice que quedó en los renglones del bombeo → { m3, unidades, pluma } para `guardarBombeoNp` (`pluma`, solo si vino ese renglón). */
-export function bombeoDeServicios(xs: { clave: ClaveServicio; cantidad: number | null }[] | null | undefined): { m3: number | null; unidades: number | null; pluma?: number | null } {
+/**
+ * Lo que el robot dice que quedó en los renglones del bombeo → { m3, unidades, pluma } para `guardarBombeoNp` (`pluma`,
+ * solo si vino ese renglón). `solo` (el ajuste y la edición, 2026-12-15 7.1): solo esas claves (las que el sistema puso o
+ * agregó); las demás no van (un renglón del vendedor no pasa a «nuestro»).
+ */
+export function bombeoDeServicios(xs: { clave: ClaveServicio; cantidad: number | null }[] | null | undefined, solo?: readonly ClaveServicio[]): { m3?: number | null; unidades?: number | null; pluma?: number | null } {
   const c = (k: ClaveServicio) => xs?.find((x) => x.clave === k)?.cantidad ?? null
+  if (solo) {
+    const va = (k: ClaveServicio) => solo.includes(k) && !!xs?.some((x) => x.clave === k)
+    return { ...(va("bombeo_m3") ? { m3: c("bombeo_m3") } : {}), ...(va("bomba_arrastre") ? { unidades: c("bomba_arrastre") } : {}), ...(va("bomba_pluma") ? { pluma: c("bomba_pluma") } : {}) }
+  }
   return { m3: c("bombeo_m3"), unidades: c("bomba_arrastre"), ...(xs?.some((x) => x.clave === "bomba_pluma") ? { pluma: c("bomba_pluma") } : {}) }
+}
+
+/**
+ * Las claves del bombeo que el sistema pone o agregó en esta edición o ajuste (2026-12-15, 7.1): las de objetivo no nulo,
+ * salvo un renglón para agregar que no quedó agregado (lo tenía el vendedor, D8, o no salió).
+ */
+export function clavesDelSistema(bombeo: ServicioAjuste[] | null | undefined, agregados?: readonly ClaveServicio[] | null): ClaveServicio[] {
+  return (bombeo || []).filter((x) => x.objetivo !== null && (!x.agregar || !!agregados?.includes(x.clave))).map((x) => x.clave)
 }
 
 /** El bombeo en la Actividad de "NP generada" (con los precios: Actividad es de gerenciales). */
@@ -3039,7 +3153,13 @@ export type EstadoPedidoNp = {
    * Las NP que usa el pedido (con los m³ que reserva de cada una, lo libre de la NP y si es traída de Zomatik). Con la
    * llave de la edición: si se puede editar cuando el pedido cambia y su última edición (spec 2026-11-18).
    */
-  nps: (FilaNpDB & { m3_uso: number; libre: number; traida: boolean; editable?: boolean; edicion?: EdicionNpEstado | null; fibra_kg?: number | null; bombeo_m3?: number | null; bomba_unidades?: number | null; bomba_pluma_unidades?: number | null })[]
+  nps: (FilaNpDB & {
+    m3_uso: number; libre: number; traida: boolean; editable?: boolean; edicion?: EdicionNpEstado | null; fibra_kg?: number | null; bombeo_m3?: number | null; bomba_unidades?: number | null; bomba_pluma_unidades?: number | null
+    /** Agregar el bombeo a la NP que salió sin él (2026-12-15-np-agregar-bombeo, 7.1; null = no se agrega). Sin montos. */
+    bombeo_agregar?: EstadoAgregar | null
+    /** Con `falta_articulo`: el código del artículo que falta en la copia. */
+    bombeo_agregar_articulo?: number | null
+  })[]
   /** El pedido está cancelado o completo: sus NP con saldo van a "NP con saldo". */
   cerrado: boolean
   excepcion: { autorizado_por: string; motivo_tipo: string; motivo: string | null } | null
@@ -3102,7 +3222,16 @@ export async function estadoPedidos(ids: string[], sb: SB = sbServicio()): Promi
     const a = (ctxEd.ajustes || []).filter((x) => x.np_id === npId && x.scheduled_dispatch_id === pedidoId && esEdicion(x) && x.estado !== "anulado").sort((x, y) => y.created_at.localeCompare(x.created_at))[0]
     return a ? { id: a.id, estado: a.estado, tipo: a.tipo, paso: a.paso, mensaje: a.mensaje, con_factura: a.con_factura, m3_np: num(a.m3_np), m3_objetivo: num(a.m3_objetivo), m3_uso_objetivo: num(a.m3_uso_objetivo) } : null
   }
+  // Agregar el bombeo (2026-12-15): el bombeo de cada pedido, solo con alguna planta con la edición y el bombeo (sin las
+  // columnas del bombeo, nada)
+  const bombeoPed = new Map<string, PedidoBombeo>()
+  if (Object.values(plantas).some((p) => !!llaveEdicion(p) && !!bombeoDe(p))) {
+    const { data: pb, error: epb } = await sb.from("scheduled_dispatches").select("id, metodo_descarga, bomba_la_pone, bomba_tipo").in("id", ids)
+    if (!epb) for (const x of (pb as (PedidoBombeo & { id: string })[]) || []) bombeoPed.set(x.id, x)
+  }
   const porPedido: Record<string, EstadoPedidoNp> = {}
+  /** Las consultas del bombeo para agregar, en paralelo (cada una completa su NP en `porPedido`). */
+  const agregar: Promise<void>[] = []
   for (const p of (peds as { id: string; plant_id: string; created_at: string; status: string }[]) || []) {
     const planta = plantas[p.plant_id]
     const modo = modoDe(planta)
@@ -3116,6 +3245,26 @@ export async function estadoPedidos(ids: string[], sb: SB = sbServicio()): Promi
         return { ...base, editable: !!llaveEdicion(planta) && editableDe(planta, x, p.id, ctxEd).editable, edicion: ultimaEdicion(x.id, p.id) }
       })
       .filter(Boolean) as EstadoPedidoNp["nps"]
+    // Agregar el bombeo a la NP propia que salió sin él (2026-12-15, 7.1): solo la única NP vigente del pedido, nueva y del
+    // sistema, sin el bombeo del sistema. Si algo falla, sin el dato (el aviso de siempre)
+    const vigentesP = suyas.filter((x) => VIGENTES.includes(x.estado))
+    const cand = vigentesP.length === 1 ? vigentesP[0] : null
+    // (si la NP ya tiene los dos renglones del sistema, no hay nada para agregar: no se consulta nada más)
+    const bn = cand ? bombeoNp.get(cand.id) : undefined
+    const tipoPed = bombeoPed.get(p.id)?.bomba_tipo
+    const completo = !!bn && Number(bn.bombeo_m3) > 0 && (tipoPed === "pluma" ? Number(bn.bomba_pluma_unidades) > 0 : Number(bn.bomba_unidades) > 0)
+    if (cand && !completo && llaveEdicion(planta) && bombeoDe(planta) && p.status !== "cancelled" && p.status !== "completed" && llevaBombeo(bombeoPed.get(p.id)) && cand.scheduled_dispatch_id === p.id && cand.tipo === "nueva" && cand.estado === "ok" && !cand.traida) {
+      agregar.push((async () => {
+        try {
+          const ag = await agregableDe(sb, cand.id, p.id, { planta, ...(ctxEd.ajustes !== null ? { ctx: ctxEd } : {}) })
+          const abierta = (ctxEd.ajustes || []).some((a) => a.np_id === cand.id && a.scheduled_dispatch_id === p.id && esEdicion(a) && ["pendiente", "generando"].includes(a.estado))
+          cand.bombeo_agregar = ag.estado === "listo" ? (abierta ? "en_curso" : "listo") : ag.estado === "no" ? null : ag.estado
+          if (ag.estado === "falta_articulo") cand.bombeo_agregar_articulo = ag.codigo || null
+        } catch (e) {
+          console.error("[zomatik-np] estado del bombeo para agregar", p.id, (e as Error)?.message)
+        }
+      })())
+    }
     const entra = pedidoConNp(planta, p.created_at) || suyas.length > 0
     const e = ((exc as { scheduled_dispatch_id: string; autorizado_por: string; motivo_tipo: string; motivo: string | null }[]) || []).find((x) => x.scheduled_dispatch_id === p.id) || null
     porPedido[p.id] = {
@@ -3132,6 +3281,7 @@ export async function estadoPedidos(ids: string[], sb: SB = sbServicio()): Promi
       eleccion: elecciones[p.id] || null,
     }
   }
+  await Promise.all(agregar)
   return { porPedido, plantas: resumen }
 }
 
