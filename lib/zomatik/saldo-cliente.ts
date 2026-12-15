@@ -102,7 +102,8 @@ export const esSucursalRebucret = (s: string | null) => s === null || sinTildes(
  * RM 1-3401 | …»); sus renglones son las filas que la SIGUEN, con el código en «Codigo»; entre bloques hay filas vacías;
  * la última es «Total:» (en cualquier celda). Tira "formato" si: no está la fila de títulos, un renglón viene antes del
  * primer encabezado, un encabezado no tiene renglones, un número no se entiende o no cierra (cantidad − entregados ≠
- * diferencia), o la página dice que sigue en otra (paginado). Un cliente sin NP: la tabla con los títulos y el total.
+ * diferencia), o la página dice que sigue en otra (paginado). Un cliente sin NP: la tabla con los títulos y el total, o
+ * (visto el 15/12) la página del reporte sin la tabla y sin ningún «NP 0001-…»: lista vacía.
  */
 export function parsearPendDet(html: string): { nps: NpPendDet[] } {
   const h = String(html ?? "")
@@ -112,7 +113,13 @@ export function parsearPendDet(html: string): { nps: NpPendDet[] } {
   const tablas = tablasDe(h).map(filasDeTabla)
   const filas = [...tablas].reverse().find((t) => t.some(esTitulo)) ?? []
   const iTit = filas.findIndex(esTitulo)
-  if (iTit < 0) throw formato("no está la fila de títulos de la tabla", h)
+  if (iTit < 0) {
+    // Cliente sin NP pendientes (visto el 15/12/2026, Santa Rita y El Aduar): Zomatik no muestra la tabla (ni títulos ni
+    // total). Es la página del reporte (su formulario) y no aparece ningún «NP 0001-…»: no hay pendientes
+    const texto = h.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<[^>]+>/g, " ")
+    if (/action=["']?reporte_pendientesentregadetallado\.php/i.test(h) && !/\bNP2?\s+\d{1,4}\s*-\s*\d{1,8}\b/i.test(texto)) return { nps: [] }
+    throw formato("no está la fila de títulos de la tabla", h)
+  }
   const tit = filas[iTit].map(sinTildes)
   const col = { codigo: tit.indexOf("codigo"), nombre: tit.indexOf("descripcion"), cantidad: tit.indexOf("cantidad"), entregado: tit.indexOf("entregados"), pendiente: tit.indexOf("diferencia") }
   if (Object.values(col).some((i) => i < 0)) throw formato("faltan columnas en los títulos", h)
