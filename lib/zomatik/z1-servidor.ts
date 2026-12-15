@@ -1359,11 +1359,13 @@ type EstadoRemito = {
   id: string; estado: string; remito_estado: string; of_numero: string | null; remito_numero: string | null; mensaje: string | null; fecha: string; paso: string | null
   /** Materia prima de la OF (null sin la migración o en filas viejas); el motivo, solo si quedó 'revisar' */
   of_mp_estado: string | null; of_mp_mensaje: string | null
+  /** m³ del remito (15/12: el menú del pedido sabe si queda algo sin remitir) */
+  m3: number | null
 }
 
 export async function estadoRemitos(ids: string[], sb: SB = sbServicio()): Promise<Record<string, EstadoRemito[]>> {
   if (!ids.length) return {}
-  const base = "id, scheduled_dispatch_id, estado, remito_estado, of_numero, remito_numero, mensaje, fecha, paso"
+  const base = "id, scheduled_dispatch_id, estado, remito_estado, of_numero, remito_numero, mensaje, fecha, paso, m3"
   const leer = (columnas: string) => sb.from("zomatik_remitos").select(columnas).in("scheduled_dispatch_id", ids).neq("estado", "anulado")
   let { data, error } = await leer(`${base}, of_mp_estado, of_mp_mensaje`)
   // Sin la migración de la materia prima (42703): lo de siempre
@@ -1372,7 +1374,7 @@ export async function estadoRemitos(ids: string[], sb: SB = sbServicio()): Promi
   const out: Record<string, EstadoRemito[]> = {}
   for (const r of (data as any[]) || [])
     (out[r.scheduled_dispatch_id] ||= []).push({
-      id: r.id, estado: r.estado, remito_estado: r.remito_estado, of_numero: r.of_numero, remito_numero: r.remito_numero, mensaje: r.mensaje, fecha: r.fecha, paso: r.paso ?? null,
+      id: r.id, estado: r.estado, remito_estado: r.remito_estado, of_numero: r.of_numero, remito_numero: r.remito_numero, mensaje: r.mensaje, fecha: r.fecha, paso: r.paso ?? null, m3: r.m3 === null || r.m3 === undefined ? null : Number(r.m3),
       of_mp_estado: r.of_mp_estado ?? null, of_mp_mensaje: r.of_mp_estado === "revisar" ? (r.of_mp_mensaje ?? null) : null,
     })
   return out
