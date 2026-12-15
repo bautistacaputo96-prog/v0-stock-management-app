@@ -8,6 +8,8 @@ import { MSJ_NP_NO_AJUSTADA, PASO_ADICIONAL_A_MANO, PASO_DEVOL_A_MANO, PASO_SALD
 
 export type RemitoEstado = {
   id?: string; estado: string; remito_estado?: string; of_numero: string | null; remito_numero: string | null; mensaje: string | null; fecha: string; paso?: string | null
+  /** m³ del remito (15/12: para saber si queda algo sin remitir en el menú del pedido) */
+  m3?: number | null
   /** Materia prima de la OF en Zomatik: 'revisar' = quedó sin descontar (el motivo, en `of_mp_mensaje`) */
   of_mp_estado?: string | null; of_mp_mensaje?: string | null
 }

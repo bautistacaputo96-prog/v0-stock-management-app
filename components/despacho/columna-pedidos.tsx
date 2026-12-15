@@ -25,6 +25,26 @@ export type PermisosPedido = {
   gerencial?: boolean
 }
 
+/**
+ * ¿Ya está todo remitido? (15/12/2026: Titan veía «Remitir en Zomatik» en un pedido ya remitido y lo volvía a tocar.)
+ * Todos los remitos del pedido salieron (ok o a mano) y suman lo despachado. Sin los m³ del remito (servidor viejo): no.
+ */
+function yaRemitido(rs: RemitoEstado[] | undefined, desp: number): boolean {
+  const l = rs || []
+  if (!l.length || l.some((r) => r.estado !== "ok" || r.m3 === null || r.m3 === undefined)) return false
+  return l.reduce((s, r) => s + Number(r.m3), 0) >= desp - 0.001
+}
+/** El bombeo del pedido ya salió: hay remitos del bombeo y todos están ok o a mano (ninguno por hacer ni en duda). */
+function bombeoRemitido(ss: ServicioEstado[] | undefined): boolean {
+  const l = (ss || []).filter((s) => s.estado !== "anulado" && s.estado !== "no_va")
+  return l.length > 0 && l.every((s) => s.estado === "ok" || s.estado === "a_mano")
+}
+/** « · RM2 2808, RM2 2809» con los números cortos de los remitos que salieron. */
+function numerosRemito(rs: { remito_numero: string | null }[] | undefined): string {
+  const n = [...new Set((rs || []).map((r) => r.remito_numero).filter(Boolean) as string[])].map((x) => x.replace(/\b0+(?=\d)/g, "").replace(/\s+/g, " "))
+  return n.length ? ` · ${n.join(", ")}` : ""
+}
+
 export function ColumnaPedidos({
   pedidos, viajesPorPedido, totalPorPedido, tipos, empresas, puntualidad, permisos, numeroPedido, npPorPedido = {}, remitosPorPedido = {}, onRemitir, ajustesPorPedido = {}, onSinAjustar,
   serviciosPorPedido = {}, serviciosActivo = {}, onRemitirBombeo,
@@ -124,12 +144,16 @@ export function ColumnaPedidos({
               {permisos.cancelar && (act || susp) && <DropdownMenuItem className="min-h-[32px] text-red-600" onClick={() => onCancelar(p)}>⊘ Cancelar pedido</DropdownMenuItem>}
               {/* Zomatik Z1: OF + remito de lo despachado hoy (también lo hace "Finalizar" y la pasada de la noche) */}
               {permisos.despachar && onRemitir && npPorPedido[p.id]?.activo && desp > 0 && !(remitosPorPedido[p.id] || []).some((r) => r.estado === "generando") && (
-                <DropdownMenuItem className="min-h-[32px]" onClick={() => onRemitir(p)}>📄 Remitir en Zomatik</DropdownMenuItem>
+                yaRemitido(remitosPorPedido[p.id], desp)
+                  ? <DropdownMenuItem disabled className="min-h-[32px] text-xs">✓ Remitido{numerosRemito(remitosPorPedido[p.id])}</DropdownMenuItem>
+                  : <DropdownMenuItem className="min-h-[32px]" onClick={() => onRemitir(p)}>📄 Remitir en Zomatik</DropdownMenuItem>
               )}
               {/* Remito del bombeo (aparte del hormigón, sin OF): pedido con bomba o que ya tiene un remito del bombeo */}
               {permisos.despachar && onRemitirBombeo && serviciosActivo[p.plant_id] && desp > 0 && (npPorPedido[p.id]?.nps || []).some((x) => x.estado === "ok" && x.numero) &&
                 (p.metodo_descarga === "bomba" || (serviciosPorPedido[p.id] || []).length > 0) && (
-                <DropdownMenuItem className="min-h-[32px]" onClick={() => onRemitirBombeo(p)}>🛻 Remitir bombeo</DropdownMenuItem>
+                <DropdownMenuItem className="min-h-[32px]" onClick={() => onRemitirBombeo(p)}>
+                  {bombeoRemitido(serviciosPorPedido[p.id]) ? `🛻 Bombeo remitido${numerosRemito(serviciosPorPedido[p.id])} · ver` : "🛻 Remitir bombeo"}
+                </DropdownMenuItem>
               )}
               {/* Ajuste de la NP trabado: un gerencial lo resolvió a mano en Zomatik */}
               {permisos.gerencial && onSinAjustar && paraResolver(ajustesPorPedido[p.id], remitosPorPedido[p.id]).map((x, i, todos) => (
