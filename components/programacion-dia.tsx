@@ -82,6 +82,7 @@ type Mixer = { id: string; license_plate: string; capacity_m3: number | null; ac
 
 const COLORES = ["#D85A30", "#1D9E75", "#534AB7", "#BA7517", "#993556", "#185FA5", "#3B6D11", "#5F5E5A"]
 const LS_CAMIONES = (planta: string) => `prog-dia-camiones-${planta}`
+const LS_PLAN_DIA = "programacion-dia-plan"
 
 const CAMPOS_TIEMPO = [
   ["cargaMin", "Carga en planta"],
@@ -147,6 +148,15 @@ export function ProgramacionDia({ plants, fechaInicial }: { plants: Plant[]; /**
   }
   // Fase 2: viajes guardados, propuesta de "Ordenar el día", gerenciador y confirmación
   const ve = useFuncionesNuevas()
+  // Con el interruptor, un solo selector arriba (D12): Canning · Hudson · Ambas. Se recuerda en el navegador; la primera vez, Ambas.
+  const [planVista, setPlanVistaState] = useState<string>("ambas")
+  useEffect(() => {
+    try { const g = localStorage.getItem(LS_PLAN_DIA); if (g && (g === "ambas" || plants.some((p) => p.id === g))) setPlanVistaState(g) } catch {}
+  }, [plants])
+  const setPlanVista = (x: string) => { setPlanVistaState(x); try { localStorage.setItem(LS_PLAN_DIA, x) } catch {} }
+  // «Tiempos y camiones» toma la planta del selector
+  useEffect(() => { if (ve && planVista !== "ambas" && planVista !== planta) setPlanta(planVista) }, [ve, planVista]) // eslint-disable-line react-hooks/exhaustive-deps
+  const enAmbas = ve && planVista === "ambas"
   const [viajesPorPedido, setViajesPorPedido] = useState<Record<string, ViajeRow[]>>({})
   const [gerenciar, setGerenciar] = useState<PedidoGerenciador | null>(null)
   const [confirmando, setConfirmando] = useState<string | null>(null)
@@ -404,7 +414,15 @@ export function ProgramacionDia({ plants, fechaInicial }: { plants: Plant[]; /**
     <div className="space-y-4">
       {/* Controles */}
       <div className="flex items-center gap-2 flex-wrap">
-        {/* Con el interruptor, el bloque es de las dos plantas: la planta se elige solo para los tiempos */}
+        {/* Con el interruptor: un solo armado para las dos plantas; Canning, Hudson y Ambas son vistas (D2, D12) */}
+        {ve && (
+          <div className="inline-flex rounded-md border overflow-hidden" role="group" aria-label="Planta">
+            {[...plants.map((p) => ({ id: p.id, name: p.name })), { id: "ambas", name: "Ambas" }].map((x) => (
+              <button key={x.id} type="button" onClick={() => setPlanVista(x.id)} aria-pressed={planVista === x.id}
+                className={cn("px-3 py-1.5 text-sm border-l first:border-l-0", planVista === x.id ? "bg-primary text-primary-foreground" : "bg-background hover:bg-muted")}>{x.name}</button>
+            ))}
+          </div>
+        )}
         {!ve && (
         <Select value={planta} onValueChange={setPlanta}>
           <SelectTrigger className="w-[160px]"><SelectValue /></SelectTrigger>
@@ -429,7 +447,7 @@ export function ProgramacionDia({ plants, fechaInicial }: { plants: Plant[]; /**
         <Card>
           <CardContent className="p-4 space-y-4">
             {usaReparto ? (
-              <p className="text-sm text-muted-foreground">Los camiones que salen se eligen en Camiones por planta › Editar.</p>
+              <p className="text-sm text-muted-foreground">Los camiones que salen se eligen en el bloque del día (Camiones del día).</p>
             ) : (
             <div>
               <p className="text-sm font-medium mb-2">Camiones disponibles ese día</p>
@@ -443,16 +461,16 @@ export function ProgramacionDia({ plants, fechaInicial }: { plants: Plant[]; /**
             </div>
             )}
             <div>
+              {enAmbas ? (
+                <p className="text-sm text-muted-foreground mb-2">Elegí {plants.map((p) => p.name).join(" o ")} arriba para ver o cambiar sus tiempos.</p>
+              ) : (
               <p className="text-sm font-medium mb-2">
-                Tiempos de {ve ? (
-                  <Select value={planta} onValueChange={setPlanta}>
-                    <SelectTrigger className="inline-flex h-7 w-[140px] mx-1"><SelectValue /></SelectTrigger>
-                    <SelectContent>{plants.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}</SelectContent>
-                  </Select>
-                ) : plants.find((p) => p.id === planta)?.name} <span className="font-normal text-muted-foreground">{ve
+                Tiempos de {plants.find((p) => p.id === planta)?.name} <span className="font-normal text-muted-foreground">{ve
                   ? "(se guardan en la planta; si hay datos del GPS, los viajes usan el real y estos quedan de respaldo)"
                   : "(valores de referencia hasta medirlos con el GPS; se guardan en la planta)"}</span>
               </p>
+              )}
+              {!enAmbas && (<>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 {CAMPOS_TIEMPO.map(([k, l]) => (
                   <label key={k} className="text-xs space-y-1">
@@ -528,6 +546,7 @@ export function ProgramacionDia({ plants, fechaInicial }: { plants: Plant[]; /**
                   </div>
                 </label>
               </div>
+              </>)}
               {ve && rep.trasladoFila.disponible && (
                 <div className="mt-3 rounded-md border border-violet-200 bg-violet-50/40 px-3 py-2 text-xs space-y-1.5">
                   <p className="font-medium flex items-center gap-1.5">Traslado {rep.nombreTraslado} (mixer vacío) <NuevoBadge /></p>
@@ -551,11 +570,11 @@ export function ProgramacionDia({ plants, fechaInicial }: { plants: Plant[]; /**
               <div className="flex items-center gap-3 flex-wrap mt-3">
                 {editaTodo && (
                   <Button size="sm" onClick={guardarTiempos} disabled={guardandoTiempos || (tiemposCambiados.length === 0 && !rep.trasladoCambiado) || !motivoValido(motivoTiempos)}>
-                    {guardandoTiempos ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : `Guardar tiempos de ${plants.find((p) => p.id === planta)?.name}`}
+                    {guardandoTiempos ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : enAmbas ? "Guardar traslado" : `Guardar tiempos de ${plants.find((p) => p.id === planta)?.name}`}
                   </Button>
                 )}
                 {tiemposCambiados.length > 0 && <span className="text-xs text-amber-700">{editaTodo ? "Cambios sin guardar: el plan ya los usa." : "Solo para mirar el plan: no se guardan."}</span>}
-                <Button variant="link" size="sm" className="px-0 h-auto text-xs" onClick={() => setPrm({ ...PARAMETROS_BASE, ...(prm.aMano !== undefined ? { aMano: {} } : {}) })}>Volver a los valores de referencia</Button>
+                {!enAmbas && <Button variant="link" size="sm" className="px-0 h-auto text-xs" onClick={() => setPrm({ ...PARAMETROS_BASE, ...(prm.aMano !== undefined ? { aMano: {} } : {}) })}>Volver a los valores de referencia</Button>}
               </div>
               <p className="text-xs text-muted-foreground mt-2">
                 {ultimaMod
@@ -568,7 +587,7 @@ export function ProgramacionDia({ plants, fechaInicial }: { plants: Plant[]; /**
       )}
 
       {/* Camiones por planta (con el interruptor): las dos plantas, aunque la vista esté en una */}
-      {ve && <RepartoCamiones rep={rep} dia={dia} onArmarViajes={(p) => setGerenciar(p as unknown as PedidoGerenciador)} onGuardado={() => cargar()} />}
+      {ve && <RepartoCamiones rep={rep} dia={dia} vista={enAmbas ? null : planVista} onArmarViajes={(p) => setGerenciar(p as unknown as PedidoGerenciador)} onGuardado={() => cargar()} />}
 
       {/* Sin el interruptor, la vista de siempre (con el interruptor, todo está en el bloque de arriba) */}
       {!ve && (cargando ? (

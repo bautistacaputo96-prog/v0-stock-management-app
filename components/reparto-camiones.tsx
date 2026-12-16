@@ -1,50 +1,60 @@
 "use client"
 
 /**
- * Camiones por planta (docs/specs/2026-11-04-camiones-por-planta.md, fase 1).
+ * Camiones del día (docs/specs/2026-11-04-camiones-por-planta.md y 2026-12-16-programacion-dia-camiones.md).
  *
  * useRepartoDia: carga lo necesario de las DOS plantas (pedidos del día y del siguiente, viajes, tiempos, camiones,
- * reparto guardado de ese día y del anterior, traslado) y arma con lib/reparto.ts la sugerencia y, si hay un reparto
- * guardado o en edición, el resultado respetándolo. RepartoCamiones: el bloque de la vista Día (sugerencia con el
- * porqué, editor, guardar). Solo con el interruptor de funciones nuevas. Si la migración no está aplicada, el bloque
- * muestra la sugerencia y no deja guardar; la programación sigue como antes.
+ * reparto guardado de ese día y del anterior, traslado) y arma con lib/reparto.ts el día viaje por viaje: la sugerencia
+ * y, si hay un reparto guardado o en edición, el resultado respetándolo. Tiempos del plan, prioridades, último ingreso
+ * y Alquilado recalculan en el momento. RepartoCamiones: el bloque de la vista Día (camiones, pedidos, opciones,
+ * gráfico, guardar). Canning / Hudson / Ambas son vistas del mismo armado. Solo con el interruptor de funciones nuevas.
+ * Si la migración del reparto no está aplicada, el bloque muestra la sugerencia y no deja guardar el reparto.
  */
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { createClient } from "@/lib/supabase/client"
 import { Card, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { NuevoBadge } from "@/components/nuevo-badge"
 import { Hora24 } from "@/components/hora-24"
 import { useToast } from "@/hooks/use-toast"
 import { currentUserName, usePermisos } from "@/lib/current-user"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { parametrosDePlanta, aMin, aHora } from "@/lib/planificador"
-import { leerDatosDia, armarVistaDia, type DatosDia, type AjustesPedidos, type PedidoDia } from "@/lib/reparto-dia"
+import { leerDatosDia, armarVistaDia, ID_ALQUILADO, type DatosDia, type AjustesPedidos, type PedidoDia } from "@/lib/reparto-dia"
 import {
-  dondeDuermen, repartoDe, contarTraslados, franjasDe, textoNoche, textoComparacion, trasladoDe, mismoReparto,
-  guardarReparto, guardarTraslado, validarReparto, escenarioConMas, textoResumenDia, lineaTraslados, bloquesDiagrama,
-  horaArgentina, estadoPedido as estadoPedidoFn, TEXTO_ESCENARIO, REGLAS_REPARTO, type Reparto,
+  contarTraslados, textoNoche, trasladoDe, mismoReparto, guardarReparto, guardarTraslado, validarReparto, lineaTraslados,
+  horaArgentina, estadoPedido, tiemposViaje, textoCamionDia, textoCamionCorto, origenesPorCamion, opcionesHora, minutosDeHora,
+  volverASugerencia as volverASugerenciaFn, esFicticio, TEXTO_ESCENARIO, REGLAS_REPARTO, PERFIL_POR_DEFECTO,
+  type Reparto, type PerfilId, type Prioridad,
 } from "@/lib/reparto"
-import { choquesDeCamion, claveViaje, conTiemposGps, m3ParaSugerir, parametrosConGps, textoChoque, textoDescargaObra, textoTiempos, tiemposDelPedido, viajeMinDe, type PedidoParaViajes } from "@/lib/viajes"
+import { choquesDeCamion, claveViaje, m3ParaSugerir, textoChoque, textoDescargaObra, textoTiempos, tiemposDelPedido, type PedidoParaViajes } from "@/lib/viajes"
 import { cargarEmpresasBombeo, textoBomba, bombaSinEmpresa, type EmpresaBombeo } from "@/lib/maestros"
 import { textoMotivo } from "@/lib/despacho"
-import { guardarHoraPedido, guardarMetodoPedido, guardarPlanDia, confirmarPedidos, planGuardarYConfirmar, type PlanGuardar } from "@/lib/programacion-acciones"
+import { guardarHoraPedido, guardarMetodoPedido, guardarPlanDia, confirmarPedidos, planGuardarYConfirmar, guardarCorteObra, textoPlanActividad, type PlanGuardar } from "@/lib/programacion-acciones"
+import { logActivity } from "@/lib/activity-log"
+import { RepartoGrafico, PALETA_PEDIDOS, type CarrilGrafico, type EstiloPlantaGrafico } from "@/components/reparto-grafico"
+import { RepartoOpciones, CHIP_ESTADO, type Aplicada } from "@/components/reparto-opciones"
 import { regenerarViajesPedido } from "@/lib/viajes"
 import { textoEstadoMail, MAIL_ARMADO_A, MAIL_ARMADO_CC, type EstadoMail } from "@/lib/armado-dia"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { format } from "date-fns"
 import { es } from "date-fns/locale"
-import { AlertTriangle, ArrowLeftRight, ChevronDown, ChevronRight, CircleHelp, ListOrdered, Loader2, Mail, MapPin, Moon, Plus, RefreshCw, Send, Truck, X } from "lucide-react"
+import { AlertTriangle, ArrowLeftRight, ChevronDown, ChevronRight, CircleHelp, ListOrdered, Loader2, Mail, MapPin, Moon, MoreHorizontal, Plus, Send, Truck, X } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 type Plant = { id: string; name: string }
 /** Colores por planta (andan en modo oscuro): Canning verde suave (teal), Hudson violeta suave */
 const ESTILOS_PLANTA = {
-  teal: { bloque: "bg-teal-100 text-teal-900 border-teal-300 dark:bg-teal-900/40 dark:text-teal-100 dark:border-teal-700", punto: "bg-teal-300 dark:bg-teal-700" },
-  violeta: { bloque: "bg-violet-100 text-violet-900 border-violet-300 dark:bg-violet-900/40 dark:text-violet-100 dark:border-violet-700", punto: "bg-violet-300 dark:bg-violet-700" },
+  teal: {
+    bloque: "bg-teal-100 text-teal-900 border-teal-300 dark:bg-teal-900/40 dark:text-teal-100 dark:border-teal-700",
+    grafico: { borde: "border-l-teal-500 dark:border-l-teal-400", pastilla: "bg-teal-100 text-teal-900 dark:bg-teal-900/40 dark:text-teal-100", punto: "bg-teal-500 dark:bg-teal-400" },
+  },
+  violeta: {
+    bloque: "bg-violet-100 text-violet-900 border-violet-300 dark:bg-violet-900/40 dark:text-violet-100 dark:border-violet-700",
+    grafico: { borde: "border-l-violet-500 dark:border-l-violet-400", pastilla: "bg-violet-100 text-violet-900 dark:bg-violet-900/40 dark:text-violet-100", punto: "bg-violet-500 dark:bg-violet-400" },
+  },
 }
-const ESTILO_TRASLADO = { bloque: "bg-muted text-muted-foreground border-border", punto: "bg-muted-foreground/40" }
 const fecha = (d: Date) => format(d, "yyyy-MM-dd")
 const clonar = (r: Reparto): Reparto => JSON.parse(JSON.stringify(r))
 
@@ -61,6 +71,14 @@ export function useRepartoDia({ dia, plants, activo }: { dia: Date; plants: Plan
   const [guardando, setGuardando] = useState(false)
   // "Ordenar el día": después de releer, la sugerencia queda como reparto en edición
   const [pedirSugerencia, setPedirSugerencia] = useState(false)
+  // Motor por viaje (spec 2026-12-16): tiempos del plan, prioridades y Alquilado no se guardan; el último ingreso sí (en la obra)
+  const [perfil, setPerfilState] = useState<PerfilId>(PERFIL_POR_DEFECTO)
+  const [prioridades, setPrioridades] = useState<Record<string, Prioridad>>({})
+  const [cortes, setCortes] = useState<Record<string, number | null>>({})
+  /** false = sin alquilado; null = en la planta que sugiera el reparto; id = en esa planta */
+  const [alquilado, setAlquiladoState] = useState<string | null | false>(false)
+  // Lo guardado manda (D11) hasta el primer toque: desde ahí se rearma en vivo
+  const [rearmarPlan, setRearmarPlan] = useState(false)
 
   const clavePlantas = plants.map((p) => p.id).join(",")
   const fechaDia = fecha(dia)
@@ -77,7 +95,7 @@ export function useRepartoDia({ dia, plants, activo }: { dia: Date; plants: Plan
       setDatos(d)
       const f = d.traslado.fila
       setTrasladoForm({ minutos: f ? String(f.minutos) : "", km: f?.km != null ? String(f.km) : "", litros: f?.litros != null ? String(f.litros) : "" })
-      if (limpiar) { setEdicion(null); setAjustes({}) }
+      if (limpiar) { setEdicion(null); setAjustes({}); setCortes({}); setPrioridades({}); setAlquiladoState(false); setPerfilState(PERFIL_POR_DEFECTO); setRearmarPlan(false) }
     } finally {
       setCargando(false)
     }
@@ -100,7 +118,8 @@ export function useRepartoDia({ dia, plants, activo }: { dia: Date; plants: Plan
 
   // Listo = ya se cargó este día (aunque esté recargando: se sigue con lo último hasta que llegue lo nuevo)
   const listo = activo && !!datos && datos.fecha === fechaDia && datos.plants.map((p) => p.id).join(",") === clavePlantas && datos.plantRows.length > 0
-  const vista = useMemo(() => (listo && datos ? armarVistaDia(datos, { ajustes, edicion, ruta }) : null), [listo, datos, ajustes, edicion, ruta])
+  const opcionesVista = { ajustes, edicion, ruta, perfil, prioridades, cortes, rearmarPlan, ...(alquilado !== false ? { alquilado } : {}) }
+  const vista = useMemo(() => (listo && datos ? armarVistaDia(datos, opcionesVista) : null), [listo, datos, ajustes, edicion, ruta, perfil, prioridades, cortes, rearmarPlan, alquilado]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (pedirSugerencia && vista && !cargando) { setEdicion(clonar(vista.sugerido)); setPedirSugerencia(false) }
   }, [pedirSugerencia, vista, cargando])
@@ -116,12 +135,15 @@ export function useRepartoDia({ dia, plants, activo }: { dia: Date; plants: Plan
   const guardado = datos?.guardado || null
   const trasladoFila = datos?.traslado || { disponible: false, fila: null }
 
-  // ---- Edición del reparto (sobre lo vigente) ----
+  // ---- Edición del reparto (sobre lo vigente). Cualquier toque rearma en vivo (D11). ----
   const editar = (f: (r: Reparto) => void) => {
     const base0 = vigente ? clonar(vigente) : {}
     for (const m of delDia) if (!base0[m.id]) base0[m.id] = { sale: true, tramos: [], duerme: amanece[m.id] ?? null }
+    // El alquilado no va en el reparto (no se guarda)
+    delete base0[ID_ALQUILADO]
     f(base0)
     setEdicion(base0)
+    setRearmarPlan(true)
   }
   const otraPlanta = (id: string) => plantas.find((p) => p.id !== id)?.id || id
   const alternar = (ts: { plantId: string; desde: number | null }[], arranca: string) => ts.map((t, i) => ({ ...t, plantId: i % 2 === 0 ? arranca : otraPlanta(arranca) }))
@@ -139,8 +161,30 @@ export function useRepartoDia({ dia, plants, activo }: { dia: Date; plants: Plan
     setCambio: (id: string, i: number, salida: string) => editar((r) => { if (/^\d{2}:\d{2}$/.test(salida)) r[id].tramos[i].desde = aMin(salida) + traslado.minutos }),
     quitarCambio: (id: string, i: number) => editar((r) => { const ts = r[id].tramos; ts.splice(i, 1); r[id].tramos = ts.length ? alternar(ts, ts[0].plantId) : ts }),
     setDuerme: (id: string, plantId: string | null) => editar((r) => { r[id].duerme = plantId }),
+    /** «Volver a la sugerencia» de un camión: sus tramos y la noche como los sugiere el armado */
+    volverASugerencia: (id: string) => { if (vista) editar((r) => { const x = volverASugerenciaFn(r, vista.sugerido, id); for (const k of Object.keys(r)) delete r[k]; Object.assign(r, x) }) },
+    /** Botones de una planta: trabaja acá todo el día */
+    moverTodoElDia: (id: string, plantId: string) => editar((r) => { r[id] = { sale: true, tramos: [{ plantId, desde: null }], duerme: plantId } }),
+    setPerfil: (p: PerfilId) => { setPerfilState(p); setRearmarPlan(true) },
+    /** El botón de prioridad rota: sin → normal → fuerte → sin */
+    rotarPrioridad: (pedidoId: string) => {
+      setPrioridades((x) => {
+        const out = { ...x }
+        const sig = !x[pedidoId] ? "normal" : x[pedidoId] === "normal" ? "fuerte" : null
+        if (sig) out[pedidoId] = sig
+        else delete out[pedidoId]
+        return out
+      })
+      setRearmarPlan(true)
+    },
+    /** Último ingreso de la obra del pedido (minutos; null = sin corte); `orig` = el de la obra (si vuelve a ese, no hay cambio) */
+    setCorte: (pedidoId: string, min: number | null, orig: number | null) => {
+      setCortes((x) => { const out = { ...x }; if (min === orig) delete out[pedidoId]; else out[pedidoId] = min; return out })
+      setRearmarPlan(true)
+    },
+    setAlquilado: (x: string | null | false) => { setAlquiladoState(x); setRearmarPlan(true) },
     /** Hora o método de un pedido, sin guardar (null = volver a lo guardado) */
-    setAjuste: (pedidoId: string, cambio: { hora?: string | null; metodo?: "bomba" | "directo" | null }) => setAjustes((a) => {
+    setAjuste: (pedidoId: string, cambio: { hora?: string | null; metodo?: "bomba" | "directo" | null }) => { setRearmarPlan(true); setAjustes((a) => {
       const orig = datos?.pedidosHoy.find((p) => p.id === pedidoId)
       const x = { ...(a[pedidoId] || {}) }
       if (cambio.hora !== undefined) {
@@ -155,11 +199,11 @@ export function useRepartoDia({ dia, plants, activo }: { dia: Date; plants: Plan
       if (x.hora || x.metodo) out[pedidoId] = x
       else delete out[pedidoId]
       return out
-    }),
-    /** Descarta el reparto editado y las horas y métodos sin guardar */
-    descartar: () => { setEdicion(null); setAjustes({}) },
-    /** "Ordenar el día": relee pedidos y viajes y deja la sugerencia como reparto en edición (respeta horas y métodos sin guardar) */
-    ordenarDia: async () => { await cargar(false); setPedirSugerencia(true) },
+    }) },
+    /** Descarta el reparto editado, las horas, métodos y últimos ingresos sin guardar, las prioridades y el alquilado */
+    descartar: () => { setEdicion(null); setAjustes({}); setCortes({}); setPrioridades({}); setAlquiladoState(false); setRearmarPlan(false) },
+    /** "Ordenar el día": relee pedidos y viajes, rearma todo y deja la sugerencia como reparto en edición (respeta horas y métodos sin guardar) */
+    ordenarDia: async () => { await cargar(false); setRearmarPlan(true); setPedirSugerencia(true) },
   }
 
   async function guardar(): Promise<string | null> {
@@ -167,8 +211,7 @@ export function useRepartoDia({ dia, plants, activo }: { dia: Date; plants: Plan
     const invalido = validarReparto(vigente, (id) => patentes[id] || "Un camión", (id) => nombres[id] || "la otra planta", traslado)
     if (invalido) return invalido
     setGuardando(true)
-    const origen = mismoReparto(vigente, vista?.sugerido) ? "sugerido" : "a_mano"
-    const { error } = await guardarReparto(createClient(), fechaDia, vigente, currentUserName(), origen)
+    const { error } = await guardarReparto(createClient(), fechaDia, vigente, currentUserName(), origenesPorCamion(vigente, vista?.sugerido))
     setGuardando(false)
     if (!error) { setEdicion(null); await cargar(false) }
     return error
@@ -192,11 +235,12 @@ export function useRepartoDia({ dia, plants, activo }: { dia: Date; plants: Plan
     return { error: null, detalle }
   }
 
-  const nAjustes = { horas: Object.values(ajustes).filter((a) => a.hora).length, metodos: Object.values(ajustes).filter((a) => a.metodo).length }
+  const nAjustes = { horas: Object.values(ajustes).filter((a) => a.hora).length, metodos: Object.values(ajustes).filter((a) => a.metodo).length, cortes: Object.keys(cortes).length }
   return {
-    vista, datos, fechaDia, ajustes, nAjustes,
+    vista, datos, fechaDia, ajustes, nAjustes, perfil, prioridades, cortes, alquilado, rearmarPlan,
     /** El día con otras opciones (por ejemplo, rearmando también los viajes ajustados a mano) */
-    armarCon: (o: { rearmarManuales?: boolean }) => (datos && listo ? armarVistaDia(datos, { ajustes, edicion, ruta, ...o }) : null), hayCambios: !!edicion || nAjustes.horas + nAjustes.metodos > 0,
+    armarCon: (o: { rearmarManuales?: boolean }) => (datos && listo ? armarVistaDia(datos, { ...opcionesVista, ...o }) : null),
+    hayCambios: !!edicion || nAjustes.horas + nAjustes.metodos + nAjustes.cortes > 0,
     entrada: vista?.entrada || null, obraDe: vista?.obraDe || ((id: string) => id), activo, cargando, listo,
     disponible: !!guardado?.disponible, guardado, plantas, nombres, patentes, camiones, delDia,
     traslado, trasladoFila, ruta, trasladoForm, setTrasladoForm, trasladoCambiado, trasladoValido, guardarTrasladoForm,
@@ -217,13 +261,25 @@ function estiloPlanta(rep: RepartoDia, plantId: string) {
   return rep.plantas.findIndex((p) => p.id === plantId) % 2 === 0 ? ESTILOS_PLANTA.teal : ESTILOS_PLANTA.violeta
 }
 
-const CHIP_VERDE = "bg-emerald-100 text-emerald-900 dark:bg-emerald-900/40 dark:text-emerald-100"
-const CHIP_AMBAR = "bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-100"
 const CELDA_CAMBIADA = "border-amber-400 bg-amber-50 dark:bg-amber-950/40"
+const hhm = (m: number) => aHora(((Math.round(m) % 1440) + 1440) % 1440)
+/** Frase de cada perfil de tiempos (la del boceto) */
+const FRASE_PERFIL: Record<PerfilId, (tol: number) => string> = {
+  med: () => "tiempos típicos de cada obra, sin margen: la mitad de los días se tarda más",
+  rec: (tol) => `tiempos típicos de cada obra y ${REGLAS_REPARTO.perfiles.rec.primero} min de margen al primer camión de cada pedido, para llegar puntual · 10 % de aire entre camiones · puntual hasta ${tol} min`,
+  seg: () => `como Recomendados, más ${REGLAS_REPARTO.perfiles.seg.planta} min en planta, viajes +15 %, ${REGLAS_REPARTO.perfiles.seg.obra} min para ubicarse en obra y ${REGLAS_REPARTO.perfiles.seg.primero} min de margen al primer camión`,
+}
+const PRIORIDAD_UI: Record<"sin" | Prioridad, { texto: string; clase: string; title: string }> = {
+  sin: { texto: "dar prioridad", clase: "border text-muted-foreground hover:bg-muted", title: "Tocá para darle prioridad" },
+  normal: { texto: "prioridad", clase: "bg-sky-100 text-sky-900 dark:bg-sky-900/40 dark:text-sky-100", title: "Prioridad: desempata (tocá para prioridad fuerte)" },
+  fuerte: { texto: "prioridad fuerte", clase: "bg-indigo-600 text-white dark:bg-indigo-500", title: "Prioridad fuerte: no cede camiones (tocá para sacarla)" },
+}
 
-export function RepartoCamiones({ rep, dia, onArmarViajes, onGuardado }: {
+export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarViajes, onGuardado }: {
   rep: RepartoDia
   dia: Date
+  /** Planta de la vista (null = Ambas). Un solo armado para las dos; esto solo filtra lo que se ve (D2) */
+  vista?: string | null
   /** Abre el gerenciador ("Armar viajes") de ese pedido */
   onArmarViajes?: (p: PedidoDia) => void
   /** Después de "Guardar y confirmar" o de un 👍 (la vista de abajo relee) */
@@ -231,12 +287,11 @@ export function RepartoCamiones({ rep, dia, onArmarViajes, onGuardado }: {
 }) {
   const { toast } = useToast()
   const { puede, ajustaPedido } = usePermisos()
-  // Ordenar el día, Editar y Guardar reparto: programacion.editar o despacho.cargar; Guardar y confirmar: programacion.editar
+  // Ordenar el día y el reparto por camión: programacion.editar o despacho.cargar; Guardar y confirmar: programacion.editar
   const editaReparto = puede("programacion", "editar") || puede("despacho", "cargar")
   const editaTodo = puede("programacion", "editar")
   const [ayuda, setAyuda] = useState(false)
-  const [verEditor, setVerEditor] = useState(false)
-  const [abierto, setAbierto] = useState<string | null>(null)
+  const [abiertos, setAbiertos] = useState<Set<string>>(new Set())
   const [plan, setPlan] = useState<PlanGuardar | null>(null)
   // El tilde del cartel: rearmar también los viajes ajustados a mano (destildado por defecto)
   const [rearmarManuales, setRearmarManuales] = useState(false)
@@ -245,60 +300,86 @@ export function RepartoCamiones({ rep, dia, onArmarViajes, onGuardado }: {
   // Mail del armado (fase B): "Ver el mail" y "Enviar ahora"
   const [mailVisto, setMailVisto] = useState<{ asunto: string; html: string } | null>(null)
   const [mailTrabajando, setMailTrabajando] = useState<"ver" | "enviar" | null>(null)
+  // La última opción del cartel que se usó (con «Deshacer»)
+  const [aplicada, setAplicada] = useState<Aplicada | null>(null)
   useEffect(() => { if (rep.activo) cargarEmpresasBombeo(createClient()).then(setEmpresas) }, [rep.activo])
-  // 0 = con los camiones que hay; 1 / 2 = escenario con camiones ficticios (solo para ver)
-  const [escenario, setEscenario] = useState<0 | 1 | 2>(0)
-  // Los escenarios se arman sin el reparto guardado: con un camión más, los reales también pueden cambiar de planta
-  const mas1 = useMemo(() => (rep.entrada ? escenarioConMas(rep.entrada, 1) : null), [rep.entrada])
-  const mas2 = useMemo(() => (rep.entrada ? escenarioConMas(rep.entrada, 2) : null), [rep.entrada])
+  useEffect(() => { setAplicada(null) }, [rep.fechaDia])
+
+  const v = rep.vista
+  // Opciones de hora (6.4): se evalúa el día entero y se ofrecen los pedidos de la vista. Se arma con la configuración de
+  // la sugerencia (o el reparto vigente), sin volver a buscar.
+  const opciones = useMemo(() => {
+    if (!v || !v.resultado.pedidos.length || aplicada) return null
+    const ent = mismoReparto(v.vigente, v.sugerido) ? v.entrada : { ...v.entrada, reparto: v.vigente }
+    try { return opcionesHora(ent, v.resultado, vistaPlanta) } catch { return null }
+  }, [v, vistaPlanta, aplicada])
 
   if (!rep.activo) return null
-  const v = rep.vista
   if (!rep.listo || !v) {
     return (
       <Card><CardContent className="p-4 text-sm text-muted-foreground flex items-center gap-2">
-        <Loader2 className="h-4 w-4 animate-spin" /> Armando el reparto de camiones…
+        <Loader2 className="h-4 w-4 animate-spin" /> Armando el día…
       </CardContent></Card>
     )
   }
-  const base = v.resultado
-  const esc = escenario === 1 ? mas1 : escenario === 2 ? mas2 : null
-  const res = esc ? esc.resultado : base
-  const camiones = esc ? esc.camiones : rep.camiones
-  const patentes = { ...rep.patentes, ...Object.fromEntries((esc?.ficticios || []).map((c) => [c.id, c.patente])) }
-  const amanece = { ...rep.amanece, ...Object.fromEntries((esc?.ficticios || []).map((c) => [c.id, c.amanece])) }
-  const vigente = esc ? repartoDe(res, camiones, dondeDuermen(res, camiones, rep.plantas, null).duerme) : v.vigente
-  const conteo = contarTraslados(vigente, amanece)
-  const duerme = Object.fromEntries([...rep.delDia.map((m) => m.id), ...(esc?.ficticios || []).map((c) => c.id)].map((id) => [id, vigente[id]?.duerme ?? amanece[id] ?? null]))
+  const res = v.resultado
+  const camiones = v.camiones
+  const patentes: Record<string, string> = { ...rep.patentes, [ID_ALQUILADO]: "Alquilado" }
+  const amanece = rep.amanece
+  const vigente = v.vigente
+  const conteo = contarTraslados(Object.fromEntries(Object.entries(vigente).filter(([id]) => !esFicticio(id))), amanece)
+  const duerme = Object.fromEntries(rep.delDia.map((m) => [m.id, vigente[m.id]?.duerme ?? amanece[m.id] ?? null]))
+  const enVista = (plantId: string) => !vistaPlanta || plantId === vistaPlanta
+  const pendientes = v.pedidos.filter((p) => p.status !== "completed" && enVista(p.plant_id))
+  const completados = v.pedidos.filter((p) => p.status === "completed" && enVista(p.plant_id))
   const sinPedidos = v.pedidos.length === 0
-  // Mismo cálculo en la vista base y en los escenarios; el consejo de "+N" y de correr la hora, solo en la base
-  const resumen = sinPedidos
-    ? { tono: "verde" as const, texto: "No hay pedidos ese día. Cargalos en la vista Semana." }
-    : esc ? textoResumenDia(camiones.length, res, null, null, "escenario") : textoResumenDia(camiones.length, res, mas1?.resultado ?? null, mas2?.resultado ?? null, "base")
-  const filasDiagrama = bloquesDiagrama(res, camiones, rep.nombres, rep.obraDe)
   const tituloDia = format(dia, "EEEE dd/MM", { locale: es })
-  const comparacion = !esc && v.efectivo && rep.sugerencia ? textoComparacion(franjasDe(rep.sugerencia, rep.camiones, rep.plantas), franjasDe(base, rep.camiones, rep.plantas), rep.nombres) : null
-  const pendientes = v.pedidos.filter((p) => p.status !== "completed")
-  const completados = v.pedidos.filter((p) => p.status === "completed")
   const confirmados = pendientes.filter((p) => p.confirmado_at).length
   const ajustes = rep.ajustes
-  const cambiosTxt = [rep.nAjustes.horas ? `${rep.nAjustes.horas} ${rep.nAjustes.horas === 1 ? "hora" : "horas"}` : "", rep.nAjustes.metodos ? `${rep.nAjustes.metodos} ${rep.nAjustes.metodos === 1 ? "método" : "métodos"}` : "", rep.edicion ? "reparto" : ""].filter(Boolean).join(", ")
+  const conAlquilado = rep.alquilado !== false
+  const cambiosTxt = [
+    rep.nAjustes.horas ? `${rep.nAjustes.horas} ${rep.nAjustes.horas === 1 ? "hora" : "horas"}` : "",
+    rep.nAjustes.metodos ? `${rep.nAjustes.metodos} ${rep.nAjustes.metodos === 1 ? "método" : "métodos"}` : "",
+    rep.nAjustes.cortes ? `${rep.nAjustes.cortes} ${rep.nAjustes.cortes === 1 ? "último ingreso" : "últimos ingresos"}` : "",
+    rep.edicion ? "reparto" : "",
+  ].filter(Boolean).join(", ")
+  const origenes = origenesPorCamion(vigente, v.sugerido)
+  const tolerancia = v.plantas[0]?.prm.toleranciaMin ?? 15
+  // Colores de los pedidos: por orden en la tabla (estable en el día)
+  const ordenColor = [...v.filas.map((f) => f.id), ...v.pedidos.map((p) => p.id)].filter((x, i, a) => a.indexOf(x) === i)
+  const colorPedido = (id: string) => PALETA_PEDIDOS[Math.max(0, ordenColor.indexOf(id)) % PALETA_PEDIDOS.length]
+  const estiloGrafico = (pl: string): EstiloPlantaGrafico => estiloPlanta(rep, pl).grafico
+  const nombrePedido = (p: PedidoDia) => v.filas.find((f) => f.id === p.id)?.nombre || rep.obraDe(p.id)
+  const original = (id: string) => rep.datos?.pedidosHoy.find((p) => p.id === id)
+  const totalViajes = (pid: string) => { const r = res.pedidos.find((x) => x.id === pid); return (r?.viajes.length || 0) + (r?.hechos || 0) || res.viajes.filter((x) => x.pedidoId === pid).length }
+  const guardadoManda = v.planDia.length > 0
   const estadoTxt = rep.guardado?.reparto && !rep.edicion
     ? `Reparto guardado${rep.guardado.origen === "sugerido" ? " (la sugerencia)" : " a mano"}${rep.guardado.actualizadoPor ? ` por ${rep.guardado.actualizadoPor}` : ""}${rep.guardado.actualizado ? ` · ${format(new Date(rep.guardado.actualizado), "dd/MM HH:mm")}` : ""}.`
     : rep.disponible
-      ? "Es la sugerencia, sin guardar: la tabla y el diagrama ya muestran lo que queda al guardar. Armar viajes propone los camiones de la sugerencia."
-      : "Es solo la sugerencia: el reparto todavía no se puede guardar (falta un paso de Bautista). Guardar y confirmar guarda las horas, los viajes y los 👍."
+      ? "Es la sugerencia, sin guardar: lo que se ve es lo que queda al guardar."
+      : "Es solo la sugerencia: el reparto todavía no se puede guardar. Guardar y confirmar guarda las horas, los viajes y los 👍."
 
-  // Eje del diagrama: cada hora (o cada 2 si el día es largo)
-  const todos = filasDiagrama.flatMap((f) => f.bloques)
-  const t0 = Math.min(aMin("07:00"), ...todos.map((b) => Math.floor(b.desde / 60) * 60))
-  const t1 = Math.max(aMin("18:00"), ...todos.map((b) => Math.ceil(b.hasta / 60) * 60))
-  const paso = t1 - t0 > 10 * 60 ? 120 : 60
-  const pos = (m: number) => `${((m - t0) / (t1 - t0)) * 100}%`
-  const ancho = (a: number, b: number) => `calc(${Math.max(0.4, ((b - a) / (t1 - t0)) * 100)}% - 2px)`
-
-  const nombrePedido = (p: PedidoDia) => v.filas.find((f) => f.id === p.id)?.nombre || rep.obraDe(p.id)
-  const original = (id: string) => rep.datos?.pedidosHoy.find((p) => p.id === id)
+  // Avisos de edición por camión (van debajo de su fila)
+  const avisosCamion = (id: string) => rep.avisos.filter((a) => a.camionId === id)
+  const avisosDia = rep.avisos.filter((a) => !a.camionId)
+  // Carriles del gráfico: en la vista de una planta, los camiones que pasan por ella
+  const pasaPor = (id: string) => {
+    if (!vistaPlanta) return true
+    const r = vigente[id]
+    return res.viajes.some((x) => x.camionId === id && x.plantId === vistaPlanta) || !!r?.tramos.some((t) => t.plantId === vistaPlanta) || (!r?.tramos.length && amanece[id] === vistaPlanta)
+  }
+  const carriles: CarrilGrafico[] = camiones.filter((c) => pasaPor(c.id)).map((c) => ({
+    camionId: c.id, patente: patentes[c.id] || c.patente, arranca: res.tramos[c.id]?.[0]?.plantId ?? vigente[c.id]?.tramos[0]?.plantId ?? c.amanece,
+    ficticio: esFicticio(c.id), duerme: esFicticio(c.id) ? null : duerme[c.id] ?? null,
+  }))
+  const arranques = res.arranquesMovidos.flatMap((id) => {
+    const a = res.tramos[id]?.[0]?.plantId ?? vigente[id]?.tramos[0]?.plantId
+    const de = amanece[id]
+    if (!a || !de || a === de) return []
+    const ini = aMin(REGLAS_REPARTO.primeraCarga)
+    return [{ camionId: id, de, a, sale: ini, llega: ini + rep.traslado.minutos, aMano: origenes[id] === "a_mano" }]
+  })
+  const opcionesTraslados = res.traslados
 
   async function guardarSoloReparto() {
     const error = await rep.guardar()
@@ -310,10 +391,10 @@ export function RepartoCamiones({ rep, dia, onArmarViajes, onGuardado }: {
   function abrirGuardarYConfirmar(rearmar = false) {
     const vr = rearmar && v!.manuales.length ? rep.armarCon({ rearmarManuales: true }) || v! : v!
     const p = planGuardarYConfirmar({
-      tituloDia, ajustes, resultado: vr.resultado, viajesGuardados: rep.datos?.viajes || {}, vigente: vr.vigente, guardado: rep.guardado?.reparto || null,
-      repartoDisponible: rep.disponible, origen: mismoReparto(vr.vigente, vr.sugerido) ? "sugerido" : "a_mano",
+      tituloDia, ajustes, resultado: vr.resultado, viajesGuardados: rep.datos?.viajes || {}, vigente: Object.fromEntries(Object.entries(vr.vigente).filter(([id]) => !esFicticio(id))), guardado: rep.guardado?.reparto || null,
+      repartoDisponible: rep.disponible, origen: origenesPorCamion(vr.vigente, vr.sugerido),
       pedidos: (rep.datos?.pedidosHoy || []).map((x) => ({ ...x, nombre: nombrePedido(x) } as any)),
-      puedeAjustar: (x) => ajustaPedido(x), manuales: v!.manuales, rearmarManuales: rearmar,
+      puedeAjustar: (x) => ajustaPedido(x), manuales: v!.manuales, rearmarManuales: rearmar, cortes: rep.cortes,
     })
     setRearmarManuales(rearmar)
     setPlan(p)
@@ -368,21 +449,29 @@ export function RepartoCamiones({ rep, dia, onArmarViajes, onGuardado }: {
       const { error } = await guardarMetodoPedido(sb, m.pedido, m.metodo, true)
       if (error) { caidos.add(m.pedido.id); fallas.push(`${nombrePedido(m.pedido as PedidoDia)} (método): ${error}`) } else hechos.push(`método de ${nombrePedido(m.pedido as PedidoDia)}`)
     }
-    // 2. Reparto
+    // 2. Reparto de cada camión (arranca, traslados, termina)
     if (plan.reparto) {
       const invalido = validarReparto(plan.reparto.reparto, (id) => rep.patentes[id] || "Un camión", (id) => rep.nombres[id] || "la otra planta", rep.traslado)
       const { error } = invalido ? { error: invalido } : await guardarReparto(sb, rep.fechaDia, plan.reparto.reparto, usuario, plan.reparto.origen)
       if (error) fallas.push(`reparto: ${error}`)
       else hechos.push("reparto")
     }
-    // 3. Viajes de los pedidos de las dos plantas
+    // 3. Último ingreso de las obras (D7)
+    for (const c of plan.cortes) {
+      const { error } = await guardarCorteObra(sb, c.obra, c.antes, c.hasta)
+      if (error) fallas.push(`último ingreso de ${c.obra.nombre}: ${error}`)
+      else hechos.push(`último ingreso de ${c.obra.nombre}`)
+    }
+    // 4. Viajes de los pedidos de las dos plantas
     const items = plan.viajes.filter((x) => !caidos.has(x.pedido.id))
     if (items.length) {
       const r = await guardarPlanDia(sb, items, (id) => (id ? rep.patentes[id] || "" : ""), usuario)
       if (r.ok.length) hechos.push(`viajes de ${r.ok.join(", ")}`)
       fallas.push(...r.errores.map((e) => `${e} (viajes)`))
+      // Tiempos del plan y prioridades: no se guardan, quedan en Actividad
+      if (r.ok.length) await logActivity({ action: "editar", entity: "pedido", reference: `Plan del día ${tituloDia}`, details: textoPlanActividad(rep.perfil, rep.prioridades, (id) => rep.obraDe(id)) })
     }
-    // 4. Confirmar
+    // 5. Confirmar
     const aConfirmar = plan.confirmar.filter((x) => !caidos.has(x.id))
     if (aConfirmar.length) {
       const r = await confirmarPedidos(sb, aConfirmar, usuario, true)
@@ -417,23 +506,21 @@ export function RepartoCamiones({ rep, dia, onArmarViajes, onGuardado }: {
     onGuardado?.()
   }
 
-  // Detalle de una fila (lo secundario de la lista de antes)
+  // Lo secundario de un pedido (va en el desplegable)
   function Detalle({ p }: { p: PedidoDia }) {
     const r = res.pedidos.find((x) => x.id === p.id)
     const row = rep.datos?.plantRows.find((x) => x.id === p.plant_id)
     const prmBase = parametrosDePlanta(row)
-    const prm = parametrosConGps(prmBase, p.plant_id, rep.datos?.tiempos || null)
     const td = tiemposDelPedido(p as PedidoParaViajes, prmBase, rep.datos?.tiempos || null)
     const descObra = textoDescargaObra(td)
     const sugM3 = m3ParaSugerir(td, p.m3_por_viaje)
     const enviados = Number(p.dispatched_m3 || 0)
     const guardadosDia = (rep.datos?.pedidosHoy || []).flatMap((x) => (rep.datos?.viajes[x.id] || []).filter((y) => y.estado !== "cancelado"))
     const choques = choquesDeCamion(guardadosDia)
-    void prm
     return (
       <div className="text-[11px] text-muted-foreground space-y-0.5 py-1">
-        <p>{[p.clients?.name, `${Number(p.quantity_m3)} m³`, p.formulas?.code, p.finalidad].filter(Boolean).join(" · ")}{enviados > 0 ? ` · ${enviados} de ${Number(p.quantity_m3)} m³ ya enviados` : ""}</p>
-        <p>Tiempos: {textoTiempos(td)}</p>
+        {enviados > 0 && <p>{enviados} de {Number(p.quantity_m3)} m³ ya enviados</p>}
+        <p>De dónde salen: {textoTiempos(td)}</p>
         {descObra && <p>{descObra}</p>}
         {p.metodo_descarga === "bomba" && "bomba_la_pone" in p && <p className="text-sky-700 dark:text-sky-400">{textoBomba(p as any, empresas, "Bomba")}</p>}
         {"bomba_la_pone" in p && bombaSinEmpresa(p as any) && <p className="text-amber-700 dark:text-amber-400">Pedido con bomba sin empresa asignada: confirmala el día anterior (vista Semana › editar pedido)</p>}
@@ -448,195 +535,360 @@ export function RepartoCamiones({ rep, dia, onArmarViajes, onGuardado }: {
     )
   }
 
+  /** Tabla de tiempos del pedido (6.3): en planta, viaje, ubicarse, descarga, vuelta, vuelta completa, camiones para que no espere */
+  function TiemposPedido({ p }: { p: PedidoDia }) {
+    const pr = v!.entrada.pedidos.find((x) => x.p.id === p.id)
+    const prm = v!.plantas.find((x) => x.id === p.plant_id)?.prm
+    if (!pr || !prm) return null
+    const perfil = REGLAS_REPARTO.perfiles[rep.perfil]
+    const m3 = Number(p.m3_por_viaje) > 0 ? Number(p.m3_por_viaje) : 8
+    const t = tiemposViaje(pr.p, Math.min(m3, Number(p.quantity_m3) || m3), false, prm, perfil)
+    const ciclo = t.enPlanta + t.idaBase + t.obra + t.descarga + t.vuelta
+    const r = res.pedidos.find((x) => x.id === p.id)
+    const fila = (a: string, b: React.ReactNode, tot = false) => (
+      <tr key={a} className={cn("border-t first:border-t-0", tot && "font-semibold text-foreground")}><td className="py-1 pr-3 text-muted-foreground">{a}</td><td className="py-1 tabular-nums">{b}</td></tr>
+    )
+    return (
+      <table className="text-xs">
+        <tbody>
+          {fila("En planta (carga y salida)", `${t.enPlanta} min`)}
+          {fila("Viaje a la obra", <>{t.idaBase} min{perfil.primero ? <span className="text-muted-foreground"> · el primer camión sale {perfil.primero} min antes por las dudas</span> : null}</>)}
+          {t.obra > 0 && fila("Ubicarse en obra", `${t.obra} min`)}
+          {fila(`Descarga de ${m3.toLocaleString("es-AR")} m³`, `${t.descarga} min`)}
+          {fila("Vuelta a planta", `${t.vuelta} min`)}
+          {fila("Vuelta completa de un camión", `${ciclo} min`, true)}
+          {(r?.viajes.length || 0) > 1 && fila("Para que la obra no espere", <>{Math.ceil(ciclo / Math.max(1, t.intervalo))} camiones <span className="text-muted-foreground">(uno cada {t.intervalo} min)</span></>)}
+        </tbody>
+      </table>
+    )
+  }
+
+  /** Hora con − y + (paso en minutos), escribible si `editable`. Se llama como función (no como componente) para que el campo no se vuelva a montar en cada cambio. */
+  function horaPasos({ valor, paso, editable, onCambio, chico, etiqueta, cambiada, vacio }: { valor: string | null; paso: number; editable: boolean; onCambio: (h: string | null) => void; chico?: boolean; etiqueta: string; cambiada?: boolean; vacio?: string }) {
+    const mover = (d: number) => {
+      const base = valor ?? "18:00"
+      onCambio(hhm(aMin(base) + (valor ? d : 0)))
+    }
+    if (!editable) return <span className={cn("tabular-nums font-medium", chico && "text-xs")}>{valor ?? vacio ?? "—"}</span>
+    return (
+      <span className={cn("inline-flex items-center rounded-md border overflow-hidden", cambiada && CELDA_CAMBIADA)}>
+        <button type="button" className={cn("px-2 hover:bg-muted disabled:opacity-40", chico ? "py-0 text-xs" : "py-1")} aria-label={`${etiqueta}: ${paso} minutos antes`} disabled={!valor} onClick={() => mover(-paso)}>−</button>
+        {valor
+          ? <Hora24 value={valor} onChange={(h) => onCambio(h)} className={cn("border-0 rounded-none text-center px-0 shadow-none focus-visible:ring-0", chico ? "h-6 w-[52px] text-xs" : "h-8 w-[60px] text-sm font-semibold")} />
+          : <span className={cn("px-1.5 text-muted-foreground", chico ? "text-xs" : "text-sm")}>{vacio}</span>}
+        <button type="button" className={cn("px-2 hover:bg-muted", chico ? "py-0 text-xs" : "py-1")} aria-label={`${etiqueta}: ${paso} minutos después`} onClick={() => mover(paso)}>+</button>
+      </span>
+    )
+  }
+
   return (
     <Card>
-      <CardContent className="p-4 space-y-3">
-        {/* Encabezado */}
-        <div className="flex items-start gap-3 flex-wrap">
-          <div>
-            <p className="text-sm font-medium flex items-center gap-1.5">
-              <Truck className="h-4 w-4" /> Camiones por planta · {tituloDia} <NuevoBadge />
-              <button type="button" className="text-muted-foreground hover:text-foreground" title="Cómo se calcula" onClick={() => setAyuda(!ayuda)}><CircleHelp className="h-4 w-4" /></button>
+      <CardContent className="p-3 sm:p-4 space-y-3">
+        {/* Encabezado: título, Guardar y confirmar y ⋯ */}
+        <div className="flex items-start gap-2 flex-wrap">
+          <div className="min-w-0">
+            <p className="text-sm font-medium flex items-center gap-1.5 flex-wrap">
+              <Truck className="h-4 w-4" /> Camiones del día · {tituloDia} <NuevoBadge />
+              <button type="button" className="text-muted-foreground hover:text-foreground" title="Cómo se calcula" aria-label="Cómo se calcula" onClick={() => setAyuda(!ayuda)}><CircleHelp className="h-4 w-4" /></button>
             </p>
             <p className="text-xs text-muted-foreground">
-              {rep.camiones.length === 1 ? "1 camión disponible" : `${rep.camiones.length} camiones disponibles`}
-              {esc ? ` · escenario con ${esc.extra === 1 ? "1 camión más" : "2 camiones más"} (${esc.ficticios.map((c) => `${c.patente} en ${rep.nombres[c.amanece || ""]}`).join(", ")})` : ""}
+              {rep.camiones.length === 1 ? "1 camión" : `${rep.camiones.length} camiones`} · {vistaPlanta ? rep.nombres[vistaPlanta] : "las dos plantas"}
+              {!sinPedidos && ` · 👍 ${confirmados} de ${pendientes.length} confirmados`}
             </p>
           </div>
-          <div className="ml-auto flex flex-col items-end gap-1">
-            <div className="flex items-center gap-2 flex-wrap justify-end">
-              <div className="inline-flex rounded-md border overflow-hidden">
-                {([[0, `Con los que hay (${rep.camiones.length})`], [1, "+1 camión"], [2, "+2 camiones"]] as const).map(([k, l]) => (
-                  <button key={k} type="button" onClick={() => setEscenario(k)} disabled={(k === 1 && !mas1) || (k === 2 && !mas2)}
-                    className={cn("px-2.5 py-1 text-xs border-l first:border-l-0", escenario === k ? "bg-primary text-primary-foreground" : "bg-background hover:bg-muted")}>{l}</button>
-                ))}
-              </div>
-              {editaReparto && (
-                <Button size="sm" variant="outline" className="gap-1.5" disabled={!!esc || rep.cargando} title="Vuelve a leer pedidos y viajes y deja la sugerencia" onClick={() => {
-                  if (rep.edicion && !mismoReparto(rep.edicion, v.sugerido) && !window.confirm("Vuelve a la sugerencia y se pierde el reparto editado. ¿Seguir?")) return
-                  rep.ordenarDia()
-                }}><ListOrdered className="h-3.5 w-3.5" />Ordenar el día</Button>
-              )}
-              {editaReparto && <Button size="sm" variant="outline" disabled={!!esc} onClick={() => setVerEditor(!verEditor)}>{verEditor ? "Cerrar edición" : "Editar"}</Button>}
-              {editaReparto && !esc && rep.hayCambios && <Button size="sm" variant="ghost" onClick={rep.descartar}>Descartar</Button>}
-              {!editaTodo && puede("programacion", "cargar") && Object.keys(ajustes).some((id) => { const o = original(id); return !!o && ajustaPedido(o) }) && (
-                <Button size="sm" onClick={guardarMisFilas} disabled={!!esc || trabajando} title="Guarda la hora y el método de tus pedidos cambiados">
-                  {trabajando ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Guardar"}
-                </Button>
-              )}
-              {editaTodo ? (
-                <Button size="sm" onClick={() => abrirGuardarYConfirmar(false)} disabled={!!esc || trabajando || sinPedidos} title={esc ? TEXTO_ESCENARIO : undefined}>
-                  {trabajando ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Guardar y confirmar"}
-                </Button>
-              ) : editaReparto && rep.disponible ? (
-                <Button size="sm" onClick={guardarSoloReparto} disabled={!!esc || rep.guardando || (!rep.edicion && !!rep.guardado?.reparto)} title={esc ? TEXTO_ESCENARIO : "Cambia el reparto de las dos plantas"}>
-                  {rep.guardando ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Guardar reparto"}
-                </Button>
-              ) : null}
-            </div>
-            {!sinPedidos && <p className="text-xs text-muted-foreground">👍 {confirmados} de {pendientes.length} confirmados</p>}
+          <div className="ml-auto flex items-center gap-1.5">
+            {!editaTodo && puede("programacion", "cargar") && Object.keys(ajustes).some((id) => { const o = original(id); return !!o && ajustaPedido(o) }) && (
+              <Button size="sm" onClick={guardarMisFilas} disabled={conAlquilado || trabajando} title="Guarda la hora y el método de tus pedidos cambiados">
+                {trabajando ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Guardar"}
+              </Button>
+            )}
+            {editaTodo ? (
+              <Button size="sm" onClick={() => abrirGuardarYConfirmar(false)} disabled={conAlquilado || trabajando || sinPedidos} title={conAlquilado ? TEXTO_ESCENARIO : undefined}>
+                {trabajando ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Guardar y confirmar"}
+              </Button>
+            ) : editaReparto && rep.disponible ? (
+              <Button size="sm" onClick={guardarSoloReparto} disabled={conAlquilado || rep.guardando || (!rep.edicion && !!rep.guardado?.reparto)} title={conAlquilado ? TEXTO_ESCENARIO : "Cambia el reparto de las dos plantas"}>
+                {rep.guardando ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Guardar reparto"}
+              </Button>
+            ) : null}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="sm" variant="outline" className="px-2" aria-label="Más acciones"><MoreHorizontal className="h-4 w-4" /></Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {editaReparto && (
+                  <DropdownMenuItem disabled={rep.cargando} onSelect={() => {
+                    if (rep.edicion && !mismoReparto(rep.edicion, v.sugerido) && !window.confirm("Vuelve a la sugerencia y se pierde el reparto editado. ¿Seguir?")) return
+                    setAplicada(null)
+                    rep.ordenarDia()
+                  }}><ListOrdered className="h-3.5 w-3.5 mr-2" />Ordenar el día</DropdownMenuItem>
+                )}
+                <DropdownMenuItem disabled={!!mailTrabajando || sinPedidos} onSelect={() => llamarMail("ver")}><Mail className="h-3.5 w-3.5 mr-2" />Ver el mail</DropdownMenuItem>
+                <DropdownMenuItem disabled={!rep.hayCambios && !rep.rearmarPlan && !conAlquilado && !Object.keys(rep.prioridades).length} onSelect={() => { setAplicada(null); rep.descartar() }}><X className="h-3.5 w-3.5 mr-2" />Descartar cambios</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </div>
-        {esc && (editaTodo || editaReparto) && <p className="text-xs text-muted-foreground text-right">{TEXTO_ESCENARIO}.</p>}
-        {!esc && rep.hayCambios && (
-          <p className="text-xs text-amber-700 dark:text-amber-400">Cambios sin guardar ({cambiosTxt}): la tabla y el diagrama ya los usan.</p>
-        )}
+        {conAlquilado && <p className="text-xs text-muted-foreground text-right">{TEXTO_ESCENARIO}.</p>}
+        {rep.hayCambios && <p className="text-xs text-amber-700 dark:text-amber-400">Cambios sin guardar ({cambiosTxt}): todo lo de abajo ya los usa.</p>}
+        {!rep.hayCambios && guardadoManda && <p className="text-xs text-muted-foreground">Se ve como se guardó. Cualquier cambio (o «Ordenar el día» en ⋯) rearma el día.</p>}
 
         {/* Ayuda (?) */}
         {ayuda && (
           <div className="text-xs text-muted-foreground rounded-md bg-muted/50 px-3 py-2 space-y-1">
             <p>{estadoTxt}</p>
-            <p>Para cada pedido se busca la menor cantidad de camiones que alcanza: a tiempo es, con bomba, sin cortes de más de {REGLAS_REPARTO.bomba.corteMax} min y no más de {REGLAS_REPARTO.bomba.demoraMax} min tarde; directo, {REGLAS_REPARTO.directo.corteMax} y {REGLAS_REPARTO.directo.demoraMax}. Se elige lo que deja menos minutos de atraso en total (la bomba pesa el doble) y después menos traslados. Un camión sin viajes no se mueve. A la noche cada camión queda donde termina, salvo que mañana a una planta le falten para arrancar.</p>
-            <p>Llega a obra y Método se pueden cambiar en la tabla: el día se recalcula en el momento y se guarda con Guardar y confirmar (horas, reparto, viajes de las dos plantas y 👍).</p>
-            <p>"+1 camión" y "+2 camiones" muestran qué pasaría con camiones de 8 m³ disponibles desde las 07:00 en la planta donde más convenga. Son solo para ver: no se guardan.</p>
-            {comparacion && <p>{comparacion}</p>}
-            {!esc && rep.noche && <p>{rep.noche.textos.join(" · ")}</p>}
-            <p>El traslado entre plantas (minutos, km y litros) se carga en Tiempos y camiones.</p>
+            <p>Cómo arma: cada vez que un camión queda libre, lo manda al pedido que lo necesita antes (si dos lo necesitan a la vez, al de prioridad o al de bomba). Cada pedido arranca a la hora que pediste; desde ahí los camiones se reparten entre las dos plantas. La primera carga del día es a las {REGLAS_REPARTO.primeraCarga}.</p>
+            <p>Prioridad: desempata. Prioridad fuerte: ese pedido no cede camiones (se arma primero y el resto alrededor). La bomba no espera: si compite con un directo, se queda con el camión.</p>
+            <p>El reparto entre plantas (dónde arranca cada camión, si pasa a la otra planta y dónde termina) es una sugerencia: en Ambas se cambia camión por camión, y lo que se toca a mano manda.</p>
+            <p>«Alquilado» suma un camión de 8 m³ para probar; no se puede guardar. El traslado entre plantas se carga en Tiempos y camiones.</p>
+            {rep.noche && <p>{rep.noche.textos.join(" · ")}</p>}
           </div>
         )}
 
-        {/* Resumen en una frase y los números del día */}
-        <div className="space-y-1">
-          <p className={cn("text-sm rounded-md border px-3 py-2", resumen.tono === "verde"
-            ? "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-100"
-            : "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100")}>{resumen.texto}</p>
-          {!sinPedidos && !esc && <p className="text-xs text-muted-foreground">{v.numeros}</p>}
+        {/* Tiempos del plan */}
+        <div className="flex items-center gap-2 flex-wrap text-xs">
+          <span className="text-muted-foreground">Tiempos del plan:</span>
+          <span className="inline-flex rounded-md border overflow-hidden" role="group" aria-label="Tiempos del plan">
+            {(Object.keys(REGLAS_REPARTO.perfiles) as PerfilId[]).map((k) => (
+              <button key={k} type="button" aria-pressed={rep.perfil === k} onClick={() => { setAplicada(null); rep.setPerfil(k) }}
+                className={cn("px-2.5 py-1 border-l first:border-l-0", rep.perfil === k ? "bg-primary text-primary-foreground" : "bg-background hover:bg-muted")}>{REGLAS_REPARTO.perfiles[k].nombre}</button>
+            ))}
+          </span>
+          <span className="text-muted-foreground basis-full sm:basis-auto">{FRASE_PERFIL[rep.perfil](tolerancia)}</span>
         </div>
 
-        {/* Tabla por pedido (la misma del mail): lo que se ve es lo que se guarda */}
-        {!sinPedidos && (
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs">
-              <thead className="text-muted-foreground">
-                <tr className="border-b text-left">
-                  <th className="py-1.5 pr-2 font-medium">Pedido</th>
-                  <th className="py-1.5 pr-2 font-medium">Viajes</th>
-                  <th className="py-1.5 pr-2 font-medium">Camiones</th>
-                  <th className="py-1.5 pr-2 font-medium">Comienza</th>
-                  <th className="py-1.5 pr-2 font-medium">Termina</th>
-                  <th className="py-1.5 pr-2 font-medium">Llega a obra</th>
-                  <th className="py-1.5 pr-2 font-medium">Método</th>
-                  <th className="py-1.5 pr-2 font-medium">Estado</th>
-                  <th className="py-1.5 font-medium" />
-                </tr>
-              </thead>
-              <tbody>
-                {(esc ? res.pedidos.map((r) => r.id) : v.filas.map((f) => f.id)).map((id) => {
-                  const f = v.filas.find((x) => x.id === id)
-                  const r = res.pedidos.find((x) => x.id === id)
-                  const p = v.pedidos.find((x) => x.id === id)
-                  const orig = original(id)
-                  if (!f || !r || !p || !orig) return null
-                  const e = (() => { const x = esc ? res.pedidos.find((y) => y.id === id)! : null; return x ? { texto: estadoDe(x), aTiempo: x.alcanza && x.viajes.length > 0 } : { texto: f.estado, aTiempo: f.aTiempo } })()
-                  const cargas = r.viajes.map((x) => x.inicioCarga)
-                  const ajusta = ajustaPedido(orig) && !esc
-                  const tituloAjusta = !ajustaPedido(orig) ? `Pedido de ${orig.created_by || "otra persona"}: solo lo ajusta quien lo cargó o un gerencial` : undefined
-                  const aj = ajustes[id]
-                  const hora = aj?.hora ?? horaArgentina(orig.scheduled_arrival_time)
-                  const metodo = (aj?.metodo ?? orig.metodo_descarga) || (orig.construction_sites?.requires_pump ? "bomba" : "directo")
-                  const sale = aHora(((aMin(hora) - viajeMinDe(conTiemposGps(p as PedidoParaViajes, parametrosConGps(parametrosDePlanta(rep.datos?.plantRows.find((x) => x.id === p.plant_id)), p.plant_id, rep.datos?.tiempos || null), rep.datos?.tiempos || null))) + 1440) % 1440)
-                  const nViajes = (rep.datos?.viajes[id] || []).filter((x) => x.estado !== "cancelado").length
-                  return [
-                    <tr key={id} className="border-t align-top">
-                      <td className="py-1.5 pr-2">
-                        <button type="button" className="flex items-start gap-1 text-left" onClick={() => setAbierto(abierto === id ? null : id)}>
-                          {abierto === id ? <ChevronDown className="h-3.5 w-3.5 mt-0.5 shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 mt-0.5 shrink-0" />}
-                          <span><span className="font-medium">{f.nombre}</span> <span className="text-muted-foreground">{f.m3.toLocaleString("es-AR")} m³</span>{orig.suspendido_at ? " ⏸" : ""}<span className="block text-muted-foreground">{f.planta}</span></span>
-                        </button>
-                      </td>
-                      <td className="py-1.5 pr-2 whitespace-nowrap">{esc ? r.viajes.filter((x) => !x.hecho).length + f.hechos : f.viajes}{f.hechos ? <span className="text-muted-foreground"> · {f.hechos} {f.hechos === 1 ? "hecho" : "hechos"}</span> : null}</td>
-                      <td className="py-1.5 pr-2">{r.camiones.length} <span className="text-muted-foreground">{r.camiones.map((c) => patentes[c]).join(", ")}</span></td>
-                      <td className="py-1.5 pr-2">{esc ? (f.hechos ? f.comienza : cargas.length ? aHora(Math.round(Math.min(...cargas))) : "—") : f.comienza || "—"}</td>
-                      <td className="py-1.5 pr-2">{r.viajes.length ? aHora(Math.round(r.medida.fin)) : "—"}</td>
-                      <td className="py-1.5 pr-2">
-                        <Hora24 value={hora} disabled={!ajusta} title={tituloAjusta} onChange={(h) => rep.setAjuste(id, { hora: h })}
-                          className={cn("h-7 w-[96px] text-xs", aj?.hora && CELDA_CAMBIADA)} />
-                        <span className="block text-[10px] text-muted-foreground">sale {sale}</span>
-                      </td>
-                      <td className="py-1.5 pr-2">
-                        <span className="inline-flex items-center gap-1">
-                          <span className={cn("inline-flex rounded border overflow-hidden", aj?.metodo && CELDA_CAMBIADA)}>
-                            {(["bomba", "directo"] as const).map((m) => (
-                              <button key={m} type="button" disabled={!ajusta} title={tituloAjusta} onClick={() => rep.setAjuste(id, { metodo: m })}
-                                className={cn("px-1.5 py-0.5 text-[11px]", metodo === m ? "bg-primary text-primary-foreground" : "hover:bg-muted")}>{m === "bomba" ? "Bomba" : "Directo"}</button>
-                            ))}
-                          </span>
-                          {metodo === "bomba" && "bomba_la_pone" in orig && bombaSinEmpresa(orig as any) && <span title="Bomba sin empresa asignada"><AlertTriangle className="h-3.5 w-3.5 text-amber-600" /></span>}
-                        </span>
-                      </td>
-                      <td className="py-1.5 pr-2">
-                        <span className="flex flex-wrap gap-1">
-                          <span className={cn("rounded-full px-2 py-0.5", e.aTiempo ? CHIP_VERDE : CHIP_AMBAR)}>{e.texto}</span>
-                          {!esc && f.jornada && <span className={cn("rounded-full px-2 py-0.5", CHIP_AMBAR)}>{f.jornada}</span>}
-                        </span>
-                      </td>
-                      <td className="py-1.5 whitespace-nowrap text-right">
-                        {onArmarViajes && (
-                          <Button size="sm" variant="outline" className="h-6 px-1.5 text-[11px] gap-1" disabled={!!aj || !!esc} title={aj ? "Guardá la hora antes de armar viajes" : undefined} onClick={() => onArmarViajes(orig)}>
-                            <Truck className="h-3 w-3" />{nViajes ? `Viajes (${nViajes})` : "Armar viajes"}
-                          </Button>
-                        )}
-                        <Button size="sm" variant="ghost" className={cn("h-6 px-1.5 text-[11px]", orig.confirmado_at && "text-emerald-700 dark:text-emerald-400")} disabled={!ajustaPedido(orig) || !!esc}
-                          title={orig.confirmado_at ? `Confirmado por ${orig.confirmado_por || "-"} · ${format(new Date(orig.confirmado_at), "dd/MM HH:mm")} (tocá para quitar)` : "Confirmar"} onClick={() => alternarConfirmado(orig)}>
-                          👍{orig.confirmado_at ? " ✓" : ""}
-                        </Button>
-                      </td>
-                    </tr>,
-                    abierto === id ? <tr key={`${id}-d`}><td colSpan={9} className="pl-6 pb-1.5"><Detalle p={p} /></td></tr> : null,
-                  ]
-                })}
-                {!esc && completados.map((p) => (
-                  <tr key={p.id} className="border-t text-muted-foreground">
-                    <td className="py-1.5 pr-2" colSpan={9}>{rep.obraDe(p.id)} · {rep.nombres[p.plant_id]} · Completado · {Number(p.quantity_m3)} m³</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        {/* Camiones: botones en la vista de una planta; una fila por camión en Ambas */}
+        {vistaPlanta ? (
+          <div className="space-y-1.5">
+            <p className="text-xs text-muted-foreground">Camiones del día (tocá para sumar o sacar):</p>
+            <div className="flex gap-1.5 flex-wrap">
+              {rep.datos?.mixers.map((m) => {
+                const taller = m.status === "maintenance" || m.status === "unavailable"
+                const r = vigente[m.id]
+                const aca = !taller && r?.sale !== false && (r?.tramos.length ? r.tramos.some((t) => t.plantId === vistaPlanta) : amanece[m.id] === vistaPlanta)
+                return (
+                  <button key={m.id} type="button" disabled={taller || !editaReparto} aria-pressed={aca}
+                    onClick={() => { setAplicada(null); if (aca) rep.setSale(m.id, false); else rep.moverTodoElDia(m.id, vistaPlanta) }}
+                    className={cn("rounded-lg border px-2.5 py-1 text-left text-xs disabled:cursor-not-allowed", aca ? "border-2 border-primary bg-primary/10" : "bg-muted/50 text-muted-foreground", taller && "opacity-50")}>
+                    <span className="font-medium block text-foreground">{m.license_plate}</span>
+                    <span className="block text-[11px]">{taller ? "en taller" : textoCamionCorto(m.id, r, vistaPlanta, rep.nombres, rep.traslado, opcionesTraslados)}</span>
+                  </button>
+                )
+              })}
+              {editaReparto && (
+                <button type="button" aria-pressed={conAlquilado} onClick={() => { setAplicada(null); rep.setAlquilado(conAlquilado ? false : vistaPlanta) }}
+                  className={cn("rounded-lg border px-2.5 py-1 text-left text-xs", conAlquilado ? "border-2 border-primary bg-primary/10" : "bg-muted/50 text-muted-foreground")}>
+                  <span className="font-medium block text-foreground">Alquilado</span><span className="block text-[11px]">a confirmar</span>
+                </button>
+              )}
+            </div>
           </div>
+        ) : (
+          <div className="space-y-1">
+            <p className="text-xs text-muted-foreground">Camiones del día: dónde arranca cada uno, si pasa a la otra planta y dónde termina.</p>
+            <div className="rounded-md border divide-y">
+              {(rep.datos?.mixers || []).map((m) => {
+                const taller = m.status === "maintenance" || m.status === "unavailable"
+                const r = vigente[m.id]
+                const sale = !taller && r?.sale !== false
+                const aMano = !taller && !!r && origenes[m.id] === "a_mano"
+                const editable = editaReparto && !taller
+                const txt = textoCamionDia({ camionId: m.id, patente: m.license_plate, r, nombres: rep.nombres, traslado: rep.traslado, traslados: opcionesTraslados, enTaller: taller })
+                return (
+                  <div key={m.id} className="px-2.5 py-1.5 space-y-1 text-xs">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <label className="flex items-center gap-1 shrink-0">
+                        <input type="checkbox" checked={sale} disabled={!editable} onChange={(ev) => { setAplicada(null); rep.setSale(m.id, ev.target.checked) }} aria-label={`${m.license_plate} sale`} />
+                        <span className="text-muted-foreground">Sale</span>
+                      </label>
+                      <span className={cn("min-w-0", !sale && "text-muted-foreground")}><strong>{m.license_plate}</strong>{txt.slice(m.license_plate.length)}</span>
+                      {!taller && r && <span className={cn("rounded-full px-1.5 py-0.5 text-[10px]", aMano ? "bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-100" : "bg-muted text-muted-foreground")}>{aMano ? "a mano" : "sugerido"}</span>}
+                      {aMano && editable && v.sugerido[m.id] && <Button size="sm" variant="link" className="h-auto px-0 text-xs" onClick={() => { setAplicada(null); rep.volverASugerencia(m.id) }}>Volver a la sugerencia</Button>}
+                    </div>
+                    {sale && editable && r && (
+                      <div className="flex items-center gap-1.5 flex-wrap pl-5">
+                        <span className="text-muted-foreground">Arranca en</span>
+                        <PlantaBotones plantas={rep.plantas} valor={r.tramos[0]?.plantId ?? null} onElegir={(pl) => { if (!pl) return; setAplicada(null); rep.setArranca(m.id, pl) }} />
+                        {r.tramos.slice(1).map((t, k) => (
+                          <span key={k} className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5">
+                            {r.tramos.slice(0, k + 1).some((x) => x.plantId === t.plantId) ? "vuelve a" : "pasa a"} {rep.nombres[t.plantId]} a las
+                            <Hora24 className="h-6 w-[60px] text-xs" value={t.desde != null ? hhm(t.desde - rep.traslado.minutos) : ""} onChange={(h) => { setAplicada(null); rep.setCambio(m.id, k + 1, h) }} />
+                            <button type="button" className="text-muted-foreground hover:text-destructive" title="Quitar este traslado" aria-label="Quitar este traslado" onClick={() => { setAplicada(null); rep.quitarCambio(m.id, k + 1) }}><X className="h-3 w-3" /></button>
+                          </span>
+                        ))}
+                        {r.tramos.length > 0 && r.tramos.length <= REGLAS_REPARTO.maxCambios && (
+                          <Button size="sm" variant="ghost" className="h-6 px-1.5 text-xs gap-0.5" onClick={() => { setAplicada(null); rep.agregarCambio(m.id) }}><Plus className="h-3 w-3" />traslado</Button>
+                        )}
+                        <span className="text-muted-foreground ml-1">Termina en</span>
+                        <PlantaBotones plantas={rep.plantas} valor={r.duerme} conferir onElegir={(pl) => { setAplicada(null); rep.setDuerme(m.id, pl) }} />
+                      </div>
+                    )}
+                    {avisosCamion(m.id).map((a, i) => (
+                      <p key={i} className="pl-5 text-amber-700 dark:text-amber-400 flex items-start gap-1"><AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" />{a.texto}</p>
+                    ))}
+                  </div>
+                )
+              })}
+              {editaReparto && (
+                <div className="px-2.5 py-1.5 text-xs flex items-center gap-2 flex-wrap">
+                  <label className="flex items-center gap-1">
+                    <input type="checkbox" checked={conAlquilado} onChange={(ev) => { setAplicada(null); rep.setAlquilado(ev.target.checked ? null : false) }} aria-label="Alquilado sale" />
+                    <span className="text-muted-foreground">Sale</span>
+                  </label>
+                  <span><strong>Alquilado</strong>{conAlquilado ? textoCamionDia({ camionId: ID_ALQUILADO, patente: "", r: { sale: true, tramos: (res.tramos[ID_ALQUILADO] || []).map((t) => ({ plantId: t.plantId, desde: t.desde })), duerme: null }, nombres: rep.nombres, traslado: rep.traslado, traslados: opcionesTraslados }).replace(/^: /, ": ") : ": a confirmar (camión de 8 m³ para probar; no se guarda)"}</span>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {!sinPedidos && <p className="text-xs text-muted-foreground">{v.numeros}</p>}
+
+        {/* Pedidos: un bloque por pedido (6.3) */}
+        {sinPedidos ? (
+          <p className="text-sm rounded-md border px-3 py-2 text-muted-foreground">No hay pedidos ese día. Cargalos en la vista Semana.</p>
+        ) : (
+          <div className="rounded-md border divide-y">
+            {pendientes.length === 0 && <p className="px-3 py-2 text-sm text-muted-foreground">No hay pedidos pendientes en {vistaPlanta ? rep.nombres[vistaPlanta] : "las dos plantas"}.</p>}
+            {[...pendientes].sort((a, b) => ordenColor.indexOf(a.id) - ordenColor.indexOf(b.id)).map((p) => {
+              const id = p.id
+              const r = res.pedidos.find((x) => x.id === id)
+              const f = v.filas.find((x) => x.id === id)
+              const orig = original(id)
+              if (!orig) return null
+              const ajusta = ajustaPedido(orig)
+              const tituloAjusta = !ajusta ? `Pedido de ${orig.created_by || "otra persona"}: solo lo ajusta quien lo cargó o un gerencial` : undefined
+              const aj = ajustes[id]
+              const hora = aj?.hora ?? horaArgentina(orig.scheduled_arrival_time)
+              const metodo = (aj?.metodo ?? orig.metodo_descarga) || (orig.construction_sites?.requires_pump ? "bomba" : "directo")
+              const corteObra = minutosDeHora(orig.construction_sites?.reception_hours_end)
+              const corte = id in rep.cortes ? rep.cortes[id] : corteObra
+              const prio = rep.prioridades[id]
+              const pu = PRIORIDAD_UI[prio || "sin"]
+              const e = r ? estadoPedido(r) : null
+              const nViajes = (rep.datos?.viajes[id] || []).filter((x) => x.estado !== "cancelado").length
+              const m3v = Number(orig.m3_por_viaje) > 0 ? Number(orig.m3_por_viaje) : 8
+              const col = colorPedido(id)
+              const abierto = abiertos.has(id)
+              const viajesPedido = res.viajes.filter((x) => x.pedidoId === id)
+              return (
+                <div key={id} className="px-3 py-2.5 space-y-1.5">
+                  {/* Línea 1: obra, prioridad y último ingreso */}
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className={cn("h-2.5 w-2.5 rounded-sm shrink-0", col.punto)} />
+                    <span className="font-semibold text-sm">{f?.nombre || rep.obraDe(id)}{orig.suspendido_at ? " ⏸" : ""}</span>
+                    <button type="button" title={pu.title} disabled={!editaReparto} onClick={() => { setAplicada(null); rep.rotarPrioridad(id) }}
+                      className={cn("rounded-full px-2 py-0.5 text-[11px] font-medium disabled:opacity-60", pu.clase)}>{pu.texto}</button>
+                    <span className="ml-auto inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                      último ingreso
+                      {horaPasos({ chico: true, etiqueta: "Último ingreso", valor: corte != null ? hhm(corte) : null, vacio: "sin corte", paso: 15, editable: ajusta && editaReparto, cambiada: id in rep.cortes,
+                        onCambio: (h) => { setAplicada(null); rep.setCorte(id, h ? aMin(h) : null, corteObra) } })}
+                    </span>
+                  </div>
+                  {/* Línea 2: cliente, m³, fórmula, método, m³ por viaje, planta */}
+                  <p className="text-xs text-muted-foreground flex items-center gap-1.5 flex-wrap">
+                    {!vistaPlanta && <span className={cn("rounded px-1.5 py-0 border text-[10px] font-medium", estiloPlanta(rep, p.plant_id).bloque)}>{rep.nombres[p.plant_id]}</span>}
+                    <span>{[orig.clients?.name, `${Number(orig.quantity_m3).toLocaleString("es-AR")} m³`, orig.formulas?.code, metodo === "bomba" ? "bomba" : "directo", `${m3v.toLocaleString("es-AR")} m³ por viaje`].filter(Boolean).join(" · ")}</span>
+                  </p>
+                  {/* Línea 3: llega a obra, viajes y estado; controles */}
+                  <div className="flex items-center gap-2 flex-wrap text-xs">
+                    <span className="text-muted-foreground">llega a obra</span>
+                    {horaPasos({ etiqueta: "Llega a obra", valor: hora, paso: 5, editable: ajusta, cambiada: !!aj?.hora, onCambio: (h) => { setAplicada(null); if (h) rep.setAjuste(id, { hora: h }) } })}
+                    {!ajusta && tituloAjusta && <span className="sr-only">{tituloAjusta}</span>}
+                    <span className="text-muted-foreground tabular-nums">
+                      {f ? `${f.viajes} ${f.viajes === 1 ? "viaje" : "viajes"}` : "—"}{f?.hechos ? ` (${f.hechos} ${f.hechos === 1 ? "hecho" : "hechos"})` : ""}
+                      {r?.viajes.length ? <> · termina <strong className="text-foreground">{hhm(r.medida.fin)}</strong></> : null}
+                    </span>
+                    {e && <span className={cn("rounded-full px-2 py-0.5 font-medium", CHIP_ESTADO[e.estado])}>{e.texto}</span>}
+                    {e?.jornada && <span className={cn("rounded-full px-2 py-0.5", CHIP_ESTADO.ambar)}>{e.jornada}</span>}
+                    <span className="ml-auto inline-flex items-center gap-1">
+                      <span className={cn("inline-flex rounded border overflow-hidden", aj?.metodo && CELDA_CAMBIADA)}>
+                        {(["bomba", "directo"] as const).map((mm) => (
+                          <button key={mm} type="button" disabled={!ajusta} title={tituloAjusta} onClick={() => { setAplicada(null); rep.setAjuste(id, { metodo: mm }) }}
+                            className={cn("px-1.5 py-0.5 text-[11px]", metodo === mm ? "bg-primary text-primary-foreground" : "hover:bg-muted")}>{mm === "bomba" ? "Bomba" : "Directo"}</button>
+                        ))}
+                      </span>
+                      {metodo === "bomba" && "bomba_la_pone" in orig && bombaSinEmpresa(orig as any) && <span title="Bomba sin empresa asignada"><AlertTriangle className="h-3.5 w-3.5 text-amber-600" /></span>}
+                      {onArmarViajes && (
+                        <Button size="sm" variant="outline" className="h-6 px-1.5 text-[11px] gap-1" disabled={!!aj} title={aj ? "Guardá la hora antes de armar viajes" : undefined} onClick={() => onArmarViajes(orig)}>
+                          <Truck className="h-3 w-3" />{nViajes ? `Viajes (${nViajes})` : "Armar viajes"}
+                        </Button>
+                      )}
+                      <Button size="sm" variant="ghost" className={cn("h-6 px-1.5 text-[11px]", orig.confirmado_at && "text-emerald-700 dark:text-emerald-400")} disabled={!ajusta}
+                        title={orig.confirmado_at ? `Confirmado por ${orig.confirmado_por || "-"} · ${format(new Date(orig.confirmado_at), "dd/MM HH:mm")} (tocá para quitar)` : "Confirmar"} onClick={() => alternarConfirmado(orig)}>
+                        👍{orig.confirmado_at ? " ✓" : ""}
+                      </Button>
+                    </span>
+                  </div>
+                  {/* Desplegable: tiempos de este pedido (sigue abierto al recalcular) */}
+                  <div>
+                    <button type="button" className="text-xs text-primary inline-flex items-center gap-0.5" aria-expanded={abierto}
+                      onClick={() => setAbiertos((x) => { const n = new Set(x); if (n.has(id)) n.delete(id); else n.add(id); return n })}>
+                      {abierto ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}Tiempos de este pedido
+                    </button>
+                    {abierto && (
+                      <div className="mt-1.5 pl-4 space-y-2">
+                        <TiemposPedido p={p} />
+                        <Detalle p={p} />
+                        <p className="text-xs text-muted-foreground">Camiones de este pedido (pasá el mouse o tocá un viaje):</p>
+                        {viajesPedido.length ? (
+                          <RepartoGrafico compacto leyenda={false} vista={null} nombres={rep.nombres} estiloPlanta={estiloGrafico} colorPedido={colorPedido} obraDe={rep.obraDe} totalViajes={totalViajes}
+                            carriles={[...new Set(viajesPedido.map((x) => x.camionId))].map((cid) => ({ camionId: cid, patente: patentes[cid] || cid, arranca: null }))}
+                            viajes={viajesPedido} traslados={[]} arranques={[]} />
+                        ) : <p className="text-xs text-muted-foreground">Sin viajes armados.</p>}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+            {completados.map((p) => (
+              <p key={p.id} className="px-3 py-1.5 text-xs text-muted-foreground">{rep.obraDe(p.id)} · {rep.nombres[p.plant_id]} · Completado · {Number(p.quantity_m3)} m³</p>
+            ))}
+          </div>
+        )}
+
+        {/* Cartel de opciones (6.4) */}
+        {!sinPedidos && (
+          <RepartoOpciones opciones={opciones} aplicada={aplicada} guardadoManda={guardadoManda}
+            comoQuedaAhora={res.pedidos.filter((x) => enVista(x.plantId)).map((x) => { const e = estadoPedido(x); return { id: x.id, obra: x.obra, fin: x.viajes.length ? x.medida.fin : null, estado: e.estado, texto: e.texto } })}
+            puedeUsar={(id) => { const o = original(id); return !!o && ajustaPedido(o) }}
+            onUsar={(id, h) => {
+              const o = original(id)
+              const antes = ajustes[id]?.hora ?? (o ? horaArgentina(o.scheduled_arrival_time) : h)
+              rep.setAjuste(id, { hora: h })
+              setAplicada({ pedidoId: id, obra: rep.obraDe(id), antes, despues: h })
+            }}
+            onDeshacer={() => { if (aplicada) rep.setAjuste(aplicada.pedidoId, { hora: aplicada.antes }); setAplicada(null) }}
+            onVerOpciones={() => setAplicada(null)} />
         )}
 
         {/* Traslados en una línea y la noche */}
         <div className="text-xs space-y-0.5">
-          <p className="flex items-center gap-1.5"><ArrowLeftRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />{lineaTraslados(res, conteo, rep.traslado, rep.nombres, patentes)}</p>
-          <p className="flex items-center gap-1.5"><Moon className="h-3.5 w-3.5 text-muted-foreground shrink-0" />{textoNoche(duerme, rep.plantas)}</p>
+          <p className="flex items-start gap-1.5"><ArrowLeftRight className="h-3.5 w-3.5 mt-0.5 text-muted-foreground shrink-0" />{lineaTraslados(res, conteo, rep.traslado, rep.nombres, patentes)}</p>
+          <p className="flex items-start gap-1.5"><Moon className="h-3.5 w-3.5 mt-0.5 text-muted-foreground shrink-0" />{textoNoche(duerme, rep.plantas)}</p>
         </div>
 
-        {/* Avisos del día (traslado a confirmar, cambios a mano, camiones en dos viajes) */}
-        {rep.avisos.length > 0 && !esc && (
+        {/* Avisos del día (traslado a confirmar, camiones en dos viajes; los de cada camión van en su fila en Ambas) */}
+        {(avisosDia.length > 0 || (vistaPlanta && rep.avisos.some((a) => a.camionId))) && (
           <div className="space-y-0.5">
-            {rep.avisos.map((a, i) => (
+            {(vistaPlanta ? rep.avisos : avisosDia).map((a, i) => (
               <p key={i} className={cn("text-xs flex items-start gap-1", a.nivel === "info" ? "text-muted-foreground" : "text-amber-700 dark:text-amber-400")}>
                 <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" />{a.texto}
               </p>
             ))}
           </div>
         )}
+        {/* La bomba va a esperar (D3) */}
+        {res.avisos.filter((a) => a.pedidoId && a.texto.startsWith("La bomba") && enVista(res.pedidos.find((x) => x.id === a.pedidoId)?.plantId || "")).map((a, i) => (
+          <p key={`b${i}`} className="text-xs flex items-start gap-1 text-amber-700 dark:text-amber-400"><AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" />{a.texto}</p>
+        ))}
 
-        {/* Mail del armado (fase B): estado, Ver el mail y Enviar ahora */}
-        {!esc && !sinPedidos && (
+        {/* Mail del armado (fase B): estado y Enviar ahora */}
+        {!sinPedidos && (
           <div className="flex items-start gap-2 flex-wrap text-xs text-muted-foreground">
             <Mail className="h-3.5 w-3.5 mt-0.5 shrink-0" />
-            <div className="space-y-0.5">
+            <div className="space-y-0.5 min-w-0">
               {textoEstadoMail((rep.datos?.armadoMail as EstadoMail | null) || null, rep.fechaDia, Date.now(), rep.hayCambios).map((t, i) => <p key={i}>{t}</p>)}
             </div>
             <div className="ml-auto flex gap-1.5">
@@ -653,97 +905,13 @@ export function RepartoCamiones({ rep, dia, onArmarViajes, onGuardado }: {
           </div>
         )}
 
-        {/* Diagrama: una fila por camión, un bloque por viaje (de la carga a la vuelta) */}
-        <div className="overflow-x-auto">
-          <div className="min-w-[680px] space-y-1">
-            <div className="grid grid-cols-[84px_minmax(0,1fr)] gap-2 text-[11px] text-muted-foreground">
-              <span />
-              <div className="relative h-4">
-                {Array.from({ length: Math.floor((t1 - t0) / paso) + 1 }, (_, i) => t0 + i * paso).map((t) => <span key={t} className="absolute -translate-x-1/2" style={{ left: pos(t) }}>{aHora(t)}</span>)}
-              </div>
-            </div>
-            {filasDiagrama.map((f) => (
-              <div key={f.camionId} className="grid grid-cols-[84px_minmax(0,1fr)] gap-2 items-center">
-                <span className={cn("text-xs font-medium truncate", f.ficticio && "italic text-muted-foreground")}>{f.patente}</span>
-                <div className="relative h-7 border-b border-dashed border-border">
-                  {f.bloques.map((b, i) => {
-                    const est = b.tipo === "traslado" ? ESTILO_TRASLADO : estiloPlanta(rep, b.plantId)
-                    return (
-                      <div key={i} className={cn("absolute top-0.5 h-6 rounded border px-1 text-[10px] leading-6 truncate", est.bloque, b.tipo === "hecho" && "opacity-60 border-dashed")} style={{ left: pos(b.desde), width: ancho(b.desde, b.hasta) }}
-                        title={`${b.texto} · ${b.detalle}`}>
-                        {b.texto}
-                      </div>
-                    )
-                  })}
-                  {!f.bloques.length && <span className="absolute inset-y-0 left-1 flex items-center text-[11px] text-muted-foreground">sin viajes</span>}
-                </div>
-              </div>
-            ))}
-            <div className="flex gap-3 text-[11px] text-muted-foreground flex-wrap pt-1">
-              {rep.plantas.map((p) => <span key={p.id} className="flex items-center gap-1"><span className={cn("h-2.5 w-2.5 rounded-sm", estiloPlanta(rep, p.id).punto)} />{p.nombre}</span>)}
-              <span className="flex items-center gap-1"><span className={cn("h-2.5 w-2.5 rounded-sm", ESTILO_TRASLADO.punto)} />Traslado</span>
-              <span className="flex items-center gap-1"><span className="h-2.5 w-3 rounded-sm border border-dashed border-muted-foreground opacity-60" />✓ hecho</span>
-            </div>
-          </div>
+        {/* Gráfico por camión (6.5) */}
+        <div className="space-y-1">
+          <p className="text-xs text-muted-foreground">Rayado = carga en planta · oscuro = descarga en obra · gris punteado = traslado entre plantas · pasá el mouse (o tocá) un viaje para ver sus horarios.</p>
+          <RepartoGrafico carriles={carriles} viajes={res.viajes.filter((x) => carriles.some((c) => c.camionId === x.camionId))} traslados={res.traslados} arranques={arranques}
+            vista={vistaPlanta} nombres={rep.nombres} estiloPlanta={estiloGrafico} colorPedido={colorPedido} obraDe={rep.obraDe} totalViajes={totalViajes}
+            pedidosVisibles={pendientes.map((p) => p.id)} />
         </div>
-
-        {/* Editor del reparto (con los camiones reales; no en un escenario) */}
-        {verEditor && editaReparto && !esc && (
-          <div className="rounded-md border px-3 py-2 space-y-1.5">
-            <p className="text-xs font-medium">Editar el reparto <span className="font-normal text-muted-foreground">(las horas son de salida de la planta; el cambio se ve arriba al momento)</span></p>
-            {rep.delDia.map((m) => {
-              const r = v.vigente[m.id]
-              if (!r) return null
-              const sale = r.sale !== false
-              const ts = base.tramos[m.id] || []
-              return (
-                <div key={m.id} className="flex items-center gap-2 flex-wrap text-xs">
-                  <span className={cn("w-[76px] font-medium", !sale && "line-through text-muted-foreground")}>{m.license_plate}</span>
-                  <label className="flex items-center gap-1"><input type="checkbox" checked={sale} onChange={(ev) => rep.setSale(m.id, ev.target.checked)} />Sale hoy</label>
-                  {sale && (
-                    <>
-                      <span className="text-muted-foreground">Arranca en</span>
-                      <Select value={r.tramos[0]?.plantId || "none"} onValueChange={(x) => x !== "none" && rep.setArranca(m.id, x)}>
-                        <SelectTrigger className="h-7 w-[120px] text-xs"><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          {!r.tramos.length && <SelectItem value="none">A confirmar</SelectItem>}
-                          {rep.plantas.map((p) => <SelectItem key={p.id} value={p.id}>{p.nombre}</SelectItem>)}
-                        </SelectContent>
-                      </Select>
-                      {r.tramos.slice(1).map((t, k) => (
-                        <span key={k} className="flex items-center gap-1 rounded border px-1.5 py-0.5">
-                          Pasa a {rep.nombres[t.plantId]} a las
-                          <Hora24 className="h-6 w-[96px] text-xs" value={t.desde != null ? aHora(Math.max(0, Math.round(t.desde - rep.traslado.minutos))) : ""} onChange={(h) => rep.setCambio(m.id, k + 1, h)} />
-                          <span className="text-muted-foreground">(llega {t.desde != null ? aHora(Math.round(t.desde)) : "—"})</span>
-                          <button type="button" className="text-muted-foreground hover:text-destructive" title="Quitar este cambio" onClick={() => rep.quitarCambio(m.id, k + 1)}><X className="h-3 w-3" /></button>
-                        </span>
-                      ))}
-                      {r.tramos.length > 0 && r.tramos.length <= REGLAS_REPARTO.maxCambios && (
-                        <Button size="sm" variant="ghost" className="h-6 px-1.5 text-xs gap-0.5" onClick={() => rep.agregarCambio(m.id)}><Plus className="h-3 w-3" />Pasa a la otra planta</Button>
-                      )}
-                      {ts.map((t, i) => (i < ts.length - 1 && t.ultimaVuelta != null ? <span key={`s${i}`} className="text-muted-foreground">sale de {rep.nombres[t.plantId]} {aHora(Math.round(t.ultimaVuelta))}</span> : null))}
-                    </>
-                  )}
-                  <span className="text-muted-foreground ml-2">Duerme en</span>
-                  <Select value={r.duerme || "none"} onValueChange={(x) => rep.setDuerme(m.id, x === "none" ? null : x)}>
-                    <SelectTrigger className="h-7 w-[120px] text-xs"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">A confirmar</SelectItem>
-                      {rep.plantas.map((p) => <SelectItem key={p.id} value={p.id}>{p.nombre}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                  <span className="text-muted-foreground">durmió en: {rep.amanece[m.id] ? `${rep.nombres[rep.amanece[m.id]!]} (${v.fuenteAmanece[m.id] === "gps" ? `GPS ${(() => { const t = rep.datos?.amanecer?.find((a) => a.mixer_id === m.id)?.tomado_at; return t ? horaArgentina(t) : "" })()}`.trim() : "reparto"})` : "a confirmar"}</span>
-                </div>
-              )
-            })}
-            <div className="flex justify-end">
-              <Button size="sm" variant="ghost" className="gap-1.5 h-7 text-xs" onClick={() => {
-                if (rep.hayCambios && !window.confirm("Tenés cambios sin guardar. Si recalculás, se pierden. ¿Seguir?")) return
-                rep.cargar(true)
-              }}><RefreshCw className="h-3.5 w-3.5" />Recalcular</Button>
-            </div>
-          </div>
-        )}
 
         {/* "Ver el mail": el HTML que saldría ahora (no manda nada) */}
         <Dialog open={!!mailVisto} onOpenChange={(o) => !o && setMailVisto(null)}>
@@ -792,5 +960,15 @@ export function RepartoCamiones({ rep, dia, onArmarViajes, onGuardado }: {
   )
 }
 
-/** Texto del chip de un pedido en un escenario (mismo criterio que la tabla) */
-function estadoDe(r: Parameters<typeof estadoPedidoFn>[0]) { return estadoPedidoFn(r).texto }
+/** Botonera de plantas (Arranca en / Termina en); `conferir` suma «a confirmar» */
+function PlantaBotones({ plantas, valor, onElegir, conferir }: { plantas: { id: string; nombre: string }[]; valor: string | null; onElegir: (id: string | null) => void; conferir?: boolean }) {
+  const opciones: { id: string | null; nombre: string }[] = [...plantas.map((p) => ({ id: p.id as string | null, nombre: p.nombre })), ...(conferir ? [{ id: null, nombre: "a confirmar" }] : [])]
+  return (
+    <span className="inline-flex rounded border overflow-hidden">
+      {opciones.map((p) => (
+        <button key={p.id ?? "none"} type="button" aria-pressed={valor === p.id} onClick={() => { if (valor !== p.id) onElegir(p.id) }}
+          className={cn("px-1.5 py-0.5 text-[11px] border-l first:border-l-0", valor === p.id ? "bg-primary text-primary-foreground" : "hover:bg-muted")}>{p.nombre}</button>
+      ))}
+    </span>
+  )
+}
