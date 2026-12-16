@@ -10,19 +10,19 @@ import { cargarViajes, conTiemposGps, parametrosConGps, viajeMinDe, descargaDe, 
 import { cargarTiemposGps, type TiemposGps } from "@/lib/gps-viajes"
 import {
   armarDia, dondeDuermen, repartoDe, avisosEdicion, avisosSuperposicion, viajesDia, trasladoDe, cargarReparto,
-  cargarTraslado, nombreVisible, filasPedidos, resumenNumeros, mismoReparto,
-  type PlantaReparto, type CamionReparto, type Reparto, type PedidoReparto, type ContextoReparto, type RepartoGuardado,
+  cargarTraslado, nombreVisible, filasPedidos, resumenNumeros, mismoReparto, minutosDeHora, PREFIJO_ESCENARIO,
+  type PerfilId, type Prioridad, type PlantaReparto, type CamionReparto, type Reparto, type PedidoReparto, type ContextoReparto, type RepartoGuardado,
   type FilaTraslado, type Aviso, type ViajeDia, type EntradaDia, type ResultadoDia, type Noche, type FilaPedido,
 } from "@/lib/reparto"
 
 const DIA_MS = 24 * 3600_000
 
 /** Pedidos con lo que muestran la tabla y el detalle (cliente, fórmula, obra) */
-export const SELECT_PEDIDOS_DIA = "*, clients(name), formulas(code), construction_sites(id, name, travel_time_minutes, gps_lat, requires_pump)"
+export const SELECT_PEDIDOS_DIA = "*, clients(name), formulas(code), construction_sites(id, name, travel_time_minutes, gps_lat, requires_pump, reception_hours_end)"
 
 export type MixerDia = { id: string; license_plate: string; capacity_m3: number | null; active: boolean | null; status: string | null }
 export type PedidoDia = Omit<PedidoParaViajes, "construction_sites"> & {
-  construction_sites?: { id?: string; name?: string | null; travel_time_minutes?: number | null; requires_pump?: boolean | null; gps_lat?: number | null } | null
+  construction_sites?: { id?: string; name?: string | null; travel_time_minutes?: number | null; requires_pump?: boolean | null; gps_lat?: number | null; reception_hours_end?: string | null } | null
   clients?: { name?: string | null } | null
   formulas?: { code?: string | null } | null
   created_by?: string | null
@@ -116,6 +116,16 @@ export async function leerDatosDia(sb: any, fecha: string, plants: { id: string;
   }
 }
 
+/** Pedidos pendientes con viajes pendientes guardados con «Guardar y confirmar» (origen "plan_dia"): lo guardado manda (D11) */
+export function pedidosPlanDia(d: Pick<DatosDia, "pedidosHoy" | "viajes">): string[] {
+  return d.pedidosHoy
+    .filter((p) => p.status !== "completed" && p.status !== "cancelled" && (d.viajes[p.id] || []).some((v) => v.estado === "planificado" && v.origen === "plan_dia"))
+    .map((p) => p.id)
+}
+
+/** El camión alquilado (D10): ficticio, 8 m³, desde las 06:00; no se puede guardar */
+export const ID_ALQUILADO = `${PREFIJO_ESCENARIO}alquilado`
+
 /** Pedidos pendientes con viajes pendientes ajustados a mano en el gerenciador (origen "gerenciador") */
 export function pedidosManuales(d: Pick<DatosDia, "pedidosHoy" | "viajes">): string[] {
   return d.pedidosHoy
@@ -199,6 +209,14 @@ export type VistaDia = {
   manuales: string[]
   /** ¿Se armó rearmando también los manuales? */
   rearmaManuales: boolean
+  /** Pedidos con viajes guardados por el plan del día que se muestran tal cual (lo guardado manda, D11) */
+  planDia: string[]
+  /** Tiempos del plan, prioridades y último ingreso cambiado con que se armó */
+  perfil: PerfilId
+  prioridades: Record<string, Prioridad>
+  cortes: Record<string, number | null>
+  /** Con el camión alquilado (no se puede guardar) */
+  alquilado: boolean
 }
 
 /**
@@ -206,7 +224,16 @@ export type VistaDia = {
  * `ruta` = la ruta del mapa entre las plantas (respaldo del traslado); `amanece` = dónde arranca cada camión (si no
  * viene, donde durmió según el reparto del día anterior).
  */
-export function armarVistaDia(d: DatosDia, opts: { ajustes?: AjustesPedidos; edicion?: Reparto | null; ruta?: { minutos: number; km: number } | null; amanece?: Record<string, string | null>; rearmarManuales?: boolean; ahora?: number } = {}): VistaDia {
+export function armarVistaDia(d: DatosDia, opts: {
+  ajustes?: AjustesPedidos; edicion?: Reparto | null; ruta?: { minutos: number; km: number } | null; amanece?: Record<string, string | null>
+  rearmarManuales?: boolean; ahora?: number
+  /** Tiempos del plan (por defecto Recomendados), prioridad por pedido y último ingreso cambiado (minutos; null = sin corte) */
+  perfil?: PerfilId; prioridades?: Record<string, Prioridad>; cortes?: Record<string, number | null>
+  /** Camión alquilado (D10): la planta donde arranca (null = la que sugiera el reparto); undefined = sin alquilado */
+  alquilado?: string | null
+  /** Rearma también los pedidos con viajes del plan del día guardados (el primer toque o «Ordenar el día»); sin esto, lo guardado manda */
+  rearmarPlan?: boolean
+} = {}): VistaDia {
   const { fecha, base } = d
   const plantas: PlantaReparto[] = d.plants.map((p) => {
     const row = d.plantRows.find((x) => x.id === p.id)
@@ -224,7 +251,11 @@ export function armarVistaDia(d: DatosDia, opts: { ajustes?: AjustesPedidos; edi
   const efectivo: Reparto | null = opts.edicion ?? d.guardado?.reparto ?? null
   const noSalen = new Set(delDia.filter((m) => efectivo?.[m.id]?.sale === false).map((m) => m.id))
   const aCamion = (m: MixerDia): CamionReparto => ({ id: m.id, patente: m.license_plate, capacidad: Number(m.capacity_m3) || 8, amanece: amanece[m.id] ?? null })
-  const camiones = delDia.filter((m) => !noSalen.has(m.id)).map(aCamion)
+  const alquilado = opts.alquilado !== undefined
+  const ficticio: CamionReparto[] = alquilado && !noSalen.has(ID_ALQUILADO)
+    ? [{ id: ID_ALQUILADO, patente: "Alquilado", capacidad: 8, amanece: opts.alquilado ?? null, disponibleDesde: 6 * 60 }]
+    : []
+  const camiones = [...delDia.filter((m) => !noSalen.has(m.id)).map(aCamion), ...ficticio]
   const camionesNoSalen = delDia.filter((m) => noSalen.has(m.id)).map(aCamion)
   const prmDe = (id: string) => plantas.find((p) => p.id === id)?.prm
   const ajustes = opts.ajustes || {}
@@ -233,7 +264,13 @@ export function armarVistaDia(d: DatosDia, opts: { ajustes?: AjustesPedidos; edi
     .filter((p) => prmDe(p.plant_id))
     .map((p) => {
       const pg = conTiemposGps(p, prmDe(p.plant_id)!, d.tiempos)
-      return { p: pg, existentes: conHechos(pg, d.viajes[p.id] || [], d, prmDe(p.plant_id)!), obra: nombreVisible(p.construction_sites?.name) || "Pedido" }
+      // Ida real de la obra desde las otras plantas (para volver directo a la otra planta)
+      const obraGps = p.construction_site_id && d.tiempos ? d.tiempos.obras[p.construction_site_id] : null
+      const idaOtras = Object.fromEntries(plantas.filter((x) => x.id !== p.plant_id && obraGps?.ida[x.id]?.min).map((x) => [x.id, Number(obraGps!.ida[x.id].min)]))
+      return {
+        p: pg, existentes: conHechos(pg, d.viajes[p.id] || [], d, prmDe(p.plant_id)!), obra: nombreVisible(p.construction_sites?.name) || "Pedido",
+        corte: minutosDeHora(p.construction_sites?.reception_hours_end), ...(Object.keys(idaOtras).length ? { idaOtras } : {}),
+      }
     })
   const pedidosR = aPedidos(pedidos)
   const existentesDe = (id: string) => pedidosR.find((x) => x.p.id === id)?.existentes || d.viajes[id] || []
@@ -247,9 +284,14 @@ export function armarVistaDia(d: DatosDia, opts: { ajustes?: AjustesPedidos; edi
   const desde = ahora != null && new Date(ahora - 3 * 3600_000).toISOString().slice(0, 10) === fecha ? Math.ceil((ahora - base) / 60_000 / 5) * 5 : null
   // Viajes ajustados a mano en el gerenciador: no se rearman (salvo que se pida); sus viajes pendientes ocupan a sus camiones
   const manuales = pedidosManuales(d)
-  const fijados = opts.rearmarManuales ? new Set<string>() : new Set(manuales)
+  // Lo guardado manda (D11): los viajes del plan del día guardados se muestran tal cual, hasta que se toque algo
+  const planDia = opts.rearmarPlan ? [] : pedidosPlanDia(d).filter((id) => !manuales.includes(id))
+  const fijados = new Set([...(opts.rearmarManuales ? [] : manuales), ...planDia])
   const fijos = d.pedidosHoy.flatMap((p) => existentesDe(p.id).filter((v) => v.estado === "despachado" || (fijados.has(p.id) && v.estado === "planificado")))
-  const entrada: EntradaDia = { base, plantas, camiones, pedidos: pedidosR, traslado, fijos, fijados, desde }
+  const perfil = opts.perfil || "rec"
+  const prioridades = opts.prioridades || {}
+  const cortes = opts.cortes || {}
+  const entrada: EntradaDia = { base, plantas, camiones, pedidos: pedidosR, traslado, fijos, fijados, desde, perfil, prioridades, cortes }
   const sugerencia = armarDia(entrada)
   const man = aPedidos(d.pedidosManana)
   const noche = dondeDuermen(sugerencia, camiones, plantas, man.length ? { base: base + DIA_MS, plantas, pedidos: man, traslado } : null)
@@ -276,7 +318,8 @@ export function armarVistaDia(d: DatosDia, opts: { ajustes?: AjustesPedidos; edi
     ...avisosSuperposicion(guardadosDia, obraDe, (id) => patentes[id] || "—"),
   ]
   const contexto: ContextoReparto = {
-    base, plantas, traslado, camiones, reparto: vigente,
+    // El alquilado no existe: no se ofrece para armar viajes en el gerenciador
+    base, plantas, traslado, camiones: camiones.filter((c) => c.id !== ID_ALQUILADO), reparto: vigente,
     sugeridos: Object.fromEntries(resultado.pedidos.map((x) => [x.id, x.camiones])),
     otros: referencia, desde,
   }
@@ -284,6 +327,6 @@ export function armarVistaDia(d: DatosDia, opts: { ajustes?: AjustesPedidos; edi
   return {
     fecha, base, plantas, nombres, patentes, traslado, amanece, fuenteAmanece, delDia, camiones, noSalen, pedidos, entrada, sugerencia,
     noche, sugerido, efectivo, vigente, resultado, referencia, avisos, contexto, filas, numeros: resumenNumeros(resultado, filas), obraDe,
-    manuales, rearmaManuales: !!opts.rearmarManuales,
+    manuales, rearmaManuales: !!opts.rearmarManuales, planDia, perfil, prioridades, cortes, alquilado,
   }
 }
