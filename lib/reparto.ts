@@ -487,6 +487,22 @@ function armarCon(ent: EntradaDia, modo: { config: ConfigDia | null; reparto: Re
     cargasDe(v.plantId).push({ desde: v.inicioCarga, hasta: Math.max(v.inicioCarga + 1, Math.min(v.salida, v.inicioCarga + dur)) })
   }
 
+  // Un viaje guardado con vuelta directa (su hora_vuelta es la llegada a la otra planta, no hay columna que lo diga): se
+  // reconoce porque la vuelta coincide con la ida real de la obra desde la otra planta × 0,87 y no con la propia
+  const vueltaPropiaFija = (v: ViajeDia): number => {
+    const pr = porId.get(v.pedidoId)
+    if (!pr?.idaOtras) return v.vuelta
+    const dur = Math.round(v.vuelta - v.finDescarga)
+    const viaje = viajeMinDe(pr.p)
+    const propias = Object.values(reglas.perfiles).map((pf) => Math.round(viaje * reglas.vueltaFactor * pf.viajeF))
+    if (propias.includes(dur)) return v.vuelta
+    for (const [Y, ida] of Object.entries(pr.idaOtras)) {
+      if (Y === v.plantId || !(Number(ida) > 0) || Math.round(Number(ida) * reglas.vueltaFactor) !== dur) continue
+      v.otraPlanta = Y
+      return v.finDescarga + Math.round(viaje * reglas.vueltaFactor * perfil.viajeF)
+    }
+    return v.vuelta
+  }
   const libreEn = (e: { plantId: string; fin: number; vueltaPropia: number; idaOtras?: Record<string, number> }, X: string) => {
     if (e.plantId === X) return e.vueltaPropia
     const d = vueltaDirecta(e.idaOtras, X, reglas)
@@ -505,7 +521,7 @@ function armarCon(ent: EntradaDia, modo: { config: ConfigDia | null; reparto: Re
       })
       : null
     const ocup: Ocup[] = fijosV.filter((v) => v.camionId === c.id)
-      .map((v) => ({ plantId: v.plantId, inicio: v.inicioCarga, fin: v.finDescarga, vueltaPropia: v.vuelta, idaOtras: porId.get(v.pedidoId)?.idaOtras, v }))
+      .map((v) => ({ plantId: v.plantId, inicio: v.inicioCarga, fin: v.finDescarga, vueltaPropia: vueltaPropiaFija(v), idaOtras: porId.get(v.pedidoId)?.idaOtras, v }))
       .sort((a, b) => a.inicio - b.inicio)
     return {
       c, ocup, arranca, base0, ventanas, usado: false,
@@ -619,7 +635,7 @@ function armarCon(ent: EntradaDia, modo: { config: ConfigDia | null; reparto: Re
       const target = s.need - (t.enPlanta + t.ida + t.obra)
       const need = s.need
       const mk = (x: number): Trip => {
-        const sale = x + t.enPlanta, llega = sale + t.ida, desIni = Math.max(llega + t.obra, need), fin = desIni + t.descarga
+        const sale = x + t.enPlanta, llega = sale + t.ida, desIni = Math.max(llega + t.obra, need, s.fin ?? -Infinity), fin = desIni + t.descarga
         return { sale, llega, desIni, fin, vueltaPropia: fin + t.vuelta, idaOtras: s.pr.idaOtras }
       }
       // 2. El camión que puede empezar antes
@@ -643,7 +659,8 @@ function armarCon(ent: EntradaDia, modo: { config: ConfigDia | null; reparto: Re
           if (y <= r.x + E) break
           r = encaje(o.ec, X, y, mk)
         }
-        if (r && r.x < H) { elegido = { ec: o.ec, x: r.x, x0: o.x, trip: r.trip }; break }
+        // Se recontrola la boca (si se agotaron las vueltas sin acomodarse, se prueba el siguiente camión)
+        if (r && r.x < H && bocaLibre(X, r.x, t.carga) <= r.x + E) { elegido = { ec: o.ec, x: r.x, x0: o.x, trip: r.trip }; break }
       }
       // 7. Sin camión posible: los viajes que faltan quedan sin armar
       if (!elegido) { s.bloqueado = true; continue }
@@ -658,7 +675,8 @@ function armarCon(ent: EntradaDia, modo: { config: ConfigDia | null; reparto: Re
       if (s.k === 0) { s.primer = trip.desIni; if (s.hechos) s.esperaTotal += Math.max(0, trip.desIni - need) }
       else s.esperaTotal += Math.max(0, trip.desIni - need)
       if (!s.tardeCorte && s.corte != null && trip.llega > s.corte + E) s.tardeCorte = { n: v.n, h: trip.llega }
-      s.need = trip.desIni + t.intervalo
+      // El siguiente: con el intervalo, pero la obra descarga de a un camión (un espaciado menor que la descarga no los superpone)
+      s.need = Math.max(trip.desIni + t.intervalo, trip.fin)
       s.fin = trip.fin
       s.k++
       s.viajes.push(v)
@@ -672,13 +690,21 @@ function armarCon(ent: EntradaDia, modo: { config: ConfigDia | null; reparto: Re
   pasada(peds.filter((s) => s.prioridad === "fuerte"), true)
   pasada(peds.filter((s) => s.prioridad !== "fuerte"), false)
 
-  // Vuelta directa a la otra planta (si su próximo viaje es allá y hay ida real de la obra desde esa planta)
+  // Vuelta directa a la otra planta: si su próximo viaje es allá y hay ida real de la obra desde esa planta, o si es el
+  // último viaje de su tramo del reparto y solo yendo directo llega a tiempo al tramo siguiente
   for (const ec of cams) {
-    for (let i = 0; i + 1 < ec.ocup.length; i++) {
+    for (let i = 0; i < ec.ocup.length; i++) {
       const a = ec.ocup[i], b = ec.ocup[i + 1]
-      if (!a.v || a.v.fijo || a.plantId === b.plantId) continue
-      const d = vueltaDirecta(a.idaOtras, b.plantId, reglas)
-      if (d != null) { a.v.vuelta = a.fin + d; a.v.otraPlanta = b.plantId }
+      if (!a.v || a.v.fijo) continue
+      if (b && b.plantId !== a.plantId) {
+        const d = vueltaDirecta(a.idaOtras, b.plantId, reglas)
+        if (d != null) { a.v.vuelta = a.fin + d; a.v.otraPlanta = b.plantId }
+        continue
+      }
+      const w = ec.ventanas?.find((x) => x.plantId === a.plantId && x.desde <= a.inicio + E && (x.llegaSig == null || a.inicio < x.llegaSig))
+      if (!w || !w.sig || w.llegaSig == null || (b && b.inicio < w.llegaSig)) continue
+      const d = vueltaDirecta(a.idaOtras, w.sig, reglas)
+      if (d != null && a.vueltaPropia + T > w.llegaSig + E) { a.v.vuelta = a.fin + d; a.v.otraPlanta = w.sig }
     }
   }
 
@@ -701,7 +727,7 @@ function finIdealDe(s: EstPed, perfil: Perfil, reglas: ReglasReparto, ini: numbe
     const t = tiemposViaje(s.p, m3, k === 0 && !s.hechos, s.prm, perfil, reglas)
     if (k === 0) need = Math.max(need, ini + t.enPlanta + t.ida + t.obra)
     fin = need + t.descarga
-    need += t.intervalo
+    need = Math.max(need + t.intervalo, fin)
   })
   return fin
 }
@@ -757,15 +783,17 @@ function pedidoFijado(s: EstPed, ent: EntradaDia, perfil: Perfil, reglas: Reglas
   const m = (iso: string) => (new Date(iso).getTime() - ent.base) / MIN
   const propios = s.pr.existentes.filter((v) => v.estado === "planificado" && v.mixer_id).sort((a, b) => m(a.hora_llegada) - m(b.hora_llegada))
   let need = s.llegada
+  let finAnt = -Infinity
   const vs: ViajeDia[] = propios.map((v, k) => {
     const t = tiemposViaje(s.p, Number(v.m3), k === 0 && !s.hechos, s.prm, perfil, reglas)
     const llega = m(v.hora_llegada)
-    const desIni = Math.max(llega + t.obra, need)
+    const desIni = Math.max(llega + t.obra, need, finAnt)
     const espera = k === 0 ? Math.max(0, desIni - s.llegada) : Math.max(0, desIni - need)
     if (k === 0) s.primer = desIni
     else s.esperaTotal += espera
     if (!s.tardeCorte && s.corte != null && llega > s.corte) s.tardeCorte = { n: v.n, h: llega }
-    need = desIni + t.intervalo
+    finAnt = desIni + t.descarga
+    need = Math.max(desIni + t.intervalo, finAnt)
     return {
       pedidoId: s.id, plantId: s.plantId, camionId: v.mixer_id || "", n: v.n, m3: Number(v.m3),
       inicioCarga: m(v.hora_carga), salida: m(v.hora_salida), llegada: llega, inicioDescarga: desIni, finDescarga: m(v.hora_fin_descarga), vuelta: m(v.hora_vuelta),
@@ -903,10 +931,17 @@ export function tramosDeReparto(reparto: Reparto, camiones: CamionReparto[], via
     const r = reparto[c.id]
     if (!r || !r.sale || !r.tramos.length) { tramos[c.id] = []; continue }
     const vs = viajes.filter((v) => v.camionId === c.id)
+    let antes: ViajeDia[] = []
     tramos[c.id] = r.tramos.map((t, i) => {
       const fin = r.tramos[i + 1]?.desde != null ? r.tramos[i + 1].desde! - traslado.minutos : H
       const mios = vs.filter((v) => v.plantId === t.plantId && v.inicioCarga >= (t.desde ?? -H) && v.inicioCarga < fin)
-      if (i > 0 && t.desde != null) traslados.push({ camionId: c.id, de: r.tramos[i - 1].plantId, a: t.plantId, sale: t.desde - traslado.minutos, llega: t.desde })
+      if (i > 0 && t.desde != null) {
+        // Si el último viaje del tramo anterior va directo desde la obra, el traslado sale de la obra
+        const ult = [...antes].sort((a, b) => b.inicioCarga - a.inicioCarga)[0]
+        if (ult && ult.otraPlanta === t.plantId && ult.vuelta <= t.desde + 1e-6) traslados.push({ camionId: c.id, de: r.tramos[i - 1].plantId, a: t.plantId, sale: ult.finDescarga, llega: ult.vuelta, directo: true })
+        else traslados.push({ camionId: c.id, de: r.tramos[i - 1].plantId, a: t.plantId, sale: t.desde - traslado.minutos, llega: t.desde })
+      }
+      antes = mios
       return {
         plantId: t.plantId, desde: t.desde, viajes: mios.length,
         primeraCarga: mios.length ? Math.min(...mios.map((v) => v.inicioCarga)) : null,
@@ -1213,7 +1248,8 @@ export function filasPedidos(
 
 /** "3 pedidos · 140 m³ · 17 viajes · primera carga 07:00 · última vuelta 18:33" */
 export function resumenNumeros(resultado: ResultadoDia, filas: FilaPedido[]) {
-  const vs = resultado.viajes.filter((v) => !v.fijo)
+  // Los pendientes: los armados y los guardados que se muestran tal cual (no los ya despachados)
+  const vs = resultado.viajes.filter((v) => !v.hecho)
   const m3 = filas.reduce((s, f) => s + f.m3, 0)
   const partes = [`${filas.length} ${filas.length === 1 ? "pedido" : "pedidos"}`, `${m3.toLocaleString("es-AR")} m³`, `${vs.length} ${vs.length === 1 ? "viaje" : "viajes"}`]
   if (vs.length) partes.push(`primera carga ${hora(Math.min(...vs.map((v) => v.inicioCarga)))}`, `última vuelta ${hora(Math.max(...vs.map((v) => v.vuelta)))}`)
@@ -1420,7 +1456,8 @@ export function avisosEdicion(reparto: Reparto, referencia: ViajeDia[], guardado
       const sale = t.desde - traslado.minutos
       const ant = r.tramos[i - 1]
       if (ant.desde != null && sale < ant.desde) out.push({ nivel: "ambar", camionId: c.id, texto: `${c.patente}: el cambio a ${nombre(t.plantId)} de las ${hora(sale)} no da el tiempo del traslado (${traslado.minutos} min) desde que llega a ${nombre(ant.plantId)} (${hora(ant.desde)}).` })
-      const pisa = mios.filter((v) => v.plantId === ant.plantId && v.inicioCarga < sale && v.vuelta > sale).sort((a, b) => b.vuelta - a.vuelta)[0]
+      // (un viaje que va directo desde la obra a la planta nueva y llega a tiempo no pisa el cambio)
+      const pisa = mios.filter((v) => v.plantId === ant.plantId && v.inicioCarga < sale && v.vuelta > sale && !(v.otraPlanta === t.plantId && v.vuelta <= t.desde! + 1e-6)).sort((a, b) => b.vuelta - a.vuelta)[0]
       if (pisa) {
         avisados.add(pisa)
         out.push({ nivel: "ambar", camionId: c.id, pedidoId: pisa.pedidoId, texto: `${c.patente} pasa a ${nombre(t.plantId)} a las ${hora(sale)} pero vuelve de ${obraDe(pisa.pedidoId)} ${hora(pisa.vuelta)}.` })
@@ -1682,18 +1719,20 @@ export type Opciones = {
  * esa planta, pero se evalúa el día entero. `ent` = la entrada del día; se arma con la configuración de `res` (o el
  * reparto de `ent`), sin volver a buscar la sugerencia.
  */
+/** Límites de la búsqueda del cartel de opciones (rendimiento) */
+export const REGLAS_OPCIONES = { horizonteMin: 6 * 60, candidatos: 3 }
+
 export function opcionesHora(ent: EntradaDia, res: ResultadoDia, vista: string | null): Opciones {
   const reglas = ent.reglas || REGLAS_REPARTO
   const base: EntradaDia = ent.reparto ? ent : { ...ent, config: res.config ?? { cruzar: false, arranques: Object.fromEntries(ent.camiones.map((c) => [c.id, c.amanece])) } }
+  // Solo se pasa la hora del pedido que se mueve (llegadaPedida ya trae el corrimiento de lo despachado)
   const armar = (llegadas: Record<string, number>) => armarDia({ ...base, llegadas })
   const ids = res.pedidos.map((r) => r.id)
   const de = (r: ResultadoDia, id: string) => r.pedidos.find((x) => x.id === id)
   const conPrioridad = res.pedidos.filter((r) => ent.prioridades?.[r.id]).map((r) => r.obra)
   const vacio = { otro: null, filas: [], niSolo: [], porPrio: false, conPrioridad }
   if (!ent.camiones.length) return { ...vacio, bien: false, sinCamiones: true }
-  // Hora pedida de cada pedido (los que tienen despachados o viajes fijos no se mueven)
-  const L0: Record<string, number> = {}
-  for (const r of res.pedidos) if (r.llegadaPedida != null) L0[r.id] = r.llegadaPedida
+  // Los que tienen despachados o viajes fijos no se mueven
   const movible = (r: ResultadoPedido) => !r.hechos && r.viajes.every((v) => !v.fijo) && r.llegadaPedida != null
   type St = { esp: number; tarde: number; corte: boolean; sin: boolean; n: number; primer: number | null; bomba: boolean; tol: number }
   const st = (r: ResultadoPedido | undefined): St => r
@@ -1727,12 +1766,14 @@ export function opcionesHora(ent: EntradaDia, res: ResultadoDia, vista: string |
   const porPrio = !cands.length && res.pedidos.length > 1
   if (porPrio) cands = [...enVista].sort((a, b) => (b.llegadaPedida ?? 0) - (a.llegadaPedida ?? 0))
   if (!cands.length) return { ...vacio, niSolo, porPrio, bien: false, sinCamiones: false }
-  const tope = (r: ResultadoPedido) => Math.min(r.corte ?? 24 * 60 - 15, 24 * 60 - 15)
+  // Para que el cartel no trabe la pantalla: se buscan horas hasta el corte, como mucho 6 h después de la pedida, y se
+  // prueban como mucho los 3 pedidos más perjudicados
+  const tope = (r: ResultadoPedido) => Math.min(r.corte ?? 24 * 60 - 15, 24 * 60 - 15, (r.llegadaPedida ?? 0) + REGLAS_OPCIONES.horizonteMin)
   let otro = cands[0], mejor: number | null = null, perfecta = false
-  for (const r of cands) {
+  for (const r of cands.slice(0, REGLAS_OPCIONES.candidatos)) {
     const L = r.llegadaPedida!
     for (let h = Math.floor(L / 15) * 15 + 15; h <= tope(r); h += 15) {
-      if (bien(armar({ ...L0, [r.id]: h }))) { otro = r; mejor = h; perfecta = true; break }
+      if (bien(armar({ [r.id]: h }))) { otro = r; mejor = h; perfecta = true; break }
     }
     if (perfecta) break
   }
@@ -1742,12 +1783,12 @@ export function opcionesHora(ent: EntradaDia, res: ResultadoDia, vista: string |
     const ini = aMin(reglas.primeraCarga) + 30
     for (let h = Math.max(ini, Math.round((pedida - 180) / 15) * 15); h <= tope(otro); h += 15) {
       if (h === pedida) continue
-      const pt = total(armar({ ...L0, [otro.id]: h }))
+      const pt = total(armar({ [otro.id]: h }))
       if (pt < pm - 1) { pm = pt; mejor = h }
     }
   }
   const filas: FilaOpcion[] = [{ id: otro.id, obra: otro.obra, hora: pedida, texto: "la hora pedida (así está)", pedidos: comoQueda(res), actual: true }]
-  if (mejor != null) filas.push({ id: otro.id, obra: otro.obra, hora: mejor, texto: perfecta ? "mejor hora: ningún pedido se perjudica" : "la que menos perjudica (ninguna deja a todos bien)", pedidos: comoQueda(armar({ ...L0, [otro.id]: mejor })), actual: false })
+  if (mejor != null) filas.push({ id: otro.id, obra: otro.obra, hora: mejor, texto: perfecta ? "mejor hora: ningún pedido se perjudica" : "la que menos perjudica (ninguna deja a todos bien)", pedidos: comoQueda(armar({ [otro.id]: mejor })), actual: false })
   return { otro: otro.id, filas, niSolo, porPrio, bien: false, sinCamiones: false, conPrioridad }
 }
 
