@@ -26,7 +26,7 @@ import {
   contarTraslados, textoNoche, trasladoDe, mismoReparto, guardarReparto, guardarTraslado, validarReparto, lineaTraslados,
   horaArgentina, estadoPedido, tiemposViaje, textoCamionDia, textoCamionCorto, origenesPorCamion, opcionesHora, minutosDeHora,
   volverASugerencia as volverASugerenciaFn, esFicticio, TEXTO_ESCENARIO, REGLAS_REPARTO, PERFIL_POR_DEFECTO,
-  type Reparto, type PerfilId, type Prioridad,
+  type Reparto, type PerfilId, type Prioridad, type Opciones,
 } from "@/lib/reparto"
 import { choquesDeCamion, claveViaje, m3ParaSugerir, textoChoque, textoDescargaObra, textoTiempos, tiemposDelPedido, type PedidoParaViajes } from "@/lib/viajes"
 import { cargarEmpresasBombeo, textoBomba, bombaSinEmpresa, type EmpresaBombeo } from "@/lib/maestros"
@@ -74,7 +74,8 @@ export function useRepartoDia({ dia, plants, activo }: { dia: Date; plants: Plan
   // Motor por viaje (spec 2026-12-16): tiempos del plan, prioridades y Alquilado no se guardan; el último ingreso sí (en la obra)
   const [perfil, setPerfilState] = useState<PerfilId>(PERFIL_POR_DEFECTO)
   const [prioridades, setPrioridades] = useState<Record<string, Prioridad>>({})
-  const [cortes, setCortes] = useState<Record<string, number | null>>({})
+  // Último ingreso cambiado, por obra (D7: es un dato de la obra; mueve el corte de todos sus pedidos)
+  const [cortesObra, setCortes] = useState<Record<string, number | null>>({})
   /** false = sin alquilado; null = en la planta que sugiera el reparto; id = en esa planta */
   const [alquilado, setAlquiladoState] = useState<string | null | false>(false)
   // Lo guardado manda (D11) hasta el primer toque: desde ahí se rearma en vivo
@@ -118,6 +119,12 @@ export function useRepartoDia({ dia, plants, activo }: { dia: Date; plants: Plan
 
   // Listo = ya se cargó este día (aunque esté recargando: se sigue con lo último hasta que llegue lo nuevo)
   const listo = activo && !!datos && datos.fecha === fechaDia && datos.plants.map((p) => p.id).join(",") === clavePlantas && datos.plantRows.length > 0
+  // El motor lo recibe por pedido: cada pedido de esa obra toma el corte cambiado
+  const cortes = useMemo(() => {
+    const out: Record<string, number | null> = {}
+    for (const p of datos?.pedidosHoy || []) { const o = p.construction_sites?.id; if (o && o in cortesObra) out[p.id] = cortesObra[o] }
+    return out
+  }, [datos, cortesObra])
   const opcionesVista = { ajustes, edicion, ruta, perfil, prioridades, cortes, rearmarPlan, ...(alquilado !== false ? { alquilado } : {}) }
   const vista = useMemo(() => (listo && datos ? armarVistaDia(datos, opcionesVista) : null), [listo, datos, ajustes, edicion, ruta, perfil, prioridades, cortes, rearmarPlan, alquilado]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -179,7 +186,9 @@ export function useRepartoDia({ dia, plants, activo }: { dia: Date; plants: Plan
     },
     /** Último ingreso de la obra del pedido (minutos; null = sin corte); `orig` = el de la obra (si vuelve a ese, no hay cambio) */
     setCorte: (pedidoId: string, min: number | null, orig: number | null) => {
-      setCortes((x) => { const out = { ...x }; if (min === orig) delete out[pedidoId]; else out[pedidoId] = min; return out })
+      const obra = datos?.pedidosHoy.find((p) => p.id === pedidoId)?.construction_sites?.id
+      if (!obra) return
+      setCortes((x) => { const out = { ...x }; if (min === orig) delete out[obra]; else out[obra] = min; return out })
       setRearmarPlan(true)
     },
     setAlquilado: (x: string | null | false) => { setAlquiladoState(x); setRearmarPlan(true) },
@@ -201,7 +210,7 @@ export function useRepartoDia({ dia, plants, activo }: { dia: Date; plants: Plan
       return out
     }) },
     /** Descarta el reparto editado, las horas, métodos y últimos ingresos sin guardar, las prioridades y el alquilado */
-    descartar: () => { setEdicion(null); setAjustes({}); setCortes({}); setPrioridades({}); setAlquiladoState(false); setRearmarPlan(false) },
+    descartar: () => { setEdicion(null); setAjustes({}); setCortes({}); setPrioridades({}); setAlquiladoState(false); setPerfilState(PERFIL_POR_DEFECTO); setRearmarPlan(false) },
     /** "Ordenar el día": relee pedidos y viajes, rearma todo y deja la sugerencia como reparto en edición (respeta horas y métodos sin guardar) */
     ordenarDia: async () => { await cargar(false); setRearmarPlan(true); setPedirSugerencia(true) },
   }
@@ -235,7 +244,7 @@ export function useRepartoDia({ dia, plants, activo }: { dia: Date; plants: Plan
     return { error: null, detalle }
   }
 
-  const nAjustes = { horas: Object.values(ajustes).filter((a) => a.hora).length, metodos: Object.values(ajustes).filter((a) => a.metodo).length, cortes: Object.keys(cortes).length }
+  const nAjustes = { horas: Object.values(ajustes).filter((a) => a.hora).length, metodos: Object.values(ajustes).filter((a) => a.metodo).length, cortes: Object.keys(cortesObra).length }
   return {
     vista, datos, fechaDia, ajustes, nAjustes, perfil, prioridades, cortes, alquilado, rearmarPlan,
     /** El día con otras opciones (por ejemplo, rearmando también los viajes ajustados a mano) */
@@ -308,10 +317,19 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
   const v = rep.vista
   // Opciones de hora (6.4): se evalúa el día entero y se ofrecen los pedidos de la vista. Se arma con la configuración de
   // la sugerencia (o el reparto vigente), sin volver a buscar.
-  const opciones = useMemo(() => {
-    if (!v || !v.resultado.pedidos.length || aplicada) return null
-    const ent = mismoReparto(v.vigente, v.sugerido) ? v.entrada : { ...v.entrada, reparto: v.vigente }
-    try { return opcionesHora(ent, v.resultado, vistaPlanta) } catch { return null }
+  // Se calcula después de pintar (con un respiro), para que el toque no se trabe; un toque nuevo cancela el anterior.
+  const [opciones, setOpciones] = useState<Opciones | null>(null)
+  const [calculandoOpciones, setCalculandoOpciones] = useState(false)
+  useEffect(() => {
+    setOpciones(null)
+    if (!v || !v.resultado.pedidos.length || aplicada) { setCalculandoOpciones(false); return }
+    setCalculandoOpciones(true)
+    const id = setTimeout(() => {
+      const ent = mismoReparto(v.vigente, v.sugerido) ? v.entrada : { ...v.entrada, reparto: v.vigente }
+      try { setOpciones(opcionesHora(ent, v.resultado, vistaPlanta)) } catch { setOpciones(null) }
+      setCalculandoOpciones(false)
+    }, 60)
+    return () => clearTimeout(id)
   }, [v, vistaPlanta, aplicada])
 
   if (!rep.activo) return null
@@ -363,6 +381,8 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
   // Avisos de edición por camión (van debajo de su fila)
   const avisosCamion = (id: string) => rep.avisos.filter((a) => a.camionId === id)
   const avisosDia = rep.avisos.filter((a) => !a.camionId)
+  // Para el cartel de Guardar y confirmar: los rojos del día y los pedidos sin camiones o con viajes sin armar
+  const avisosGuardar = [...rep.avisos.filter((a) => a.nivel === "rojo"), ...res.avisos.filter((a) => a.nivel === "rojo" && a.pedidoId)]
   // Carriles del gráfico: en la vista de una planta, los camiones que pasan por ella
   const pasaPor = (id: string) => {
     if (!vistaPlanta) return true
@@ -469,9 +489,9 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
       const r = await guardarPlanDia(sb, items, (id) => (id ? rep.patentes[id] || "" : ""), usuario)
       if (r.ok.length) hechos.push(`viajes de ${r.ok.join(", ")}`)
       fallas.push(...r.errores.map((e) => `${e} (viajes)`))
-      // Tiempos del plan y prioridades: no se guardan, quedan en Actividad
-      if (r.ok.length) await logActivity({ action: "editar", entity: "pedido", reference: `Plan del día ${tituloDia}`, details: textoPlanActividad(rep.perfil, rep.prioridades, (id) => rep.obraDe(id)) })
     }
+    // Tiempos del plan y prioridades: no se guardan, quedan en Actividad (aunque no se graben viajes)
+    await logActivity({ action: "editar", entity: "pedido", reference: `Plan del día ${tituloDia}`, details: textoPlanActividad(rep.perfil, rep.prioridades, (id) => rep.obraDe(id)) })
     // 5. Confirmar
     const aConfirmar = plan.confirmar.filter((x) => !caidos.has(x.id))
     if (aConfirmar.length) {
@@ -851,7 +871,7 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
 
         {/* Cartel de opciones (6.4) */}
         {!sinPedidos && (
-          <RepartoOpciones opciones={opciones} aplicada={aplicada} guardadoManda={guardadoManda}
+          <RepartoOpciones opciones={opciones} calculando={calculandoOpciones} aplicada={aplicada} guardadoManda={guardadoManda}
             comoQuedaAhora={res.pedidos.filter((x) => enVista(x.plantId)).map((x) => { const e = estadoPedido(x); return { id: x.id, obra: x.obra, fin: x.viajes.length ? x.medida.fin : null, estado: e.estado, texto: e.texto } })}
             puedeUsar={(id) => { const o = original(id); return !!o && ajustaPedido(o) }}
             onUsar={(id, h) => {
@@ -929,9 +949,9 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
               <AlertDialogTitle>{plan?.titulo}</AlertDialogTitle>
               <AlertDialogDescription asChild>
                 <div className="space-y-2 text-sm">
-                  {rep.avisos.filter((a) => a.nivel === "rojo").length > 0 && (
+                  {avisosGuardar.length > 0 && (
                     <div className="rounded border border-amber-300 bg-amber-50 dark:bg-amber-950/40 px-2 py-1 text-xs text-amber-900 dark:text-amber-100 space-y-0.5">
-                      {rep.avisos.filter((a) => a.nivel === "rojo").map((a, i) => <p key={i}>{a.texto}</p>)}
+                      {avisosGuardar.map((a, i) => <p key={i}>{a.texto}</p>)}
                       <p>Se puede guardar igual.</p>
                     </div>
                   )}

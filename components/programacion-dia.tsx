@@ -185,7 +185,8 @@ export function ProgramacionDia({ plants, fechaInicial }: { plants: Plant[]; /**
   useEffect(() => { cargarTiempos() }, [cargarTiempos])
   useEffect(() => { cargarEmpresasBombeo(createClient()).then(setEmpresasBombeo) }, [])
 
-  const tiemposCambiados = (Object.keys(ETIQUETAS) as (keyof Parametros)[]).filter((k) => JSON.stringify(prm[k] ?? null) !== JSON.stringify(prmGuardado[k] ?? null))
+  // En Ambas los tiempos de la planta no se ven: «Guardar traslado» guarda solo el traslado (no los de la planta oculta)
+  const tiemposCambiados = enAmbas ? [] : (Object.keys(ETIQUETAS) as (keyof Parametros)[]).filter((k) => JSON.stringify(prm[k] ?? null) !== JSON.stringify(prmGuardado[k] ?? null))
 
   async function guardarTiempos() {
     if (!editaTodo) return
