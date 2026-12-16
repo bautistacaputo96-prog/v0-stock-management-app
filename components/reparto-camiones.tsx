@@ -343,7 +343,8 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
     rep.nAjustes.cortes ? `${rep.nAjustes.cortes} ${rep.nAjustes.cortes === 1 ? "último ingreso" : "últimos ingresos"}` : "",
     rep.edicion ? "reparto" : "",
   ].filter(Boolean).join(", ")
-  const origenes = origenesPorCamion(vigente, v.sugerido)
+  // Sugerido o a mano por camión: lo guardado (D13) mientras no se edite; si no, contra la sugerencia
+  const origenes = { ...origenesPorCamion(vigente, v.sugerido), ...(!rep.edicion && rep.guardado?.reparto ? rep.guardado.origenes || {} : {}) }
   const tolerancia = v.plantas[0]?.prm.toleranciaMin ?? 15
   // Colores de los pedidos: por orden en la tabla (estable en el día)
   const ordenColor = [...v.filas.map((f) => f.id), ...v.pedidos.map((p) => p.id)].filter((x, i, a) => a.indexOf(x) === i)
@@ -908,7 +909,7 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
         {/* Gráfico por camión (6.5) */}
         <div className="space-y-1">
           <p className="text-xs text-muted-foreground">Rayado = carga en planta · oscuro = descarga en obra · gris punteado = traslado entre plantas · pasá el mouse (o tocá) un viaje para ver sus horarios.</p>
-          <RepartoGrafico carriles={carriles} viajes={res.viajes.filter((x) => carriles.some((c) => c.camionId === x.camionId))} traslados={res.traslados} arranques={arranques}
+          <RepartoGrafico carriles={carriles} viajes={res.viajes.filter((x) => carriles.some((c) => c.camionId === x.camionId))} traslados={res.traslados.map((t) => ({ ...t, aMano: origenes[t.camionId] === "a_mano" }))} arranques={arranques}
             vista={vistaPlanta} nombres={rep.nombres} estiloPlanta={estiloGrafico} colorPedido={colorPedido} obraDe={rep.obraDe} totalViajes={totalViajes}
             pedidosVisibles={pendientes.map((p) => p.id)} />
         </div>

@@ -49,7 +49,7 @@ export function RepartoGrafico({
 }: {
   carriles: CarrilGrafico[]
   viajes: ViajeDia[]
-  traslados: TrasladoCamion[]
+  traslados: (TrasladoCamion & { aMano?: boolean })[]
   /** Camiones que arrancan en otra planta que donde amanecieron: el traslado de las 06:00 */
   arranques: { camionId: string; de: string; a: string; sale: number; llega: number; aMano?: boolean }[]
   /** Planta de la vista (null = Ambas): lo de la otra va en gris */
