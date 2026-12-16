@@ -490,8 +490,11 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
       if (r.ok.length) hechos.push(`viajes de ${r.ok.join(", ")}`)
       fallas.push(...r.errores.map((e) => `${e} (viajes)`))
     }
-    // Tiempos del plan y prioridades: no se guardan, quedan en Actividad (aunque no se graben viajes)
-    await logActivity({ action: "editar", entity: "pedido", reference: `Plan del día ${tituloDia}`, details: textoPlanActividad(rep.perfil, rep.prioridades, (id) => rep.obraDe(id)) })
+    // Tiempos del plan y prioridades: no se guardan, quedan en Actividad si hay prioridades, el perfil no es el de
+    // siempre o se guardó algo (para no llenar la Actividad de líneas vacías)
+    if (Object.keys(rep.prioridades).length || rep.perfil !== PERFIL_POR_DEFECTO || hechos.length) {
+      await logActivity({ action: "editar", entity: "pedido", reference: `Plan del día ${tituloDia}`, details: textoPlanActividad(rep.perfil, rep.prioridades, (id) => rep.obraDe(id)) })
+    }
     // 5. Confirmar
     const aConfirmar = plan.confirmar.filter((x) => !caidos.has(x.id))
     if (aConfirmar.length) {

@@ -489,15 +489,19 @@ function armarCon(ent: EntradaDia, modo: { config: ConfigDia | null; reparto: Re
 
   // Un viaje guardado con vuelta directa (su hora_vuelta es la llegada a la otra planta, no hay columna que lo diga): se
   // reconoce porque la vuelta coincide con la ida real de la obra desde la otra planta × 0,87 y no con la propia
+  // Solo para los guardados sin despachar (la vuelta de un despachado es real) y si el viaje fijo siguiente del mismo
+  // camión es en esa otra planta (la misma condición con que el motor marca la vuelta directa)
   const vueltaPropiaFija = (v: ViajeDia): number => {
     const pr = porId.get(v.pedidoId)
-    if (!pr?.idaOtras) return v.vuelta
+    if (v.hecho || !pr?.idaOtras) return v.vuelta
+    const sig = fijosV.filter((x) => x.camionId === v.camionId && x.inicioCarga > v.inicioCarga).sort((a, b) => a.inicioCarga - b.inicioCarga)[0]
+    if (!sig || sig.plantId === v.plantId) return v.vuelta
     const dur = Math.round(v.vuelta - v.finDescarga)
     const viaje = viajeMinDe(pr.p)
     const propias = Object.values(reglas.perfiles).map((pf) => Math.round(viaje * reglas.vueltaFactor * pf.viajeF))
     if (propias.includes(dur)) return v.vuelta
     for (const [Y, ida] of Object.entries(pr.idaOtras)) {
-      if (Y === v.plantId || !(Number(ida) > 0) || Math.round(Number(ida) * reglas.vueltaFactor) !== dur) continue
+      if (Y !== sig.plantId || !(Number(ida) > 0) || Math.round(Number(ida) * reglas.vueltaFactor) !== dur) continue
       v.otraPlanta = Y
       return v.finDescarga + Math.round(viaje * reglas.vueltaFactor * perfil.viajeF)
     }
