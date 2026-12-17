@@ -815,16 +815,26 @@ function pedidoFijado(s: EstPed, ent: EntradaDia, perfil: Perfil, reglas: Reglas
  * [atraso ponderado, traslados] (antes, el de los pedidos con prioridad fuerte: no ceden camiones): (1) cada camión
  * donde amaneció, sin cruces; (2) lo mismo con cruces; (3) búsqueda del arranque: cada camión arrancando en la otra
  * planta (con el traslado de las 06:00), con y sin cruces, mientras baje. Sin fuertes, nunca es peor que (1).
+ * Ningún candidato deja a las bombas, sumadas, peor que en (1) (la bomba no espera por un traslado), salvo que mejore
+ * a un pedido con prioridad fuerte.
  */
 export function sugerirReparto(ent: EntradaDia): ResultadoDia {
   const reglas = ent.reglas || REGLAS_REPARTO
   const arr0: Record<string, string | null> = Object.fromEntries(ent.camiones.map((c) => [c.id, c.amanece]))
   const armar = (config: ConfigDia) => armarCon(ent, { config, reparto: null })
   // Prioridad fuerte = no cede camiones (D8): primero el atraso de los pedidos fuertes, después el costo del día
-  const nota = (r: ResultadoDia) => [Math.round(r.pedidos.filter((x) => x.prioridad === "fuerte").reduce((s, x) => s + pesoPedido(x, reglas), 0)), ...r.costo!]
-  const menor = (a: ResultadoDia, b: ResultadoDia) => menorNota(nota(a), nota(b))
+  const fuertes = (r: ResultadoDia) => Math.round(r.pedidos.filter((x) => x.prioridad === "fuerte").reduce((s, x) => s + pesoPedido(x, reglas), 0))
+  const nota = (r: ResultadoDia) => [fuertes(r), ...r.costo!]
   let mejor = armar({ cruzar: false, arranques: arr0 })
   if (ent.plantas.length < 2 || !ent.camiones.length) return mejor
+  // La bomba no espera por un traslado (decisión de Bautista, 16/12): un candidato que deja a las bombas, en conjunto,
+  // peor que «cada camión donde amaneció, sin cruces» no se toma, salvo que mejore a un pedido con prioridad fuerte.
+  // En conjunto y no de a una: si hay dos bombas, se puede mover un camión de una a la otra si la otra espera más.
+  const bombas = (r: ResultadoDia) => r.pedidos.filter((x) => x.conBomba).reduce((s, x) => s + pesoPedido(x, reglas), 0)
+  const base = mejor
+  const bombaBase = bombas(base)
+  const bombaOk = (r: ResultadoDia) => r === base || fuertes(r) < fuertes(base) || bombas(r) <= bombaBase + 0.5
+  const menor = (a: ResultadoDia, b: ResultadoDia) => bombaOk(a) && menorNota(nota(a), nota(b))
   const con = armar({ cruzar: true, arranques: arr0 })
   if (menor(con, mejor)) mejor = con
   if (ent.sinBusqueda) return mejor
