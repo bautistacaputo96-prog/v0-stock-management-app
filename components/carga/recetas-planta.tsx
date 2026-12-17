@@ -3,7 +3,8 @@
 /** Pestaña "Recetas de la planta": las 20 de Indumix contra nuestras fórmulas, el mapa de salidas y lo que no entra (6 y 7). */
 import { useCallback, useEffect, useState } from "react"
 import { useToast } from "@/hooks/use-toast"
-import { VERSION_SCRIPT, armarMarcador, baseMarcador, type ModoMarcador } from "@/lib/carga/indumix"
+import { createClient } from "@/lib/supabase/client"
+import { CAMPOS_RECETA, VERSION_SCRIPT, armarMarcador, baseMarcador, textoCambioReceta, type CampoReceta, type ModoMarcador } from "@/lib/carga/indumix"
 import { cn } from "@/lib/utils"
 import { controlReceta } from "@/lib/carga/receta"
 import type { Contexto, Puesto } from "@/lib/carga/datos"
@@ -33,6 +34,7 @@ export function RecetasPlanta({ ctx, formulas, puedeEditar, enPlanta, ultimaLect
   return (
     <div className="space-y-2">
       {real && puedeEditar && <PuentePlanta puestoId={ctx.puesto.id} vivo={vivo || null} />}
+      {real && <CambiosRecetas puestoId={ctx.puesto.id} salidas={ctx.salidas} />}
       <div className="d3c-card rounded-md border bg-card">
         <div className="flex flex-wrap items-center gap-2 border-b px-2.5 py-1">
           <h2 className="text-[13px] font-medium">Las {ctx.puesto.max_recetas} recetas de la planta · {ctx.puesto.nombre}</h2>
@@ -227,6 +229,89 @@ function PuentePlanta({ puestoId, vivo }: { puestoId: string; vivo: { vivo: Reco
       {verDiag && info?.ultimo_diagnostico && (
         <pre className="max-h-[260px] overflow-auto border-t px-2.5 py-1 text-[10.5px] leading-tight">{textoDiagnostico(info.ultimo_diagnostico.detalle)}</pre>
       )}
+    </div>
+  )
+}
+
+type EventoReceta = { id: string; at: string; detalle: { receta?: number; nombre?: string | null; estado?: string; cambios?: { campo: string; antes: unknown; despues: unknown }[] } | null }
+
+const diaLocal = (t: string | number | Date) => new Date(t).toLocaleDateString("en-CA")
+function tituloDia(dia: string): string {
+  const hoy = diaLocal(Date.now()), ayer = diaLocal(Date.now() - 86400_000)
+  if (dia === hoy) return "Hoy"
+  if (dia === ayer) return "Ayer"
+  return new Date(`${dia}T12:00:00`).toLocaleDateString("es-AR", { weekday: "short", day: "2-digit", month: "2-digit" })
+}
+
+/**
+ * «Cambios en las recetas de Indumix» (hoy y los últimos 7 días): lo que el puente vio cambiar en el editor de la
+ * pantalla RECETAS de Indumix (eventos `receta_editada` en cargas_eventos, sin carga). Indumix no dice quién edita.
+ */
+function CambiosRecetas({ puestoId, salidas }: { puestoId: string; salidas: Contexto["salidas"] }) {
+  const [eventos, setEventos] = useState<EventoReceta[] | null>(null)
+  const [error, setError] = useState(false)
+  const leer = useCallback(async () => {
+    const desde = new Date()
+    desde.setHours(0, 0, 0, 0)
+    desde.setDate(desde.getDate() - 7)
+    const { data, error: e } = await createClient().from("cargas_eventos").select("id, at, detalle")
+      .eq("puesto_id", puestoId).eq("tipo", "receta_editada").gte("at", desde.toISOString()).order("at", { ascending: false }).limit(300)
+    if (e) { setError(true); return }
+    setError(false)
+    setEventos((data || []) as EventoReceta[])
+  }, [puestoId])
+  useEffect(() => {
+    void leer()
+    const t = setInterval(() => void leer(), 60_000)
+    return () => clearInterval(t)
+  }, [leer])
+  const nombrePlanta = (campo: string) => {
+    const sal = (CAMPOS_RECETA as Record<string, { salida: string | null } | undefined>)[campo]?.salida
+    return sal ? salidas.find((x) => x.salida === sal)?.nombre_planta || null : null
+  }
+  const dias: [string, EventoReceta[]][] = []
+  for (const e of eventos || []) {
+    const d = diaLocal(e.at)
+    const ult = dias[dias.length - 1]
+    if (ult && ult[0] === d) ult[1].push(e)
+    else dias.push([d, [e]])
+  }
+  return (
+    <div className="d3c-card rounded-md border bg-card">
+      <div className="flex flex-wrap items-center gap-2 border-b px-2.5 py-1">
+        <h2 className="text-[13px] font-medium">Cambios en las recetas de Indumix</h2>
+        <span className="text-[11px] text-slate-500">hoy y últimos 7 días · editadas en la PC de la planta (Indumix no dice quién)</span>
+        <span className="flex-1" />
+        <Btn className="h-[22px] text-[11px]" onClick={() => void leer()}>Actualizar</Btn>
+      </div>
+      {error ? <div className="px-3 py-2 text-xs text-red-700">No se pudieron leer los cambios de las recetas.</div>
+        : eventos == null ? <div className="px-3 py-2 text-xs text-slate-500">Leyendo…</div>
+        : !eventos.length ? <div className="px-3 py-2 text-xs text-slate-500">Sin cambios vistos. El puente mira la pantalla RECETAS de Indumix mientras está abierto (desde la versión 2).</div>
+        : (
+          <div className="max-h-[280px] overflow-auto">
+            <table className="w-full border-collapse text-xs"><tbody>
+              {dias.map(([dia, evs]) => [
+                <tr key={dia}><td colSpan={4} className="border-b bg-muted/50 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">{tituloDia(dia)}</td></tr>,
+                ...evs.map((e) => {
+                  const d = e.detalle || {}
+                  const guardada = d.estado === "guardada"
+                  return (
+                    <tr key={e.id} className="align-top">
+                      <td className="whitespace-nowrap border-b px-1.5 py-0.5 tabular-nums">{hhmm(e.at)}</td>
+                      <td className="whitespace-nowrap border-b px-1.5 py-0.5">N° {d.receta ?? "?"}{d.nombre ? ` · ${d.nombre}` : ""}</td>
+                      <td className="border-b px-1.5 py-0.5">{(d.cambios || []).map((c) => <div key={c.campo}>{textoCambioReceta(c, nombrePlanta(c.campo as CampoReceta))}</div>)}</td>
+                      <td className="whitespace-nowrap border-b px-1.5 py-0.5">
+                        <Tag tono={guardada ? "ok" : "warn"} title={guardada ? "El puente vio el GUARDAR de Indumix con estos valores." : "Indumix guarda cada campo al instante, pero el puente no llegó a ver el GUARDAR (dura una décima de segundo): lo más probable es que haya quedado guardada."}>
+                          {guardada ? "guardada" : "sin confirmar si se guardó"}
+                        </Tag>
+                      </td>
+                    </tr>
+                  )
+                }),
+              ])}
+            </tbody></table>
+          </div>
+        )}
     </div>
   )
 }

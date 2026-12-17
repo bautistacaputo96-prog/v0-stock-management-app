@@ -5,9 +5,12 @@
  * Corre en una pestaña propia con el origen de Indumix (http://192.168.0.10), arrancado con el marcador «Puente
  * Rebucret» que se copia desde /carga › Recetas de la planta › Puente de la planta (fija este archivo con su huella).
  * Lee Indumix cada pocos segundos y sube al sistema el estado en vivo y las cargas que ve (por el contador).
+ * Desde la versión 2 también MIRA el editor de la pantalla RECETAS de Indumix (Receta.neReceta y Receta.Receta_Editar.*,
+ * solo leyendo) y avisa al sistema cuando alguien cambia una receta (evento `receta_editada`).
  *
  * Reglas (no se cambian sin una spec nueva):
  * - NO maneja la planta: no arranca, no para, no suspende, no agrega agua, no cambia la selección ni las recetas.
+ *   Las recetas solo se miran: el puente NUNCA escribe Receta.neReceta, Receta.beReceta ni Receta.Receta_Editar.*.
  * - La única escritura posible en Indumix es `Receta.neReporte` (1 a 10) para leer los reportes, y solo con la llave
  *   `lee_reportes` prendida en el sistema (apagada hasta confirmarlo en la planta y con el OK de Egacom). Siempre vuelve
  *   a dejar el valor que tenía.
@@ -18,7 +21,7 @@
 ;(function (raiz) {
   "use strict"
 
-  var VERSION = 1
+  var VERSION = 2
   var ORIGENES = ["http://192.168.0.10"]
   var CLAVE_CODIGO = "rebucret_puente_codigo"
   var CLAVE_COLA = "rebucret_puente_cola"
@@ -35,6 +38,19 @@
   }
   var NE_REPORTE = "Receta.neReporte"
   var PREFIJO_REPORTE = "Receta.Reporte_WEB."
+  // Editor de la pantalla RECETAS (captura del 04/11). SOLO SE LEEN. La receta abierta en el editor es neReceta (la
+  // escribe la pantalla de Indumix); @GV.nReceta es la elegida para CARGAR y no tiene nada que ver con editar.
+  var V_RECETA = { abierta: "Receta.neReceta", guardar: "Receta.beReceta" }
+  var MARCAS_RECETA = ["Receta.CopiaReceta", "Receta.PegaReceta", "Receta.ModifReceta", "Receta.CancelReceta"]
+  var PREFIJO_RECETA = "Receta.Receta_Editar."
+  // Campo → máximo aceptado (por m³; null = texto). Igual que CAMPOS_RECETA de lib/carga/indumix.ts (lo controla una prueba)
+  var CAMPOS_RECETA = [
+    ["Nombre", null], ["Arido1", 5000], ["Arido2", 5000], ["Arido3", 5000], ["Arido4", 5000], ["Cemento1", 2000], ["Cemento2", 2000],
+    ["Agua1", 1000], ["Aditivo1", 100000], ["Aditivo2", 100000], ["SecArido1", 99], ["SecArido2", 99], ["SecArido3", 99], ["SecArido4", 99], ["Habilitado", 1],
+  ]
+  var VARIABLES_RECETA = [V_RECETA.abierta, V_RECETA.guardar].concat(MARCAS_RECETA, CAMPOS_RECETA.map(function (c) { return PREFIJO_RECETA + c[0] }))
+  // Sin cambios nuevos durante este tiempo, lo editado se manda aunque la receta siga abierta en el editor
+  var QUIETO_RECETA_MS = 60000
 
   // ───────────────────────────── Funciones puras (se prueban) ─────────────────────────────
 
@@ -273,6 +289,98 @@
     return { tipo: "fin_sospechado", contador: a.contador, at: fin, fin_estimado: true, datos: datosDeFin(a, fin, "arranco_otra") }
   }
 
+  // ── Recetas editadas en la pantalla RECETAS de Indumix (solo mirar) ──
+
+  function memoRecetaVacio() {
+    return { n: null, base: null, actual: null, asentando: false, ultimo_cambio: null, guardado: null, marcas: [] }
+  }
+
+  /** Los campos del editor en nuestra forma: el nombre como texto (≤ 40), los números con coma o punto; fuera de rango → null. */
+  function valoresReceta(v) {
+    var out = {}
+    CAMPOS_RECETA.forEach(function (c) {
+      var crudo = v[PREFIJO_RECETA + c[0]]
+      if (c[1] == null) { out[c[0]] = crudo == null ? null : String(crudo).trim().slice(0, 40); return }
+      var s = crudo == null ? "" : String(crudo).trim().toLowerCase()
+      var n = s === "true" ? 1 : s === "false" ? 0 : numero(crudo)
+      out[c[0]] = n != null && n >= 0 && n <= c[1] ? n : null
+    })
+    return out
+  }
+
+  function mismosValores(a, b) {
+    if (!a || !b) return false
+    for (var i = 0; i < CAMPOS_RECETA.length; i++) if (a[CAMPOS_RECETA[i][0]] !== b[CAMPOS_RECETA[i][0]]) return false
+    return true
+  }
+
+  /** Lo editado desde que se abrió la receta (o desde el último aviso), como UN evento. null si no cambió nada. */
+  function cerrarReceta(m, por) {
+    if (m.n == null || !m.base || !m.actual || m.ultimo_cambio == null) return null
+    var cambios = []
+    CAMPOS_RECETA.forEach(function (c) {
+      var a = m.base[c[0]], d = m.actual[c[0]]
+      if (a !== d) cambios.push({ campo: c[0], antes: a, despues: d })
+    })
+    if (!cambios.length) return null // tocó y volvió a dejarla igual: nada que avisar
+    var datos = {
+      receta: m.n, nombre: m.actual.Nombre || m.base.Nombre || null,
+      // «guardada» solo si el puente VIO el pulso de GUARDAR (beReceta 1) con estos mismos valores; si no, no se sabe
+      estado: m.guardado && mismosValores(m.guardado, m.actual) ? "guardada" : "sin_confirmar",
+      por: por, cambios: cambios,
+    }
+    if (m.marcas.length) datos.marcas = m.marcas.join(",").slice(0, 80)
+    return { tipo: "receta_editada", contador: null, at: m.ultimo_cambio, datos: datos }
+  }
+
+  /**
+   * Mira el editor de recetas (solo lectura). `lectura` = {ok, valores} con VARIABLES_RECETA. Devuelve {memo, eventos}.
+   * - Primera lectura (o recarga del puente): foto de la receta abierta, sin eventos.
+   * - Cambia `Receta.neReceta` (se abrió otra receta en el editor): se manda lo que se haya cambiado en la anterior y se
+   *   saca la foto de la nueva. Si la lectura trae los valores de la anterior (el editor todavía no cargó la nueva), la
+   *   foto se vuelve a sacar en la lectura siguiente.
+   * - Cambian los valores con la misma receta abierta: se juntan; se manda UN evento al cambiar de receta o después de
+   *   QUIETO_RECETA_MS sin cambios nuevos.
+   * - `@GV.nReceta` (la receta elegida para cargar) no se mira acá: elegir una receta para cargar no es editarla.
+   */
+  function detectarReceta(memo, lectura, ahora) {
+    var m = copia(memo || memoRecetaVacio())
+    var ev = []
+    if (!lectura || !lectura.ok) return { memo: m, eventos: ev } // sin datos no se decide nada (la sesión sigue)
+    var v = lectura.valores || {}
+    var n = entero(v[V_RECETA.abierta])
+    if (n != null && (n < 1 || n > 20)) n = null
+    var vals = valoresReceta(v)
+    if (m.n == null) {
+      if (n != null) { m.n = n; m.base = vals; m.actual = vals }
+      return { memo: m, eventos: ev }
+    }
+    if (n !== m.n) {
+      var e = cerrarReceta(m, "cambio_de_receta")
+      if (e) ev.push(e)
+      var igualQueLaAnterior = mismosValores(vals, m.actual)
+      m = memoRecetaVacio()
+      if (n != null) { m.n = n; m.base = vals; m.actual = vals; m.asentando = igualQueLaAnterior }
+      return { memo: m, eventos: ev }
+    }
+    if (m.asentando) {
+      m.asentando = false
+      if (!mismosValores(vals, m.actual)) { m.base = vals; m.actual = vals; return { memo: m, eventos: ev } }
+    }
+    if (!mismosValores(vals, m.actual)) { m.actual = vals; m.ultimo_cambio = ahora }
+    MARCAS_RECETA.forEach(function (k) { var corto = k.split(".").pop(); if (entero(v[k]) === 1 && m.marcas.indexOf(corto) < 0) m.marcas.push(corto) })
+    if (entero(v[V_RECETA.guardar]) === 1) m.guardado = copia(m.actual)
+    if (m.ultimo_cambio != null && ahora - m.ultimo_cambio >= QUIETO_RECETA_MS) {
+      var q = cerrarReceta(m, "quieto")
+      if (q) ev.push(q)
+      m.base = m.actual
+      m.ultimo_cambio = null
+      m.guardado = null
+      m.marcas = []
+    }
+    return { memo: m, eventos: ev }
+  }
+
   // ── Cola sin internet (11) ──
 
   var DESCARTABLES = ["proceso", "pb_inicio", "pb_parada", "puente_arranco", "contador_salto", "suspendida", "reanudada"]
@@ -318,7 +426,8 @@
   var api = {
     VERSION: VERSION, V: V, armarPedido: armarPedido, parsearRespuesta: parsearRespuesta, escaparXml: escaparXml, decodificar: decodificar,
     escribirNeReporte: escribirNeReporte, detectar: detectar, memoVacio: memoVacio, textoPlanta: textoPlanta, numero: numero, encolar: encolar,
-    decidir: decidir, nuevoId: nuevoId,
+    decidir: decidir, nuevoId: nuevoId, detectarReceta: detectarReceta, memoRecetaVacio: memoRecetaVacio, VARIABLES_RECETA: VARIABLES_RECETA,
+    CAMPOS_RECETA: CAMPOS_RECETA, QUIETO_RECETA_MS: QUIETO_RECETA_MS,
   }
   if (typeof window === "undefined" || typeof document === "undefined") { raiz.PuenteRebucret = api; return }
 
@@ -389,7 +498,7 @@
     codigo: ls.leer(CLAVE_CODIGO), config: null, memo: null, frenado: null, pausado: false, otro: false,
     ultimoEnvio: null, ultimoEnvioOk: null, sinInternetDesde: null, esperaHasta: 0, backoff: 0, indumixOk: null, indumixDesde: null, indumixError: null,
     enviado: null, ultimoEnvioMs: 0, ocupado: false, diagnostico: false, ultimaPasada: 0, reportesVistos: [], reportePendiente: false, ultimoRepQuieto: 0,
-    descartados: 0,
+    descartados: 0, memoReceta: null,
   }
   try { var mm = JSON.parse(ls.leer(CLAVE_MEMO) || "null"); if (mm && mm.contador != null && Date.now() - mm.at < 7 * 86400000) S.memo = { contador: mm.contador, abierta: null, previos: null, ultima_buena: null, ultima_mala: null, quieto_ms: 0, estado: "desconocido" } } catch (e) { /* nada */ }
 
@@ -423,6 +532,7 @@
     if (!m || m.contador == null) segundo.textContent = "Indumix: leyendo…"
     else if (m.abierta) segundo.textContent = "Indumix: Cargando N° " + m.abierta.contador + (m.previos ? " · ciclo " + (m.previos[V.ciclo] || "?") + "/" + (m.previos[V.ciclos] || "?") : "") + (m.abierta.camion ? " · " + m.abierta.camion : "") + (m.abierta.observacion ? " · " + m.abierta.observacion : "")
     else segundo.textContent = "Indumix: Libre · contador " + m.contador
+    if (S.memoReceta && S.memoReceta.n != null) segundo.textContent += " · editor de recetas: N° " + S.memoReceta.n
     if (S.descartados) segundo.textContent += " · " + S.descartados + " avisos viejos descartados (cola llena)"
   }
 
@@ -528,7 +638,7 @@
           agregar({ id: nuevoId(rnd), clase: "evento", tipo: e.tipo, cuerpo: { tipo: e.tipo, at_pc: e.at != null ? new Date(e.at).toISOString() : null, contador: e.contador, fin_estimado: !!e.fin_estimado, datos: e.datos || {} } })
           if (e.tipo === "fin_sospechado" || e.tipo === "carga_terminada" || e.tipo === "carga_nueva" || e.tipo === "visto_tarde") S.reportePendiente = Math.max(Number(S.reportePendiente) || 0, 3)
         })
-        return enviarEstado(lectura, ahora)
+        return (lectura.ok ? mirarRecetas(ahora) : Promise.resolve()).then(function () { return enviarEstado(lectura, ahora) })
       })
       .then(function () { return subirReporte() })
       .then(function () { return pasadaDeReportes() })
@@ -536,11 +646,31 @@
       .then(function () { S.ocupado = false; pintar() })
   }
 
+  // Segunda lectura del tic, aparte de la del estado (si falla, el estado no se entera): el editor de recetas. SOLO LEE.
+  function mirarRecetas(ahora) {
+    return leerIndumix(VARIABLES_RECETA).then(function (v) { return { ok: true, valores: v } }, function () { return { ok: false } })
+      .then(function (l) {
+        var r = detectarReceta(S.memoReceta, l, ahora)
+        S.memoReceta = r.memo
+        r.eventos.forEach(function (e) {
+          agregar({ id: nuevoId(rnd), clase: "evento", tipo: e.tipo, cuerpo: { tipo: e.tipo, at_pc: new Date(e.at).toISOString(), contador: null, fin_estimado: false, datos: e.datos } })
+        })
+      })
+  }
+
   function enviarEstado(lectura, ahora) {
     if (S.pausado && Date.now() < S.esperaHasta) return Promise.resolve()
     if (Date.now() < S.esperaHasta) return Promise.resolve()
     var c = cola()
-    var evs = c.filter(function (x) { return x.clase === "evento" }).slice(0, 10)
+    // Hasta 10 eventos y ~5 KB por envío (el sistema acepta 8 KB en total; una receta editada pesa más que un aviso)
+    var evs = [], bytes = 0
+    c.filter(function (x) { return x.clase === "evento" }).some(function (x) {
+      var t = JSON.stringify(x.cuerpo).length
+      if (evs.length >= 10 || (evs.length && bytes + t > 5000)) return true
+      evs.push(x)
+      bytes += t
+      return false
+    })
     var valores = lectura.ok ? lectura.valores : {}
     var resumen = JSON.stringify(valores) + "|" + lectura.ok + "|" + (S.memo && S.memo.estado)
     var latido = ahora - S.ultimoEnvioMs >= 15000
@@ -681,7 +811,7 @@
     zonaDiag.style.display = ""
     while (zonaDiag.firstChild) zonaDiag.removeChild(zonaDiag.firstChild)
     var cfg = S.config || {}
-    var lista = [].concat(cfg.variables_estado || [], [NE_REPORTE], cfg.variables_reporte || [], cfg.candidatas || [])
+    var lista = [].concat(cfg.variables_estado || [], VARIABLES_RECETA, [NE_REPORTE], cfg.variables_reporte || [], cfg.candidatas || [])
     zonaDiag.appendChild(el("div", "font-weight:bold;margin-bottom:4px", "Diagnóstico (solo lee: una variable por pedido, cada 2 s)"))
     var ta = el("textarea", "width:100%;height:90px;font:11px monospace;box-sizing:border-box")
     ta.value = lista.join("\n")
