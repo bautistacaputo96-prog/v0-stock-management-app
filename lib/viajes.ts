@@ -294,7 +294,7 @@ export function choquesDeCamion(viajes: ViajeRow[]): Map<string, ChoqueCamion> {
   return out
 }
 
-/** "AF431GU todavía vuelve de Obra X a las 09:40" / "AF431GU tiene que cargar para Obra X a las 09:10" */
+/** "AA202BB todavía vuelve de Obra X a las 09:40" / "AA202BB tiene que cargar para Obra X a las 09:10" */
 export function textoChoque(ch: ChoqueCamion, patente: string, obra: string) {
   const hh = (iso: string) => hhAR(new Date(iso).getTime())
   return ch.otroAntes

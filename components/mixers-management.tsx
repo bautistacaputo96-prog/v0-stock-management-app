@@ -132,7 +132,7 @@ export function MixersManagement() {
     }
 
     // Aviso de patente repetida ignorando guiones, espacios y mayúsculas
-    // (evita cargar dos veces el mismo camión como "AF431GU" y "AF-431-GU").
+    // (evita cargar dos veces el mismo camión como "AA202BB" y "AA-202-BB").
     const patenteNorm = normalizarPatente(data.license_plate)
     const repetido = mixers.find(
       (m) => normalizarPatente(m.license_plate) === patenteNorm && m.id !== editingMixer?.id,

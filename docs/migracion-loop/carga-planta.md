@@ -137,7 +137,7 @@ La etapa del puesto se guarda en `puestos_carga.etapa` y solo la cambia alguien 
 
 ### 5.4 Cargar
 1. El plantista toca **Bocina**, si hace falta, y después **Cargar**.
-2. Se abre la confirmación: "**¿El camión AG083GT está abajo de la planta?**". Botón **"Sí, está abajo · mantener apretado"**.
+2. Se abre la confirmación: "**¿El camión AA303CC está abajo de la planta?**". Botón **"Sí, está abajo · mantener apretado"**.
 3. La página pide el permiso de arranque a la nube (3.2.3) y se lo pasa al puente.
 4. Los pasos que hace el puente, a la vista:
    1. baja la orden de la nube;
@@ -317,7 +317,7 @@ Alta: el puente muestra un código de 6 dígitos al instalarlo; alguien con `car
 `puesto_id`, `numero`, `formula_id` (nulo = libre), `tipo` ('fija' | 'rotativa'), `asignada_por`, `asignada_at`. PK `(puesto_id, numero)`, y único `(puesto_id, formula_id)`.
 
 **`cargas`**: una por carga, la pida el sistema o se haga desde Indumix.
-`id`, `puesto_id`, `plant_id`, `estado` ('pendiente' | 'bloqueada' | 'lista' | 'preparada' | 'en_curso' | 'suspendida' | 'terminada' | 'parada' | 'cancelada' | 'leida'), `origen` ('sistema' | 'indumix'), `viaje_id`, `pedido_id`, `dispatch_id` (único, nulo hasta cerrar), `payload_despacho` jsonb (lo de Entrega), `remito`, `remito_tipo`, `mixer_id`, `patente_planta` (lo que dice Indumix, "AG 083 GT"), `cliente_planta`, `observacion_planta`, `formula_id`, `receta_numero`, `receta_planta_id` (la versión con la que se cargó), `m3`, `ciclos`, `m3_ciclo`, `bloqueo` jsonb (motivos), `autorizacion` jsonb (quién, motivo, alerta), `camion_abajo_por`, `camion_abajo_at`, `arrancada_por`, `inicio_at` y `fin_at` (**hora del puente**), `inicio_plc` y `fin_plc` (texto crudo del PLC), `contador_planta` (el "Contador carga" de Indumix), `estado_auditoria` ('ok' | 'con_desvios' | 'revisada'), `revisada_por`, `revisada_at`, `nota`, `created_by`, `created_at`.
+`id`, `puesto_id`, `plant_id`, `estado` ('pendiente' | 'bloqueada' | 'lista' | 'preparada' | 'en_curso' | 'suspendida' | 'terminada' | 'parada' | 'cancelada' | 'leida'), `origen` ('sistema' | 'indumix'), `viaje_id`, `pedido_id`, `dispatch_id` (único, nulo hasta cerrar), `payload_despacho` jsonb (lo de Entrega), `remito`, `remito_tipo`, `mixer_id`, `patente_planta` (lo que dice Indumix, "AA 303 CC"), `cliente_planta`, `observacion_planta`, `formula_id`, `receta_numero`, `receta_planta_id` (la versión con la que se cargó), `m3`, `ciclos`, `m3_ciclo`, `bloqueo` jsonb (motivos), `autorizacion` jsonb (quién, motivo, alerta), `camion_abajo_por`, `camion_abajo_at`, `arrancada_por`, `inicio_at` y `fin_at` (**hora del puente**), `inicio_plc` y `fin_plc` (texto crudo del PLC), `contador_planta` (el "Contador carga" de Indumix), `estado_auditoria` ('ok' | 'con_desvios' | 'revisada'), `revisada_por`, `revisada_at`, `nota`, `created_by`, `created_at`.
 `dia_planta` (el día de Indumix, punto 10). Índice único `(puesto_id, dia_planta, contador_planta, inicio_plc)`: el mismo reporte leído dos veces no duplica la carga.
 
 **`cargas_materiales`**: teórico y real por material.
@@ -439,7 +439,7 @@ Pantalla `/carga › Auditoría`. Filtros: planta, puesto, período y "solo con 
 - **Unión carga ↔ remito**, en este orden:
   1. por id, cuando la carga salió del sistema (`cargas.dispatch_id`);
   2. por **remito en "Observación"**, comparando solo los dígitos ("0886" = "886");
-  3. por **camión + hora**: la patente de Indumix normalizada ("AG 083 GT" = "AG083GT") y la carga terminada hasta 30 min antes de la hora del remito.
+  3. por **camión + hora**: la patente de Indumix normalizada ("AA 303 CC" = "AA303CC") y la carga terminada hasta 30 min antes de la hora del remito.
 
   Lo que se une por 2 o 3 queda marcado "unido por remito" o "unido por camión y hora", y se puede deshacer a mano.
 - **Tabla doble:** a la izquierda, el **despacho** (remito, camión, hora, cliente y obra, fórmula, m³); a la derecha, la **carga** (N° de Indumix, inicio, m³, receta, origen). Al tocar una fila se ve el detalle material por material: fórmula, receta, teórico, real y diferencia.
@@ -535,7 +535,7 @@ Grabar por separado, con nombre:
 9. **Corte en medio del ciclo:** al volver, la pantalla muestra el estado real y no arranca nada sola. Los reportes pendientes se suben sin duplicarse.
 10. **Despacho y stock:** al terminar, el despacho queda creado con el remito, las probetas, el pedido y el viaje como en la fase 3, y `dispatch_materials` y `stock_movements` tienen los **kilos reales**. Sin `materiales_reales`, `registrar_despacho` hace exactamente lo de antes (probado en `BEGIN … ROLLBACK`).
 11. **Reloj:** con el PLC en 1970, todas las horas son las del puente, y un reporte leído después queda con hora estimada.
-12. **Auditoría:** con un juego de datos de prueba aparece al menos un caso de cada categoría (sin remito, sin carga, dif. volumen, desviación, receta distinta, desde Indumix), con los contadores correctos. Además, une "0886" con el remito 886 y "AG 083 GT" con AG083GT.
+12. **Auditoría:** con un juego de datos de prueba aparece al menos un caso de cada categoría (sin remito, sin carga, dif. volumen, desviación, receta distinta, desde Indumix), con los contadores correctos. Además, une "0886" con el remito 886 y "AA 303 CC" con AA303CC.
 13. **Prueba en vacío:** antes del primer uso real de las etapas B y C, al menos 5 cargas en vacío o de prueba con Bautista presente: Cargar, Suspender, Reanudar, PARAR en medio y Bocina. La lista queda firmada en este documento.
 14. **Nunca se escribe una receta en Indumix** (se revisa en el código del adaptador).
 
@@ -623,11 +623,11 @@ Se copian los tamaños, colores y estructura de `components/despacho/*` (rama de
 ┌ Despacho · Canning · Hoy · 12:15 · ● Puente · Indumix 5:17 → hora del puente ······· Recetas · Auditoría · Alertas · ☀ ┐
 │ Programado 76,5 · Despachado 46,5 · Falta 30 · Viajes 16 de 24 · Cargas en cola 1 · ⚠ 3 muestras cada 50 m³        │
 ├─ Viajes ─────────────────┬─ Camiones ──────────┬─ [Carga ●] Pedidos ────────────────────────────────────────────┤
-│ 12:10 13/16 Santa Clara… │ AG083GT Cargando    │ AF431GU  R 888  Pavimentos del Sur · Barrio Las Acacias       │
-│   H30-612-15 B  receta ✕ │ AF431GU En carga    │ ✓ NP 0001-00000817  ✓ Receta 1  ✓ Agua  ✓ Tolva 4  ✓ Puente   │
-│ 12:20 2/3 Las Acacias…   │ AE402HE Yendo       │ [EN CICLO] Ciclo 1/3 · 1,50 m³ · pesando · 0:42 / 1:48         │
-│ 12:50 1/1 Lote 23 sin NP │ CRN449  En obra     │ T1 T2 T3 T4 | R1 R2 | Ad1 Ad2 | Agua   (nivel, H%, R/O)        │
-│ …                        │ LES431  Taller      │ Bal. áridos · Bal. cemento · Bal. aditivo · Agua               │
+│ 12:10 13/16 Santa Clara… │ AA303CC Cargando    │ AA202BB  R 888  Pavimentos del Sur · Barrio Las Acacias       │
+│   H30-612-15 B  receta ✕ │ AA202BB En carga    │ ✓ NP 0001-00000817  ✓ Receta 1  ✓ Agua  ✓ Tolva 4  ✓ Puente   │
+│ 12:20 2/3 Las Acacias…   │ AA101AA Yendo       │ [EN CICLO] Ciclo 1/3 · 1,50 m³ · pesando · 0:42 / 1:48         │
+│ 12:50 1/1 Lote 23 sin NP │ ABC101  En obra     │ T1 T2 T3 T4 | R1 R2 | Ad1 Ad2 | Agua   (nivel, H%, R/O)        │
+│ …                        │ ABC202  Taller      │ Bal. áridos · Bal. cemento · Bal. aditivo · Agua               │
 │                          │                     │ Cinta ═══════ camión: trompo 0,8 de 4,5 m³                      │
 │                          │                     │ [Suspender] [Bocina]                                [ PARAR ]  │
 └──────────────────────────┴─────────────────────┴────────────────────────────────────────────────────────────────┘
@@ -914,7 +914,7 @@ Hay tres cortes distintos:
 1. **¿Se puede despachar un viaje cuya receta frena la carga?** Recomiendo **sí, con confirmación** ("queda frenada en la planta"), como en la maqueta. En la planta se resuelve rápido con la ficha, y bloquear el despacho obligaría a resolver todo desde la oficina. La otra opción es bloquear el despacho hasta que se resuelva.
 2. **¿Arranque sin internet con el PIN del plantista?** Recomiendo **sí**, solo para las órdenes que ya bajaron y con la receta controlada contra lo guardado. Si no, un corte de internet obliga a cargar a mano en Indumix.
 3. **¿Aviso por mucha agua extra?** Recomiendo un aviso (no bloqueo) cuando se pasan **15 L/m³**, o cuando se agrega agua después de terminar la carga en una fórmula con agua distinta. Que lo vea el laboratorio.
-4. **¿El indicador de carga en la tarjeta del camión alcanza**, o también se quiere una franja chica arriba del despacho ("Cargando AG083GT · ciclo 1/2")? Recomiendo **solo la tarjeta**, que es lo que pidió.
+4. **¿El indicador de carga en la tarjeta del camión alcanza**, o también se quiere una franja chica arriba del despacho ("Cargando AA303CC · ciclo 1/2")? Recomiendo **solo la tarjeta**, que es lo que pidió.
 5. **"Generar NP" en Programación:** ¿quiénes? Recomiendo los de `programacion.cargar` menos los plantistas, hasta que Bautista diga lo contrario. Hoy Titan tiene ese permiso, así que hay que separarlo, por ejemplo con `programacion.editar`, o un permiso propio "Zomatik · generar NP".
 
 ## 20. Respuestas de Bautista (21/10/2026, 3) — mandan sobre lo anterior

@@ -105,7 +105,7 @@ export async function vistaParaResumen(sb: Sb, fecha: string): Promise<VistaDia>
 // ---------------------------------------------------------------------------
 // Armar y mandar
 // ---------------------------------------------------------------------------
-/** "Conviene pasar esta noche: AE402HE a Canning (mañana Canning arranca con 3)." (de dondeDuermen de hoy) */
+/** "Conviene pasar esta noche: AA101AA a Canning (mañana Canning arranca con 3)." (de dondeDuermen de hoy) */
 async function convieneDeHoy(sb: Sb, fecha: string): Promise<string | null> {
   try {
     const datos = await leerDatosDia(sb, sumarDias(fecha, -1), await plantasDe(sb))

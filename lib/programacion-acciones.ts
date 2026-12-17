@@ -8,7 +8,7 @@
  */
 import { logActivity } from "@/lib/activity-log"
 import { guardarViajes, type ViajeRow } from "@/lib/viajes"
-import { mismoReparto, horaArgentina, type Reparto } from "@/lib/reparto"
+import { mismoReparto, horaArgentina, REGLAS_REPARTO, type Reparto, type OrigenReparto, type PerfilId, type Prioridad } from "@/lib/reparto"
 
 const MIN = 60_000
 /** "HH:MM" de una hora ISO, en hora de Argentina */
@@ -29,7 +29,7 @@ export type PedidoAccion = {
   confirmado_at?: string | null
   suspendido_at?: string | null
   created_by?: string | null
-  construction_sites?: { name?: string | null; travel_time_minutes?: number | null } | null
+  construction_sites?: { id?: string; name?: string | null; travel_time_minutes?: number | null; reception_hours_end?: string | null } | null
 }
 
 /**
@@ -116,6 +116,28 @@ export async function guardarPlanDia(
   return { ok, errores }
 }
 
+/**
+ * Último ingreso de la obra (construction_sites.reception_hours_end, D7), con Actividad en la obra:
+ * «Recibe hasta: 18:00 → 15:00 (desde Programación)». `hasta` null = sin corte.
+ */
+export async function guardarCorteObra(sb: any, obra: { id: string; nombre: string; plantId?: string | null }, antes: string | null, hasta: string | null): Promise<{ error: string | null }> {
+  const { error } = await sb.from("construction_sites").update({ reception_hours_end: hasta }).eq("id", obra.id)
+  if (error) return { error: error.message || "No se pudo guardar el último ingreso" }
+  await logActivity({ action: "editar", entity: "obra", entityId: obra.id, reference: obra.nombre, plantId: obra.plantId ?? null, details: { "Recibe hasta": `${antes || "sin corte"} → ${hasta || "sin corte"} (desde Programación)` } })
+  return { error: null }
+}
+
+/** «Tiempos: Recomendados · prioridad fuerte: obra A · prioridad: obra B» (la Actividad del guardado; no se guardan) */
+export function textoPlanActividad(perfil: PerfilId, prioridades: Record<string, Prioridad>, nombre: (pedidoId: string) => string): Record<string, string> {
+  const fuertes = Object.entries(prioridades).filter(([, x]) => x === "fuerte").map(([id]) => nombre(id))
+  const normales = Object.entries(prioridades).filter(([, x]) => x === "normal").map(([id]) => nombre(id))
+  return {
+    Tiempos: REGLAS_REPARTO.perfiles[perfil]?.nombre || perfil,
+    ...(fuertes.length ? { "Prioridad fuerte": lista(fuertes) } : {}),
+    ...(normales.length ? { Prioridad: lista(normales) } : {}),
+  }
+}
+
 /** El 👍 del día anterior (o quitarlo), con Actividad. */
 export async function confirmarPedidos(sb: any, pedidos: PedidoAccion[], usuario: string, confirmar = true): Promise<{ ok: { id: string; cambios: Record<string, unknown> }[]; errores: string[] }> {
   const ok: { id: string; cambios: Record<string, unknown> }[] = [], errores: string[] = []
@@ -137,8 +159,10 @@ export type AjustesPedidos = Record<string, { hora?: string; metodo?: "bomba" | 
 export type PlanGuardar = {
   horas: { pedido: PedidoAccion; hora: string }[]
   metodos: { pedido: PedidoAccion; metodo: "bomba" | "directo" }[]
-  /** null = el reparto no cambió (o la tabla todavía no existe) */
-  reparto: { reparto: Reparto; origen: "sugerido" | "a_mano" } | null
+  /** null = el reparto no cambió (o la tabla todavía no existe). origen: uno para todos o por camión (D13) */
+  reparto: { reparto: Reparto; origen: OrigenReparto | Record<string, OrigenReparto> } | null
+  /** Último ingreso cambiado en la pantalla (va a la obra) */
+  cortes: { obra: { id: string; nombre: string; plantId: string }; antes: string | null; hasta: string | null }[]
   viajes: { pedido: { id: string; plant_id: string; nombre: string }; existentes: ViajeRow[]; nuevos: ViajeRow[] }[]
   confirmar: PedidoAccion[]
   /** Pedidos con viajes ajustados a mano (gerenciador): se dejan como están salvo que se pida rearmarlos */
@@ -165,8 +189,10 @@ export function planGuardarYConfirmar(args: {
   vigente: Reparto | null
   guardado: Reparto | null
   repartoDisponible: boolean
-  origen: "sugerido" | "a_mano"
+  origen: OrigenReparto | Record<string, OrigenReparto>
   puedeAjustar: (p: PedidoAccion) => boolean
+  /** Último ingreso cambiado por pedido (minutos; null = sin corte), con la obra del pedido */
+  cortes?: Record<string, number | null>
   /** Pedidos con viajes ajustados a mano (gerenciador) */
   manuales?: string[]
   /** El tilde del cartel: rearmar también los ajustados a mano (`resultado` tiene que venir rearmándolos) */
@@ -187,17 +213,29 @@ export function planGuardarYConfirmar(args: {
     if (mismosViajes(existentes.filter((v) => v.estado === "planificado"), r.filas)) return []
     return [{ pedido: { id: p.id, plant_id: p.plant_id, nombre: p.nombre }, existentes, nuevos: r.filas }]
   })
+  // Último ingreso: uno por obra (si dos pedidos son de la misma obra, el primero)
+  const cortes: PlanGuardar["cortes"] = []
+  for (const [id, min] of Object.entries(args.cortes || {})) {
+    const p = pedidos.find((x) => x.id === id)
+    const obraId = p?.construction_sites?.id
+    if (!p || !obraId || cortes.some((c) => c.obra.id === obraId) || !args.puedeAjustar(p)) continue
+    const antes = p.construction_sites?.reception_hours_end ? p.construction_sites.reception_hours_end.slice(0, 5) : null
+    const hasta = min == null ? null : `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(Math.round(min % 60)).padStart(2, "0")}`
+    if (antes === hasta) continue
+    cortes.push({ obra: { id: obraId, nombre: p.construction_sites?.name || p.nombre, plantId: p.plant_id }, antes, hasta })
+  }
   const confirmar = pedidos.filter((p) => !p.confirmado_at && !p.suspendido_at && p.status !== "completed" && p.status !== "cancelled" && args.puedeAjustar(p))
   const partes: string[] = []
   if (horas.length || metodos.length) partes.push(`${[horas.length ? `${horas.length} ${horas.length === 1 ? "hora" : "horas"}` : "", metodos.length ? `${metodos.length} ${metodos.length === 1 ? "método" : "métodos"}` : ""].filter(Boolean).join(" y ")} cambiados`)
   if (reparto) partes.push("el reparto de las dos plantas")
+  if (cortes.length) partes.push(`el último ingreso de ${cortes.length === 1 ? cortes[0].obra.nombre : `${cortes.length} obras`}`)
   if (viajes.length) partes.push(`los viajes de ${viajes.length} ${viajes.length === 1 ? "pedido" : "pedidos"}`)
   const conf = confirmar.length ? `se ${confirmar.length === 1 ? "confirma 1" : `confirman ${confirmar.length}`} (${lista(confirmar.map((p) => p.nombre))})` : ""
   const texto = partes.length
     ? `Se guarda ${lista(partes)}${conf ? ` y ${conf}` : ""}.`
     : conf ? `${conf.charAt(0).toUpperCase()}${conf.slice(1)}.` : "No hay nada para guardar ni confirmar."
   return {
-    horas, metodos, reparto, viajes, confirmar, titulo: `Guardar y confirmar el ${args.tituloDia}.`, texto,
+    horas, metodos, reparto, cortes, viajes, confirmar, titulo: `Guardar y confirmar el ${args.tituloDia}.`, texto,
     manuales: pedidos.filter((p) => manuales.has(p.id)).map((p) => ({ id: p.id, nombre: p.nombre })),
   }
 }

@@ -58,7 +58,7 @@ export function AddMixerDialog({ plantId, trigger, onMixerAdded }: AddMixerDialo
       const patenteNorm = normalizarPatente(patente)
 
       // Aviso de duplicado ignorando guiones, espacios y mayúsculas
-      // (así "AF-431-GU" reconoce al "AF431GU" ya cargado).
+      // (así "AA-202-BB" reconoce al "AA202BB" ya cargado).
       const { data: existentes } = await supabase.from("mixers").select("id, license_plate")
       const yaExiste = (existentes || []).find(
         (m: { license_plate: string }) => normalizarPatente(m.license_plate) === patenteNorm,

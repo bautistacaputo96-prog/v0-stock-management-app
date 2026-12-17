@@ -48,7 +48,7 @@ Todo detrás del interruptor `ve_funciones_nuevas` (como las fases 2 y 3). Sin e
 |---|---|---|
 | **1. Reparto sugerido y editable** | Migración; `lib/reparto.ts`; bloque "Camiones por planta" en la vista Día (sugerencia con el porqué, edición, guardar); traslado como parámetro en "Tiempos y camiones"; "Ordenar el día" y el gráfico de demanda con el reparto; dónde duermen; avisos por pedido en el bloque. | L |
 | **2. Cronograma con N camiones en "Armar viajes"** | En el gerenciador: "Tenés 3 camiones asignados para este pedido", sacar o cambiar camiones y recalcular carga, llegada y fin de cada viaje; avisos del pedido. | M |
-| **3. Avisos en el despacho** | En `/plantista` (pantalla de tres columnas): "AG083GT pasa a Canning 11:05", a qué planta pertenece cada camión ahora, ver y editar el reparto desde ahí, "Sugerir de nuevo desde ahora" con lo ya despachado fijo. | M |
+| **3. Avisos en el despacho** | En `/plantista` (pantalla de tres columnas): "AA303CC pasa a Canning 11:05", a qué planta pertenece cada camión ahora, ver y editar el reparto desde ahí, "Sugerir de nuevo desde ahora" con lo ya despachado fijo. | M |
 
 Se programan en ese orden; cada una se ve en el preview antes de seguir.
 
@@ -59,7 +59,7 @@ Se programan en ese orden; cada una se ve en el preview antes de seguir.
   camión en dos lugares, lo marca el aviso de choques que ya existe.
 - No se rearman solos los viajes guardados al cambiar el reparto: se rearman con "Ordenar el día" o el gerenciador,
   como hoy.
-- Bombas (son de terceros), choferes, m³ por camión distintos por camión (LES431 de 10 m³ sigue llevando los m³
+- Bombas (son de terceros), choferes, m³ por camión distintos por camión (ABC202 de 10 m³ sigue llevando los m³
   por camión del pedido), multipunto, recálculo automático en vivo con el GPS (la fase 3 tiene un botón, no un
   proceso solo).
 - Medir el traslado con el GPS: hoy la reconstrucción no guarda los traslados directos. Queda anotado para la 4a.
@@ -133,7 +133,7 @@ cada traslado gasta. Las **franjas** se cortan en cada traslado: *"07:00 a 11:05
 siguiente ya tiene pedidos cargados, se corre el paso 1 y 2 de ese día solo para ver **cuántos camiones necesita
 cada planta para arrancar** (los que la sugerencia del día siguiente usa antes de las 10:00). Si a una planta le
 faltan y a la otra le sobran, se sugiere pasar los que sobran **esa noche** (cuenta 1 traslado de noche cada uno:
-es el mismo gasto que pasarlo a la mañana, pero arranca a horario). Textos: *"AG083GT: se queda en Canning (mañana
+es el mismo gasto que pasarlo a la mañana, pero arranca a horario). Textos: *"AA303CC: se queda en Canning (mañana
 Canning arranca con 3)"*, *"Mañana todavía no tiene pedidos: cada camión queda donde termina."*
 
 **Contador de traslados** (siempre a la vista): *"Traslados: 1 en el día · 0 a la noche · ≈ 42 km · 17 L"* (km y
@@ -154,9 +154,9 @@ Va arriba del gráfico de demanda, con el distintivo "Nuevo · en prueba" y (?) 
 Muestra **las dos plantas** aunque la vista Día esté en una (los camiones son compartidos).
 
 Arriba, el resumen:
-- "**07:00 a 11:05** · Hudson 3 (AE402HE, AF431GU, AG083GT) · Canning 2 (CRN449, LES431)"
-- "**11:05** · AG083GT pasa de Hudson a Canning (llega 11:55)"
-- "**Desde 11:55** · Canning 3 (CRN449, LES431, AG083GT) · Hudson 2 libres (AE402HE vuelve 11:52, AF431GU 12:37)"
+- "**07:00 a 11:05** · Hudson 3 (AA101AA, AA202BB, AA303CC) · Canning 2 (ABC101, ABC202)"
+- "**11:05** · AA303CC pasa de Hudson a Canning (llega 11:55)"
+- "**Desde 11:55** · Canning 3 (ABC101, ABC202, AA303CC) · Hudson 2 libres (AA101AA vuelve 11:52, AA202BB 12:37)"
 - "**Traslados: 1** en el día · 0 a la noche"
 - "**A la noche:** quedan 3 en Canning y 2 en Hudson"
 
@@ -177,8 +177,8 @@ las dos plantas"). Mientras se edita, las líneas de cada pedido se recalculan e
 Avisos del bloque (fase 1, los del punto 4 del pedido):
 - "La bomba de X va a esperar: hacen falta 4 camiones y a esa hora hay 3."
 - "X termina 12:05 en vez de 10:15." / "X termina 18:03, después del fin de jornada (18:00)."
-- "X se superpone con Y: AF431GU tendría que cargar para Y a las 12:15 y vuelve de X 12:37."
-- "AG083GT pasa a Canning a las 11:05 pero vuelve de Greenville 11:52." (cambio a mano imposible)
+- "X se superpone con Y: AA202BB tendría que cargar para Y a las 12:15 y vuelve de X 12:37."
+- "AA303CC pasa a Canning a las 11:05 pero vuelve de Greenville 11:52." (cambio a mano imposible)
 - "Traslado a confirmar: cargalo en Tiempos y camiones."
 
 Otros cambios en la vista Día (con el interruptor):
@@ -191,7 +191,7 @@ Otros cambios en la vista Día (con el interruptor):
 
 ### 4.2 Fase 2 — "Armar viajes" (gerenciador)
 Arriba del Gantt:
-- "**Tenés 3 camiones asignados para este pedido:** [CRN449] [LES431] [AG083GT]". Por defecto: los camiones de los
+- "**Tenés 3 camiones asignados para este pedido:** [ABC101] [ABC202] [AA303CC]". Por defecto: los camiones de los
   viajes pendientes guardados; si no tiene, los que eligió la sugerencia para este pedido.
 - Cada camión es un botón que se saca o se pone. Se ofrecen solo los que el reparto tiene en esta planta en ese
   horario; los otros aparecen apagados con "en Hudson hasta 11:55". Debajo: "Para usar otro camión, cambialo en
@@ -203,8 +203,8 @@ Arriba del Gantt:
 
 ### 4.3 Fase 3 — Despacho diario (tres columnas)
 - Columna Camiones: en la tarjeta, "Hoy: Hudson → Canning 11:55"; ordena primero los del reparto de esta planta.
-- Aviso arriba de la columna, 30 min antes: "**11:05 · AG083GT pasa a Canning** (reparto del día)". En la otra
-  planta: "AG083GT llega de Hudson ~11:55".
+- Aviso arriba de la columna, 30 min antes: "**11:05 · AA303CC pasa a Canning** (reparto del día)". En la otra
+  planta: "AA303CC llega de Hudson ~11:55".
 - `camionPropuesto()` prefiere un camión del reparto de esta planta.
 - Botón "Camiones por planta" (mismo componente que 4.1) y **"Sugerir de nuevo desde ahora"**: lo despachado queda
   fijo y se resugiere el resto del día; no se guarda solo.
@@ -242,7 +242,7 @@ La migración la crea **vacía**, salvo que Bautista dé el número (pregunta 1)
 `guardar_viajes_pedido` (SECURITY DEFINER, `search_path`, hora de Argentina, GRANT EXECUTE a anon y authenticated).
 Bloquea la fecha (`pg_advisory_xact_lock`), valida (camión activo, plantas que existen, horas `HH:MM` crecientes,
 dos tramos seguidos de distinta planta), reemplaza todas las filas de esa fecha (todo o nada) y deja una línea en
-`activity_log` (entity `reparto`, reference la fecha, detalle por camión: "AG083GT: Hudson → Canning 11:55",
+`activity_log` (entity `reparto`, reference la fecha, detalle por camión: "AA303CC: Hudson → Canning 11:55",
 "Traslados: 1"). Los avisos (camión que no llega, traslado corto) son de la pantalla, no frenan.
 
 **Qué pasa con lo cargado:** nada. Ningún pedido, viaje, despacho ni camión cambia. Los días sin reparto se
@@ -299,7 +299,7 @@ Hasta la 0c-2 el permiso se controla en la pantalla, como el resto.
 - Canning: carga 15, espera 10, lavado 0, directo 30 y bomba 38 por 8 m³, jornada 07:00–18:00, 1 boca.
 - Hudson: carga 10, espera 22, lavado 0, directo 43, **bomba 45** por 8 m³ (a mano), 1 boca.
 - Ida 30 min a las tres obras. Traslado 50 min. 8 m³ por camión.
-- Durmieron: CRN449 y LES431 en Canning; AE402HE, AF431GU y AG083GT en Hudson.
+- Durmieron: ABC101 y ABC202 en Canning; AA101AA, AA202BB y AA303CC en Hudson.
 - Pedidos: Santa Rita (Canning, 40 m³, directo, llega 07:45 = sale 07:15); Greenville (Hudson, 40 m³, bomba,
   llega 08:20 = sale 07:50); Pampero (Canning, 60 m³, bomba, llega 13:00 = sale 12:30).
 
@@ -308,25 +308,25 @@ Hasta la 0c-2 el permiso se controla en la pantalla, como el resto.
    necesita 4 (con 3 hay cortes de 25 min).
 2. **Paso 3:** Santa Rita queda con 2 y Greenville con 3. El cartel dice "Santa Rita · directo · 2 camiones (hacían
    falta 4): termina 12:05 en vez de 10:15, con 2 cortes de 55 min. Los otros están con la bomba de Greenville".
-3. **Reparto:** "07:00 a 11:05 · Hudson 3 (AE402HE, AF431GU, AG083GT) · Canning 2 (CRN449, LES431)"; "11:05 ·
-   AG083GT pasa de Hudson a Canning (llega 11:55)"; "Desde 11:55 · Canning 3 · Hudson 2 libres". **Traslados: 1.**
+3. **Reparto:** "07:00 a 11:05 · Hudson 3 (AA101AA, AA202BB, AA303CC) · Canning 2 (ABC101, ABC202)"; "11:05 ·
+   AA303CC pasa de Hudson a Canning (llega 11:55)"; "Desde 11:55 · Canning 3 · Hudson 2 libres". **Traslados: 1.**
    Pampero dice "3 camiones: alcanzan … Con 4 termina 17:45 pero suma un traslado". (La idea de Bautista, "desde
    11:30 Canning 5", gasta 3 traslados; con estas reglas alcanzan 3 camiones y 1 traslado.)
-4. **Cronograma de Pampero** con CRN449, LES431 y AG083GT: cargas 12:15, 12:53, 13:31, 14:18, 14:56, 15:34, 16:21,
+4. **Cronograma de Pampero** con ABC101, ABC202 y AA303CC: cargas 12:15, 12:53, 13:31, 14:18, 14:56, 15:34, 16:21,
    16:59; ningún camión en dos viajes a la vez; ninguna carga se pisa con otra en la boca de Canning.
 5. **Dónde duermen:** sin pedidos el 06/11 → "cada camión queda donde termina", 0 traslados de noche (3 en Canning,
    2 en Hudson). Con un pedido de prueba el 06/11 en Canning que pide 5 camiones a las 07:00 → sugiere pasar
-   AE402HE y AF431GU a Canning esa noche y dice "Traslados: 1 en el día · 2 a la noche".
-6. **Editar:** pasar AE402HE a Canning desde 12:52 y guardar → `reparto_camiones` del 05/11 tiene 5 filas,
+   AA101AA y AA202BB a Canning esa noche y dice "Traslados: 1 en el día · 2 a la noche".
+6. **Editar:** pasar AA101AA a Canning desde 12:52 y guardar → `reparto_camiones` del 05/11 tiene 5 filas,
    `origen = a_mano`, Actividad con el cambio; el contador dice "Traslados: 2"; al recargar en otra computadora se
    ve igual. "Usar la sugerencia" lo vuelve al de 3.
-7. **Edición imposible:** poner "AG083GT pasa a Canning 10:30" → aviso "vuelve de Greenville 11:05" y Greenville
+7. **Edición imposible:** poner "AA303CC pasa a Canning 10:30" → aviso "vuelve de Greenville 11:05" y Greenville
    pasa a ámbar ("la bomba va a esperar"); se puede guardar igual.
 8. **Fase 2:** en "Armar viajes" de Pampero dice "Tenés 3 camiones asignados para este pedido"; sacar uno recalcula
    y muestra que no alcanza ("la bomba espera"; termina más tarde); volver a ponerlo deja el cronograma del punto 4;
    Guardar graba los viajes con su camión.
-9. **Fase 3:** en `/plantista` de Hudson aparece "11:05 · AG083GT pasa a Canning" desde las 10:35; en Canning,
-   "AG083GT llega de Hudson ~11:55".
+9. **Fase 3:** en `/plantista` de Hudson aparece "11:05 · AA303CC pasa a Canning" desde las 10:35; en Canning,
+   "AA303CC llega de Hudson ~11:55".
 10. **No se rompe nada:** sin el interruptor ninguna pantalla cambia (capturas antes y después de la vista Día, el
     gerenciador y el despacho). Un día sin reparto guardado se planifica igual que hoy. `planificar()` sin
     `cargasOcupadas` y `planDelDia` sin reparto ni traslado dan idéntico a `main` en 1.000 días al azar.

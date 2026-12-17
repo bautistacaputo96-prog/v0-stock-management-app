@@ -230,12 +230,12 @@ export function digitos(t: string | null | undefined): string {
   return String(t ?? "").replace(/\D/g, "").replace(/^0+(?=\d)/, "")
 }
 
-/** Patente sin espacios ni guiones, en mayúsculas: "AG 083 GT" = "AG083GT". */
+/** Patente sin espacios ni guiones, en mayúsculas: "AA 303 CC" = "AA303CC". */
 export function normalizarPatente(t: string | null | undefined): string {
   return String(t ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "")
 }
 
-/** "AG083GT" → "AG 083 GT" (como lo escribe Indumix). */
+/** "AA303CC" → "AA 303 CC" (como lo escribe Indumix). */
 export function patenteParaPlanta(p: string | null | undefined): string {
   const n = normalizarPatente(p)
   const m = n.match(/^([A-Z]{2})(\d{3})([A-Z]{2})$/) || n.match(/^([A-Z]{3})(\d{3})$/)

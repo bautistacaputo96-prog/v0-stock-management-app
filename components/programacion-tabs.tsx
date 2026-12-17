@@ -2,7 +2,8 @@
 
 /**
  * Programación: el calendario semanal de siempre y la vista del día que ordena los camiones.
- * Abajo de las dos vistas, el bloque "Acopios" (proyectos de Zomatik, solo lectura: etapa Z0).
+ * Abajo de la vista Semana, el bloque "Acopios" (proyectos de Zomatik, solo lectura: etapa Z0). La vista Día muestra
+ * solo el día de camiones (17/12: Bautista no quiere ver ahí acopios ni NP con saldo).
  */
 import { useState, useEffect } from "react"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -37,7 +38,7 @@ export function ProgramacionTabs({ plants }: { plants: Plant[] }) {
         </TabsList>
       </Tabs>
       {vista === "semana" ? <DispatchScheduling plants={plants as any} /> : <ProgramacionDia key={fecha || "manana"} plants={plants} fechaInicial={fecha} />}
-      <AcopiosBloque />
+      {vista === "semana" && <AcopiosBloque />}
     </div>
   )
 }
