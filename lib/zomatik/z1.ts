@@ -693,7 +693,7 @@ export type MaterialMp = { codigo: string; nombre: string; toneladas: number; pr
 
 export type FormularioMp =
   /** `camposMaterial[i]`: el nombre del `adescontar_<id>` de `materiales[i]` */
-  | { ok: true; campos: CampoForm[]; materiales: MaterialMp[]; camposMaterial: string[]; multipart: boolean }
+  | { ok: true; campos: CampoForm[]; materiales: MaterialMp[]; camposMaterial: string[]; multipart: boolean; enCero?: string[] }
   /** `sin_composicion`: el artículo no tiene composición en Zomatik. `formato`: la pantalla no es la capturada. */
   | { ok: false; motivo: "sin_composicion" | "formato"; mensaje: string }
 
@@ -735,19 +735,20 @@ export function formularioMpOf(html: string, codigoOf: number): FormularioMp {
   const materiales: MaterialMp[] = []
   const camposMaterial: string[] = []
   const camposCero: string[] = []
+  const nombresCero: string[] = []
   for (const tr of forms[0].match(/<tr\b(?:(?!<tr\b)[\s\S])*?<\/tr>/gi) ?? []) {
     const ids = [...tr.matchAll(/name\s*=\s*["']?(adescontar_\d+)/gi)].map((m) => m[1])
     if (!ids.length) continue
     const campo = aDescontar.find((c) => c.nombre === ids[0])
-    if (campo && enCero(campo.valor)) { camposCero.push(campo.nombre); continue }
     const celdas = [...tr.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map((m) => textoCelda(m[1].replace(/<input\b[^>]*>/gi, " ")))
     const nombre = (celdas[1] ?? "").replace(/:\s*$/, "").trim()
+    if (campo && enCero(campo.valor)) { camposCero.push(campo.nombre); nombresCero.push(nombre || campo.nombre); continue }
     if (ids.length !== 1 || !campo || !/^\d{3,}$/.test(celdas[0] ?? "") || !nombre) return mal("una fila de material no trae código de artículo y nombre")
     materiales.push({ codigo: celdas[0], nombre, toneladas: Number(campo.valor) })
     camposMaterial.push(campo.nombre)
   }
   if (materiales.length + camposCero.length !== aDescontar.length || new Set([...camposMaterial, ...camposCero]).size !== aDescontar.length) return mal("los materiales no vienen uno por fila")
-  return { ok: true, campos: f.orden, materiales, camposMaterial, multipart: esMultipart(limpio, /ordenfabricacioncompo/i) }
+  return { ok: true, campos: f.orden, materiales, camposMaterial, multipart: esMultipart(limpio, /ordenfabricacioncompo/i), ...(nombresCero.length ? { enCero: nombresCero } : {}) }
 }
 
 // ---------------------------------------------------------------------------
