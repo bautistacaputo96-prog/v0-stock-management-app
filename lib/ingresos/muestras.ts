@@ -25,6 +25,19 @@ export function calcularHumedad(pesoSeco: number, pesoHumedo = PESO_MUESTRA_HUME
 }
 
 /**
+ * Humedad del acopio con la muestra (17/12/2026): pesos como los escribe el plantista ("500", "485,5").
+ * (húmedo − seco) / seco × 100; la muestra seca puede pesar lo mismo que la húmeda (0 %), nunca más.
+ */
+export function humedadDeMuestra(humedoTxt: string, secoTxt: string): { humedad: number } | { error: string } {
+  const num = (x: string) => parseFloat(String(x ?? "").replace(",", "."))
+  const h = num(humedoTxt), s = num(secoTxt)
+  if (!(h > 0)) return { error: "Falta el peso de la muestra húmeda" }
+  if (!(s > 0)) return { error: "Falta el peso de la muestra seca" }
+  if (s > h) return { error: "La muestra seca no puede pesar más que la húmeda" }
+  return { humedad: ((h - s) / s) * 100 }
+}
+
+/**
  * Qué cambia al cargar (o corregir) la humedad de un ingreso de `quantity` kg (peso del remito):
  *   seco = quantity / (1 + h/100); dry_stock += seco − seco anterior; si pasa la tolerancia, el excedente.
  */

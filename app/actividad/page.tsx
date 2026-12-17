@@ -29,6 +29,7 @@ const ACTION_STYLE: Record<string, string> = {
   editar: "bg-amber-100 text-amber-800 border-amber-300",
   borrar: "bg-red-100 text-red-800 border-red-300",
   transferir: "bg-sky-100 text-sky-800 border-sky-300",
+  omitir: "bg-slate-100 text-slate-800 border-slate-300",
 }
 
 // Nombres del filtro "Tipo" (fase 0c-1). Los que aparezcan en los datos y no estén acá se muestran con su clave.
@@ -199,6 +200,7 @@ export default function ActividadPage() {
             <SelectItem value="editar">Editados</SelectItem>
             <SelectItem value="borrar">Eliminados</SelectItem>
             <SelectItem value="transferir">Transferencias</SelectItem>
+            <SelectItem value="omitir">Omitidos</SelectItem>
           </SelectContent>
         </Select>
         <Select value={entityFilter} onValueChange={setEntityFilter}>
