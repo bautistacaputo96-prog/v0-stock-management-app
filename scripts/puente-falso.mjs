@@ -1,0 +1,109 @@
+#!/usr/bin/env node
+// Puente FALSO: manda al sistema estados, eventos y (si la llave está prendida) reportes INVENTADOS, como si fuera el
+// puente de la PC de la planta. Sirve para probar las pantallas de /carga sin la planta (spec 2026-12-17, D18 y 17.1).
+//
+// OJO: escribe de verdad en la base que use el sistema al que apunta (el puesto "Canning · Indumix": su estado en vivo,
+// cargas con origen 'indumix' creadas por "Puente Indumix", eventos y alertas). No toca Indumix, el despacho ni el stock.
+// Usalo contra un preview, sabiendo qué base usa ese preview, y borrá después lo que haya creado si hace falta.
+// Sin --si no manda nada: solo muestra qué mandaría.
+//
+// Uso:
+//   PUENTE_CODIGO='rbp1.<puesto>.<secreto>' node scripts/puente-falso.mjs --base https://<preview> --si
+// Opciones:
+//   --base URL         sistema (por defecto http://localhost:3000)
+//   --cada S           segundos entre envíos (por defecto 3)
+//   --reposo S         segundos libre entre cargas (por defecto 40)
+//   --ciclo S          segundos por ciclo (por defecto 20; la planta real tarda ~110)
+//   --m3 N             m³ de cada carga (por defecto 8, en ciclos de 2)
+//   --cargas N         cuántas cargas hace y termina (por defecto 3)
+//   --cortar S         deja de mandar a los S segundos (para ver la señal ámbar y roja)
+//   --indumix-caido    manda "Indumix no responde"
+//   --contador-al fin  el contador sube al terminar (por defecto, al arrancar)
+//   --si               mandar de verdad
+// Si el preview está protegido: PUENTE_BYPASS=<token de "Protection Bypass" de Vercel> (va en x-vercel-protection-bypass).
+// El código del puesto va por variable de entorno (no queda en el historial de la consola) o con --codigo.
+import { randomBytes } from "node:crypto"
+
+const arg = (k, def = null) => { const i = process.argv.indexOf(k); return i > 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith("--") ? process.argv[i + 1] : def }
+const flag = (k) => process.argv.includes(k)
+
+const BASE = String(arg("--base", "http://localhost:3000")).replace(/\/+$/, "")
+const CODIGO = arg("--codigo", process.env.PUENTE_CODIGO || "")
+const CADA = Number(arg("--cada", 3)) * 1000
+const REPOSO = Number(arg("--reposo", 40)) * 1000
+const CICLO = Number(arg("--ciclo", 20)) * 1000
+const M3 = Number(arg("--m3", 8))
+const CARGAS = Number(arg("--cargas", 3))
+const CORTAR = arg("--cortar") ? Number(arg("--cortar")) * 1000 : null
+const CAIDO = flag("--indumix-caido")
+const SUBE_AL = arg("--contador-al", "inicio") === "fin" ? "fin" : "inicio"
+const SI = flag("--si")
+const ORIGEN = "http://192.168.0.10"
+
+if (!/^rbp1\.[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/.test(CODIGO)) {
+  console.error("Falta el código del puesto (PUENTE_CODIGO o --codigo). Se genera en /carga › Recetas de la planta › Puente de la planta.")
+  process.exit(1)
+}
+
+const id = () => randomBytes(16).toString("hex")
+const INSTANCIA = "falso" + randomBytes(5).toString("hex")
+const ciclos = Math.max(1, Math.ceil(M3 / 2))
+let contador = 100 + Math.floor(Math.random() * 50)
+let eventos = []
+const t0 = Date.now()
+
+function valores(estado) {
+  return {
+    "@GV.nReceta": "1", "@GV.Registro.m3Carga": String(M3), "@GV.Cliente": "Cliente", "@GV.Camion": "Camion", "@GV.Observacion": "Observacion",
+    "@GV.Registro.NCiclo": String(ciclos), "@GV.Registro.NaCiclo": String(estado.ciclo), "@GV.Registro.m3Ciclo": String(M3 / ciclos),
+    "Receta.Proceso": estado.cargando ? "Descarga" : "Fin", "@GV.PB_INICIO": "0", "@GV.PB_PARADA": "0", "@GV.PB_SUSPENCION": "0", "@GV.Cont_Ciclo": String(contador),
+  }
+}
+
+async function pedir(ruta, metodo, cuerpo) {
+  const headers = { Origin: ORIGEN, Authorization: `Bearer ${CODIGO}` }
+  if (cuerpo) headers["Content-Type"] = "application/json"
+  if (process.env.PUENTE_BYPASS) headers["x-vercel-protection-bypass"] = process.env.PUENTE_BYPASS
+  if (!SI) { console.log(`(sin --si) ${metodo} ${ruta}`, cuerpo ? JSON.stringify(cuerpo).slice(0, 300) : ""); return { status: 0, json: {} } }
+  const r = await fetch(BASE + ruta, { method: metodo, headers, body: cuerpo ? JSON.stringify(cuerpo) : undefined })
+  const json = await r.json().catch(() => ({}))
+  return { status: r.status, json }
+}
+
+const espera = (ms) => new Promise((ok) => setTimeout(ok, ms))
+const ev = (tipo, extra = {}) => eventos.push({ id: id(), tipo, at_pc: new Date().toISOString(), contador: contador, fin_estimado: false, datos: {}, ...extra })
+
+async function enviar(estado) {
+  if (CORTAR != null && Date.now() - t0 > CORTAR) return
+  const lote = eventos.slice(0, 10)
+  const cuerpo = {
+    v: 1, version: 1, instancia: INSTANCIA, pc_at: new Date().toISOString(), indumix_ok: !CAIDO, indumix_error: CAIDO ? "Indumix respondió 503 (puente falso)" : null,
+    valores: CAIDO ? {} : valores(estado), actividad: CAIDO ? "desconocido" : estado.cargando ? "cargando" : "libre", carga_abierta: estado.cargando ? contador : null,
+    por_subir: eventos.length, eventos: lote,
+  }
+  const r = await pedir("/api/carga/puente/estado", "POST", cuerpo)
+  if (r.status === 200 || !SI) { eventos = eventos.slice(lote.length); if (lote.length) console.log(new Date().toLocaleTimeString("es-AR"), "eventos:", lote.map((e) => `${e.tipo} ${e.contador ?? ""}`).join(", "), SI ? JSON.stringify(r.json.eventos) : "") }
+  else console.log(new Date().toLocaleTimeString("es-AR"), "estado →", r.status, r.json?.error || "")
+}
+
+async function quieto(ms, estado) {
+  const fin = Date.now() + ms
+  while (Date.now() < fin) { await enviar(estado); await espera(CADA) }
+}
+
+const cfg = await pedir("/api/carga/puente/config", "GET")
+console.log("config:", cfg.status, SI ? JSON.stringify({ puesto: cfg.json.puesto, lee_reportes: cfg.json.lee_reportes, contador_sube_al: cfg.json.contador_sube_al }) : "")
+if (SI && cfg.status !== 200) process.exit(1)
+ev("puente_arranco", { contador: null, datos: { modo: "falso", version: 1 } })
+await quieto(REPOSO, { cargando: false, ciclo: ciclos })
+for (let n = 0; n < CARGAS; n++) {
+  const datos = { receta: 1, m3: M3, ciclos, m3_ciclo: M3 / ciclos, cliente: null, camion: null, observacion: null }
+  if (SUBE_AL === "inicio") { contador++; ev("carga_nueva", { datos }) }
+  console.log(`Carga N° ${SUBE_AL === "inicio" ? contador : contador + 1} · ${M3} m³ en ${ciclos} ciclos`)
+  for (let c = 1; c <= ciclos; c++) await quieto(CICLO, { cargando: true, ciclo: c })
+  if (SUBE_AL === "fin") { contador++; ev("carga_terminada", { datos }) }
+  else ev("fin_sospechado", { fin_estimado: true, datos: { por: "ciclos" } })
+  await quieto(REPOSO, { cargando: false, ciclo: ciclos })
+}
+if (cfg.json?.lee_reportes) console.log("La llave de reportes está prendida: el puente falso no manda reportes (eso se prueba con la planta).")
+console.log("Listo. Cortá el puente falso para ver «Sin señal de la planta» a los 60 s.")

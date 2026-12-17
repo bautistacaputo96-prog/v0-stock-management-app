@@ -3,6 +3,7 @@
  * que une con su remito las cargas que nacen en Indumix sin orden nuestra.
  */
 import { TOLERANCIAS_BASE, digitos, normalizarPatente, type Grupo, type Salida } from "@/lib/carga/tipos"
+import { textoPlanta } from "@/lib/carga/indumix"
 
 export type MaterialAuditoria = {
   salida: Salida
@@ -42,6 +43,8 @@ export type CargaAuditoria = {
   patente_planta: string | null
   observacion_planta: string | null
   revisada: boolean
+  /** "No es de un despacho" (prueba o descarte), marcada en /carga (spec 2026-12-17, 9.6.b) */
+  sin_despacho?: boolean
 }
 
 export type DespachoAuditoria = {
@@ -65,14 +68,15 @@ export type FilaAuditoria = {
   cargas: CargaAuditoria[]
   extras: { litros: number; at: string; despues_de_terminar: boolean; usuario: string | null }[]
   salida_gps: string | null
-  union: "por id" | "por remito (Observación)" | "por camión y hora" | null
+  union: "por id" | "por remito (Observación)" | "por camión y hora" | "por hora y m³" | "elegido en la planta" | "a mano" | "sin despacho" | null
 }
 
-export type Bandera = "sinRemito" | "sinCarga" | "difVol" | "desv" | "receta" | "aguaDist" | "aguaExtra" | "indumix" | "parada" | "simulada"
+export type Bandera = "sinRemito" | "sinCarga" | "difVol" | "desv" | "receta" | "aguaDist" | "aguaExtra" | "indumix" | "parada" | "simulada" | "noDespacho"
 
 export const NOMBRE_BANDERA: Record<Bandera, string> = {
   sinRemito: "Sin remito", sinCarga: "Sin carga", difVol: "Dif. volumen", desv: "Desviación", receta: "Receta distinta",
   aguaDist: "Agua distinta", aguaExtra: "Agua extra", indumix: "Desde Indumix", parada: "Parada", simulada: "Simulada",
+  noDespacho: "No es de un despacho",
 }
 
 /** Lo pesado fuera de la tolerancia de pesaje contra el teórico corregido (cemento 1 %, áridos 2 %, agua y aditivos 3 %). */
@@ -93,7 +97,8 @@ export function banderas(f: FilaAuditoria, ahora: number, tol?: Record<Grupo, nu
   const b: Bandera[] = []
   const cs = f.cargas
   const principal = cs[0] || null
-  if (!f.despacho && principal && principal.origen !== "prueba") {
+  if (!f.despacho && principal?.sin_despacho) b.push("noDespacho")
+  else if (!f.despacho && principal && principal.origen !== "prueba") {
     const fin = principal.fin_at ? new Date(principal.fin_at).getTime() : null
     if (fin == null || ahora - fin > 30 * MIN) b.push("sinRemito")
   }
@@ -151,8 +156,9 @@ export function emparejar(
   carga: { observacion: string | null; patente: string | null; fin: number | null },
   candidatos: Candidato[],
 ): { id: string; union: "por remito (Observación)" | "por camión y hora" } | null {
-  const obs = digitos(carga.observacion)
-  const pat = normalizarPatente(carga.patente)
+  // Los rótulos por defecto de Indumix («Observacion», «Camion») son vacíos (spec 2026-12-17, D11)
+  const obs = digitos(textoPlanta(carga.observacion))
+  const pat = normalizarPatente(textoPlanta(carga.patente))
   if (obs) {
     const tipo = tipoDeObservacion(carga.observacion)
     const cand = candidatos.filter((x) => x.remito && digitos(x.remito) === obs)
@@ -168,6 +174,35 @@ export function emparejar(
     if (enVentana[0]) return { id: enVentana[0].id, union: "por camión y hora" }
   }
   return null
+}
+
+export type CandidatoHora = { id: string; at: number; m3: number | null; formula_id?: string | null }
+
+/**
+ * Respaldo automático (spec 2026-12-17, 9.4.3): planta + hora + m³, cuando Indumix no trae remito ni patente.
+ * - Candidatos: la carga terminó entre 60 min antes y 2 h después del despacho (la misma convención que la ventana
+ *   de patente de `emparejar`, que era −30 min; con la planta en A se ensancha "hacia atrás" a −60 min: el plantista
+ *   despacha en la tablet y carga en Indumix sin orden fija). Es decir, despacho entre `fin − 2 h` y `fin + 60 min`.
+ *   Si la carga tiene m³, solo los de
+ *   |m³ despacho − m³ carga| ≤ 0,1.
+ * - Si se conoce la fórmula de la receta, se prefieren los de esa fórmula.
+ * - Se une con el más cercano en hora SOLO si es el único, o si su distancia es menor que la mitad de la del segundo.
+ *   Si no, no se une y devuelve los posibles (para "¿Qué camión es?").
+ */
+export function emparejarPorHora(
+  carga: { fin: number | null; m3: number | null; formula_id?: string | null },
+  candidatos: CandidatoHora[],
+): { id: string | null; union: "por hora y m³" | null; posibles: string[] } {
+  if (carga.fin == null) return { id: null, union: null, posibles: [] }
+  const fin = carga.fin
+  let c = candidatos.filter((x) => x.at >= fin - 120 * MIN && x.at <= fin + 60 * MIN)
+  if (carga.m3 != null) c = c.filter((x) => x.m3 != null && Math.abs(Number(x.m3) - Number(carga.m3)) <= 0.1 + 1e-9)
+  if (carga.formula_id && c.some((x) => x.formula_id === carga.formula_id)) c = c.filter((x) => x.formula_id === carga.formula_id)
+  const orden = [...c].sort((a, b) => Math.abs(fin - a.at) - Math.abs(fin - b.at))
+  const posibles = orden.map((x) => x.id)
+  if (!orden.length) return { id: null, union: null, posibles }
+  if (orden.length === 1 || Math.abs(fin - orden[0].at) < Math.abs(fin - orden[1].at) / 2) return { id: orden[0].id, union: "por hora y m³", posibles }
+  return { id: null, union: null, posibles }
 }
 
 /** Resumen del agua extra (19.5): total, camiones, después de terminar, y por fórmula, camión y plantista. */

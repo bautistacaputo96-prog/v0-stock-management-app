@@ -1,0 +1,59 @@
+import { NextResponse } from "next/server"
+import { respuestaError, sbServicio } from "@/lib/auth/servidor"
+import { emparejarPorHora } from "@/lib/carga/auditoria"
+import { desdeListaDia, despachosParaUnir, esDeHoy, type DespachoLista } from "@/lib/carga/asignar"
+import { cargarPuestoPorId } from "@/lib/carga/datos"
+import { error, exigirCarga } from "@/lib/carga/servidor"
+
+export const dynamic = "force-dynamic"
+
+const HORA = 3600_000
+const num = (x: unknown) => (x == null || x === "" || !Number.isFinite(Number(x)) ? null : Number(x))
+
+/**
+ * Lista de despachos para unir una carga (spec 2026-12-17, 9.6), con carga.ver. Solo lee.
+ * GET ?puesto_id=&carga_id= · los despachos de la planta del día (de una carga de otro día: ±3 h de su hora), no de
+ * prueba, sin carga viva, más nuevos arriba; los «posibles» del emparejador (planta + hora + m³) primero.
+ */
+export async function GET(req: Request) {
+  try {
+    const r = await exigirCarga("carga", "ver", { escribe: false })
+    if (r.respuesta) return r.respuesta
+    const q = new URL(req.url).searchParams
+    const sb = sbServicio()
+    const puesto = await cargarPuestoPorId(sb, String(q.get("puesto_id") || ""))
+    if (!puesto) return error("El puesto de carga no existe.", 404)
+    const ahora = Date.now()
+    let carga: any = null
+    if (q.get("carga_id")) {
+      const { data } = await sb.from("cargas").select("id, puesto_id, fin_at, inicio_at, created_at, m3, dispatch_id").eq("id", q.get("carga_id")).maybeSingle()
+      if (!data || data.puesto_id !== puesto.id) return error("La carga no existe.", 404)
+      carga = data
+    }
+    const hoy = !carga || esDeHoy(carga, ahora)
+    const ref = carga ? new Date(carga.fin_at || carga.inicio_at || carga.created_at).getTime() : ahora
+    const desde = hoy ? desdeListaDia(ahora) : ref - 3 * HORA
+    const hasta = hoy ? ahora + 60_000 : ref + 3 * HORA
+    const { data: ds, error: e } = await sb.from("dispatches")
+      .select("id, plant_id, created_at, remito, remito_tipo, quantity_m3, formula_id, is_test_dispatch, mixers(license_plate), clients(name), construction_sites(name), formulas(code)")
+      .eq("plant_id", puesto.plant_id).eq("is_test_dispatch", false).gte("created_at", new Date(desde).toISOString()).lte("created_at", new Date(hasta).toISOString())
+      .order("created_at", { ascending: false }).limit(300)
+    if (e) throw e
+    const filas = (ds || []) as any[]
+    const ids = filas.map((d) => d.id)
+    const { data: cs } = ids.length ? await sb.from("cargas").select("id, dispatch_id, estado, completa_carga_id").in("dispatch_id", ids) : { data: [] }
+    // Un despacho con cualquier carga viva (también simulada) no se puede unir: lo frena el índice de la base
+    const conCarga = new Set(((cs || []) as any[]).filter((c) => !c.completa_carga_id && !["cancelada", "anulada"].includes(c.estado) && c.id !== carga?.id).map((c) => c.dispatch_id))
+    const lista: DespachoLista[] = filas.map((d) => ({
+      id: d.id, plant_id: d.plant_id, created_at: d.created_at, remito: d.remito, remito_tipo: d.remito_tipo, patente: d.mixers?.license_plate || null,
+      obra: d.construction_sites?.name || null, cliente: d.clients?.name || null, formula: d.formulas?.code || null, m3: num(d.quantity_m3), is_test_dispatch: d.is_test_dispatch,
+    }))
+    const fin = carga ? new Date(carga.fin_at || carga.inicio_at || carga.created_at).getTime() : null
+    const posibles = carga && fin != null
+      ? emparejarPorHora({ fin, m3: num(carga.m3) }, lista.filter((d) => !conCarga.has(d.id)).map((d) => ({ id: d.id, at: new Date(d.created_at).getTime(), m3: d.m3, formula_id: (filas.find((x) => x.id === d.id) || {}).formula_id }))).posibles
+      : []
+    return NextResponse.json({ despachos: despachosParaUnir(lista, { plantId: puesto.plant_id, conCarga, posibles, desde, hasta }) })
+  } catch (e) {
+    return respuestaError(e)
+  }
+}

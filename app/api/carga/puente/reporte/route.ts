@@ -1,0 +1,39 @@
+import { sbServicio } from "@/lib/auth/servidor"
+import { derivaMs, horaCorregida, LIMITE_REPORTE, textoHuellaReporte, validarReporte } from "@/lib/carga/indumix"
+import { huellaReporte } from "@/lib/carga/puente-credencial"
+import { errorPuente, exigirPuente, json, leerCuerpo, opciones } from "@/lib/carga/puente-servidor"
+import { procesarReporte } from "@/lib/carga/emparejar-servidor"
+
+export const dynamic = "force-dynamic"
+
+export const OPTIONS = (req: Request) => opciones(req)
+
+/**
+ * Un reporte de Indumix (spec 2026-12-17, 7.3 y 9.3). Solo llega con la llave `lee_reportes` prendida. Completa la
+ * carga del mismo contador (sin cambiar su despacho) o la crea. Máximo 30 por hora por puesto.
+ * Responde {ok, duplicado?, descartado?, carga_id, union}.
+ */
+export async function POST(req: Request) {
+  let origen: string | null = null
+  try {
+    const sb = sbServicio()
+    const x = await exigirPuente(req, sb)
+    if (!x.ok) return x.respuesta
+    origen = x.origen
+    if (!x.credencial.lee_reportes) return json({ error: "La lectura de reportes está apagada en el sistema." }, 409, origen)
+    const texto = await leerCuerpo(req, LIMITE_REPORTE)
+    if (texto == null) return json({ error: "El envío es demasiado grande." }, 413, origen)
+    const v = validarReporte(texto)
+    if (!v.ok) return json({ error: v.error }, v.status, origen)
+    const ahora = Date.now()
+    const { data: ult } = await sb.from("cargas_eventos").select("id").eq("puesto_id", x.puesto.id).eq("tipo", "reporte").gte("created_at", new Date(ahora - 3600_000).toISOString()).limit(31)
+    if ((ult || []).length >= 30) return json({ error: "Demasiados reportes en la última hora." }, 429, origen, { "Retry-After": "300" })
+    const deriva = derivaMs(v.cuerpo.pc_at, ahora) ?? 0
+    const r = await procesarReporte(sb, x.puesto, v.cuerpo, {
+      huella: huellaReporte(textoHuellaReporte(x.puesto.id, v.cuerpo.crudo)), deriva, ahora, corregir: (pc) => (pc ? horaCorregida(pc, deriva, ahora) : null),
+    })
+    return json(r, 200, origen)
+  } catch (e) {
+    return errorPuente(e, origen)
+  }
+}

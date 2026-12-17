@@ -3,6 +3,7 @@
 /** Piezas chicas de la pantalla de Carga (mismo estilo que el despacho de la fase 3: 13 px, bordes finos, etiquetas suaves). */
 import { cn } from "@/lib/utils"
 import { INFO_SALIDA, nf, type Salida } from "@/lib/carga/tipos"
+import { estadoSenal } from "@/lib/carga/indumix"
 
 const pad = (n: number) => String(n).padStart(2, "0")
 export const hhmm = (t: string | number | Date | null | undefined) => {
@@ -41,6 +42,29 @@ export function CartelSimulada({ className }: { className?: string }) {
       <span className="text-xs font-medium tracking-wide">PLANTA SIMULADA — no mueve la planta real</span>
       <span className="text-[11px]">Las cargas de esta pantalla son de prueba: no tocan Indumix, no ajustan el stock y no corrigen despachos. La conexión con Indumix se programa con lo que se vea en la planta.</span>
     </div>
+  )
+}
+
+/** Cartel fijo de la planta real en la etapa A (spec 2026-12-17, 14.1). */
+export function CartelLectura({ className }: { className?: string }) {
+  return (
+    <div className={cn("flex flex-wrap items-center gap-x-3 gap-y-0.5 rounded-md border border-l-[3px] border-sky-300 border-l-sky-600 bg-sky-50 px-2.5 py-0.5 text-sky-950", className)}>
+      <span className="text-xs font-medium tracking-wide">PLANTA REAL · SOLO LECTURA — el sistema no mueve la planta</span>
+      <span className="text-[11px]">Se lee Indumix desde la PC de la planta. Cargar, parar y el agua extra se hacen en Indumix, como siempre.</span>
+    </div>
+  )
+}
+
+/** Señal del puente (14.1): verde ≤ 20 s, ámbar hasta 60 s, rojo sin señal o con Indumix sin responder. */
+export function Senal({ vivoAt, indumixOk, ahora }: { vivoAt: string | null | undefined; indumixOk: boolean | null | undefined; ahora: number }) {
+  const s = estadoSenal(vivoAt, ahora, indumixOk)
+  if (s.nivel === "ok") return <span className="inline-flex items-center gap-1 text-[11px] text-slate-600"><i className="inline-block h-[7px] w-[7px] rounded-full bg-emerald-500" />Planta en vivo · última señal hace {s.segundos} s</span>
+  if (s.nivel === "demorada") return <span className="inline-flex items-center gap-1 text-[11px] text-amber-800"><i className="inline-block h-[7px] w-[7px] rounded-full bg-amber-500" />Señal demorada · hace {s.segundos} s</span>
+  if (s.nivel === "indumix") return <span className="inline-flex items-center gap-1 text-[11px] font-medium text-red-700"><i className="inline-block h-[7px] w-[7px] rounded-full bg-red-600" />El puente está abierto pero Indumix no responde (red local)</span>
+  return (
+    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-red-700" title="En la PC de la planta: tocá el marcador «Puente Rebucret»">
+      <i className="inline-block h-[7px] w-[7px] rounded-full bg-red-600" />Sin señal de la planta{vivoAt ? ` desde ${hhmm(vivoAt)}` : ""} · en la PC de la planta: tocá el marcador «Puente Rebucret»
+    </span>
   )
 }
 
