@@ -161,7 +161,7 @@ export function TransferStockDialog({ material: materialProp, plants: plantsProp
             </div>
             <div className="space-y-1.5">
               <Label>Notas (opcional)</Label>
-              <Input value={notas} onChange={(e) => setNotas(e.target.value)} placeholder="Ej: lo llevó el camión AG083GT" />
+              <Input value={notas} onChange={(e) => setNotas(e.target.value)} placeholder="Ej: lo llevó el camión AA303CC" />
             </div>
           </div>
         )}

@@ -753,7 +753,7 @@ export function textoPorQue(r: Omit<ResultadoPedido, "estado" | "texto">, reglas
   return { estado: r.conBomba && r.sinArreglo ? "rojo" : "ambar", texto: `${cab} · ${camionesTxt(n)}${falta}: ${fin}${cortes}.${cede}${espera}` }
 }
 
-/** "07:00 a 11:05 · Hudson 3 (AE402HE, AF431GU, AG083GT) · Canning 2 (CRN449, LES431)" */
+/** "07:00 a 11:05 · Hudson 3 (AA101AA, AA202BB, AA303CC) · Canning 2 (ABC101, ABC202)" */
 export function textoFranja(f: Franja, i: number, total: number, nombres: Record<string, string>, patentes: Record<string, string>): string {
   const cuando = total === 1 ? "Todo el día" : i === total - 1 ? `Desde ${hora(f.desde)}` : `${hora(f.desde)} a ${hora(f.hasta!)}`
   const partes = f.plantas.map((g) => {
@@ -772,7 +772,7 @@ export function textoFranja(f: Franja, i: number, total: number, nombres: Record
   return `${cuando} · ${partes.join(" · ")}`
 }
 
-/** "11:05 · AG083GT pasa de Hudson a Canning (llega 11:55)" */
+/** "11:05 · AA303CC pasa de Hudson a Canning (llega 11:55)" */
 export function textoTraslado(t: TrasladoCamion, nombres: Record<string, string>, patentes: Record<string, string>) {
   return `${hora(t.sale)} · ${patentes[t.camionId]} pasa de ${nombres[t.de]} a ${nombres[t.a]} (llega ${hora(t.llega)})`
 }
@@ -996,7 +996,7 @@ export function textoResumenDia(n: number, base: ResultadoDia, mas1: ResultadoDi
   return { tono: "amarillo", texto: `${primera} ${segunda}` }
 }
 
-/** "10:56 · AG083GT pasa a Canning · 12:28 · AF431GU pasa a Canning · Traslados: 2 · 130 km · 52 L" */
+/** "10:56 · AA303CC pasa a Canning · 12:28 · AA202BB pasa a Canning · Traslados: 2 · 130 km · 52 L" */
 export function lineaTraslados(res: ResultadoDia, conteo: { dia: number; noche: number }, t: Traslado, nombres: Record<string, string>, patentes: Record<string, string>) {
   const evs = [...res.traslados].sort((a, b) => a.sale - b.sale).map((x) => `${hora(x.sale)} · ${patentes[x.camionId]} pasa a ${nombres[x.a]}`)
   const arr = res.arranquesMovidos.map((id) => `${patentes[id]} arranca en la otra planta`)
@@ -1066,7 +1066,7 @@ function avisosDelDia(res: ResultadoDia, ent: EntradaDia): Aviso[] {
 
 /**
  * Avisos de los viajes guardados del día (las dos plantas): un camión en dos viajes a la vez.
- * "X se superpone con Y: AF431GU tendría que cargar para Y a las 12:15 y vuelve de X 12:37."
+ * "X se superpone con Y: AA202BB tendría que cargar para Y a las 12:15 y vuelve de X 12:37."
  */
 export function avisosSuperposicion(viajes: ViajeRow[], obraDe: (pedidoId: string) => string, patente: (id: string) => string): Aviso[] {
   const out: Aviso[] = []
@@ -1085,7 +1085,7 @@ export function avisosSuperposicion(viajes: ViajeRow[], obraDe: (pedidoId: strin
 
 /**
  * Avisos de un reparto editado a mano (no frenan el guardado): un cambio de planta antes de que el camión vuelva de
- * su viaje ("AG083GT pasa a Canning a las 10:30 pero vuelve de Greenville 11:05"), dos cambios que no dan el tiempo
+ * su viaje ("AA303CC pasa a Canning a las 10:30 pero vuelve de Greenville 11:05"), dos cambios que no dan el tiempo
  * del traslado, y viajes guardados en una planta mientras el reparto lo tiene en la otra.
  * `referencia`: los viajes con que se compara (los guardados o, si el pedido no tiene, los de la sugerencia).
  */

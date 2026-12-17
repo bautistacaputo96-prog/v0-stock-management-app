@@ -266,7 +266,7 @@ table.t tr.new td{background:#f0fdf4}
       <li>En <b>Viajes</b>, el de borde rojo está atrasado: apretá <b>Despachar</b>, completá el remito y despachá. Fijate cómo cambian el camión, el pedido, los contadores y la tabla de abajo.</li>
       <li>Otra forma: <b>tocá un viaje</b> y después <b>tocá un camión verde</b>. O <b>arrastrá</b> el viaje (desde ⠿, o con el dedo apretado un momento) hasta el camión.</li>
       <li>En <b>Pedidos</b>, tocá ⋮ en «Familia Benítez» › <b>Suspender</b> › Lluvia. Sus viajes quedan en pausa. Después probá <b>Reabrir</b>.</li>
-      <li>Apretá <b>+10 min</b> (arriba) unas veces: CRN449 vuelve solo por GPS y AG083GT, que no tiene GPS, pregunta «¿Volvió?».</li>
+      <li>Apretá <b>+10 min</b> (arriba) unas veces: ABC101 vuelve solo por GPS y AA303CC, que no tiene GPS, pregunta «¿Volvió?».</li>
       <li>En <b>Entrega</b> está el <b>tipo de remito</b>: R (con factura) o X (sin factura). Si el pedido, la obra o el cliente lo dicen, viene puesto. Si no (por ejemplo «Club Social Plátanos» o «Familia Benítez»), pregunta <b>«¿Este remito va con o sin factura?»</b>, y la respuesta vale para ese cliente todo el día. El número sugerido es el siguiente de ese tipo en la planta. Probá escribir <b>780781</b>, <b>3260</b> (con R) o <b>775</b> para ver los avisos.</li>
       <li>Cambiá «Ver como» a <b>Joaquín (consulta)</b>: ve todo y no tiene botones.</li>
     </ol>
@@ -341,35 +341,35 @@ function datosIniciales() {
       { id:"p7", planta:"can", cliente:"Agroindustrias del Sur SA", obra:"Galpón Tristán Suárez · Ruta 205 km 41", dir:"Ruta 205 km 41, Tristán Suárez", formula:"H25-620-12 B", finalidad:"Piso industrial", m3:24, entregado:8, llegada:T(9,0), bomba:"Bombeos Sur · 08:45", fibra:0.6, confirmado:true, viajeMin:30, ubicada:true, estado:"activo", tipo:"R" },
     ],
     viajes: [
-      { id:"v11", pedido:"p1", n:1, m3:8, carga:T(6,45), sug:"AE402HE", estado:"desp" },
-      { id:"v12", pedido:"p1", n:2, m3:8, carga:T(7,2), sug:"AF431GU", estado:"desp" },
-      { id:"v13", pedido:"p1", n:3, m3:8, carga:T(8,50), sug:"AE402HE", estado:"pend" },
-      { id:"v14", pedido:"p1", n:4, m3:8, carga:T(9,20), sug:"LES431", estado:"pend" },
-      { id:"v21", pedido:"p2", n:1, m3:8, carga:T(9,17), sug:"LES431", estado:"pend" },
+      { id:"v11", pedido:"p1", n:1, m3:8, carga:T(6,45), sug:"AA101AA", estado:"desp" },
+      { id:"v12", pedido:"p1", n:2, m3:8, carga:T(7,2), sug:"AA202BB", estado:"desp" },
+      { id:"v13", pedido:"p1", n:3, m3:8, carga:T(8,50), sug:"AA101AA", estado:"pend" },
+      { id:"v14", pedido:"p1", n:4, m3:8, carga:T(9,20), sug:"ABC202", estado:"pend" },
+      { id:"v21", pedido:"p2", n:1, m3:8, carga:T(9,17), sug:"ABC202", estado:"pend" },
       { id:"v22", pedido:"p2", n:2, m3:8, carga:T(9,37), sug:null, estado:"pend" },
       { id:"v23", pedido:"p2", n:3, m3:8, carga:T(9,57), sug:null, estado:"pend" },
       { id:"v31", pedido:"p3", n:1, m3:8, carga:T(10,35), sug:null, estado:"pend", calc:true },
       { id:"v32", pedido:"p3", n:2, m3:8, carga:T(11,0), sug:null, estado:"pend", calc:true },
-      { id:"v41", pedido:"p4", n:1, m3:6, carga:T(12,0), sug:"AE402HE", estado:"pend" },
+      { id:"v41", pedido:"p4", n:1, m3:6, carga:T(12,0), sug:"AA101AA", estado:"pend" },
       { id:"v51", pedido:"p5", n:1, m3:4.5, carga:T(13,38), sug:null, estado:"pend" },
-      { id:"v61", pedido:"p6", n:1, m3:8, carga:T(7,28), sug:"CRN449", estado:"desp" },
-      { id:"v62", pedido:"p6", n:2, m3:4, carga:T(9,20), sug:"CRN449", estado:"pend" },
-      { id:"v71", pedido:"p7", n:1, m3:8, carga:T(8,15), sug:"AG083GT", estado:"desp" },
+      { id:"v61", pedido:"p6", n:1, m3:8, carga:T(7,28), sug:"ABC101", estado:"desp" },
+      { id:"v62", pedido:"p6", n:2, m3:4, carga:T(9,20), sug:"ABC101", estado:"pend" },
+      { id:"v71", pedido:"p7", n:1, m3:8, carga:T(8,15), sug:"AA303CC", estado:"desp" },
       { id:"v72", pedido:"p7", n:2, m3:8, carga:T(9,0), sug:null, estado:"pend" },
       { id:"v73", pedido:"p7", n:3, m3:8, carga:T(9,25), sug:null, estado:"pend" },
     ],
     camiones: [
-      { id:"AE402HE", gps:true, chofer:"Marcelo Ríos", planta:"hud", libreDesde:T(8,41), trip:null, manual:null },
-      { id:"AF431GU", gps:true, chofer:"Darío Benítez", planta:"hud", libreDesde:null, trip:{ pedido:"p1", salida:T(7,12), ida:28, desc:90, vuelta:28, plantaVuelta:"hud" }, manual:null },
-      { id:"AG083GT", gps:false, sinSenal:"sin señal desde ayer 18:40", chofer:"Walter Gómez", planta:"can", libreDesde:null, trip:{ pedido:"p7", salida:T(8,20), ida:30, desc:25, vuelta:30, plantaVuelta:"can" }, manual:null },
-      { id:"CRN449", gps:true, chofer:"Claudio Ferreyra", planta:"can", libreDesde:null, trip:{ pedido:"p6", salida:T(7,55), ida:22, desc:35, vuelta:22, plantaVuelta:"can" }, manual:null },
-      { id:"LES431", gps:true, chofer:null, planta:"hud", libreDesde:T(7,50), trip:null, manual:null },
+      { id:"AA101AA", gps:true, chofer:"Marcelo Ríos", planta:"hud", libreDesde:T(8,41), trip:null, manual:null },
+      { id:"AA202BB", gps:true, chofer:"Darío Benítez", planta:"hud", libreDesde:null, trip:{ pedido:"p1", salida:T(7,12), ida:28, desc:90, vuelta:28, plantaVuelta:"hud" }, manual:null },
+      { id:"AA303CC", gps:false, sinSenal:"sin señal desde ayer 18:40", chofer:"Walter Gómez", planta:"can", libreDesde:null, trip:{ pedido:"p7", salida:T(8,20), ida:30, desc:25, vuelta:30, plantaVuelta:"can" }, manual:null },
+      { id:"ABC101", gps:true, chofer:"Claudio Ferreyra", planta:"can", libreDesde:null, trip:{ pedido:"p6", salida:T(7,55), ida:22, desc:35, vuelta:22, plantaVuelta:"can" }, manual:null },
+      { id:"ABC202", gps:true, chofer:null, planta:"hud", libreDesde:T(7,50), trip:null, manual:null },
     ],
     entregas: [
-      { id:"e1", planta:"hud", hora:T(6,55), remito:"775", tipo:"R", cargado:T(6,58), camion:"AE402HE", chofer:"Marcelo Ríos", pedido:"p1", m3:8, n:1, muestra:"M-0411", llego:T(7,24) },
-      { id:"e2", planta:"hud", hora:T(7,12), remito:"776", tipo:"R", cargado:T(7,41), camion:"AF431GU", chofer:"Darío Benítez", pedido:"p1", m3:8, n:2, muestra:null },
-      { id:"e3", planta:"can", hora:T(7,55), remito:"3305", tipo:"X", cargado:T(7,58), camion:"CRN449", chofer:"Claudio Ferreyra", pedido:"p6", m3:8, n:1, muestra:"M-0412" },
-      { id:"e4", planta:"can", hora:T(8,20), remito:"841", tipo:"R", cargado:T(8,24), camion:"AG083GT", chofer:"Walter Gómez", pedido:"p7", m3:8, n:1, muestra:null },
+      { id:"e1", planta:"hud", hora:T(6,55), remito:"775", tipo:"R", cargado:T(6,58), camion:"AA101AA", chofer:"Marcelo Ríos", pedido:"p1", m3:8, n:1, muestra:"M-0411", llego:T(7,24) },
+      { id:"e2", planta:"hud", hora:T(7,12), remito:"776", tipo:"R", cargado:T(7,41), camion:"AA202BB", chofer:"Darío Benítez", pedido:"p1", m3:8, n:2, muestra:null },
+      { id:"e3", planta:"can", hora:T(7,55), remito:"3305", tipo:"X", cargado:T(7,58), camion:"ABC101", chofer:"Claudio Ferreyra", pedido:"p6", m3:8, n:1, muestra:"M-0412" },
+      { id:"e4", planta:"can", hora:T(8,20), remito:"841", tipo:"R", cargado:T(8,24), camion:"AA303CC", chofer:"Walter Gómez", pedido:"p7", m3:8, n:1, muestra:null },
     ],
   };
 }

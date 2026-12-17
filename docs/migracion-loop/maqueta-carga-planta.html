@@ -672,14 +672,14 @@ function datosIniciales() {
       { id: "v7", pedido: "p2", n: 3, m3: 4.5, carga: T(13, 30) }, { id: "v8", pedido: "p1", n: 16, m3: 3, carga: T(13, 40) },
     ],
     camiones: [
-      { id: "AG083GT", estado: "cola", desde: T(12, 13), chofer: "Marcelo Ríos", gps: true },
-      { id: "AF431GU", estado: "planta", desde: T(12, 11), chofer: "Darío Benítez", gps: true },
-      { id: "AE402HE", estado: "yendo", desde: T(12, 7), chofer: "Claudio Ferreyra", gps: true, obra: "Santa Clara" },
-      { id: "CRN449", estado: "obra", desde: T(11, 52), chofer: "Walter Gómez", gps: true, obra: "Cancha 2" },
-      { id: "LES431", estado: "taller", desde: T(9, 40), chofer: "—", gps: false, nota: "embrague" },
+      { id: "AA303CC", estado: "cola", desde: T(12, 13), chofer: "Marcelo Ríos", gps: true },
+      { id: "AA202BB", estado: "planta", desde: T(12, 11), chofer: "Darío Benítez", gps: true },
+      { id: "AA101AA", estado: "yendo", desde: T(12, 7), chofer: "Claudio Ferreyra", gps: true, obra: "Santa Clara" },
+      { id: "ABC101", estado: "obra", desde: T(11, 52), chofer: "Walter Gómez", gps: true, obra: "Cancha 2" },
+      { id: "ABC202", estado: "taller", desde: T(9, 40), chofer: "—", gps: false, nota: "embrague" },
     ],
     cola: [
-      { id: "k1", pedido: "p4", viajeN: 3, cliente: "Club Social Plátanos", obra: "Cancha 2", formula: "H21-620-15 B (CAN)", m3: 3, camion: "AG083GT", camPl: "AG 083 GT", chofer: "Marcelo Ríos", remito: "3241", tipo: "X", np: "NP2 0001-00002078", env: "12:13 · Titan", despAt: T(12, 13), bajada: T(12, 13, 4) },
+      { id: "k1", pedido: "p4", viajeN: 3, cliente: "Club Social Plátanos", obra: "Cancha 2", formula: "H21-620-15 B (CAN)", m3: 3, camion: "AA303CC", camPl: "AA 303 CC", chofer: "Marcelo Ríos", remito: "3241", tipo: "X", np: "NP2 0001-00002078", env: "12:13 · Titan", despAt: T(12, 13), bajada: T(12, 13, 4) },
     ],
     alertas: [], audit: [], audFiltro: null, recAbierta: 13, ultimaLectura: T(12, 15), entrega: null,
   };
@@ -892,14 +892,14 @@ function simular(q) {
     renderAll();
   }
   else if (q === "atras") modalInfo("Pedido directo al puente", `<div class="err">POST 127.0.0.1:8787/v1/cargas/k1/arrancar → <b>403</b> «Falta el permiso de arranque»</div><p class="x12">Sin permiso válido (persona con Carga · cargar, orden lista, receta OK) el puente no arranca. No se arrancó nada.</p>`);
-  else if (q === "indumix") { if (ocupada()) return toast("Primero terminá la carga en curso"); S.contador++; const r = S.recetas[1]; S.audit.unshift({ remito: null, camion: "LES431", horaDesp: null, cliente: "—", formula: r.code, m3: null, plantista: "—", extras: [], carga: { n: S.contador, inicio: S.clock - 240, fin: S.clock, m3: 1.5, ciclos: 1, receta: 2, recNombre: r.nombre, origen: "indumix", mats: matsFicticios(r.v, 1.5, r.code, S.contador), v: r.v, recOk: true, aguaOk: true }, nuevo: true, patPl: "LES 431" }); S.alertas.unshift({ key: "ind:" + S.clock, tipo: "indumix", estado: "abierta", at: S.clock, titulo: `Carga hecha desde Indumix, sin el sistema (N° ${S.contador})`, det: "Receta 2 · 1,5 m³ · «LES 431» · Observación vacía. «Sin remito» en la auditoría hasta que el emparejador la una a un remito." }); renderAll(); toast("El puente vio una carga que el sistema no pidió", "Alerta + Auditoría «Sin remito»."); }
+  else if (q === "indumix") { if (ocupada()) return toast("Primero terminá la carga en curso"); S.contador++; const r = S.recetas[1]; S.audit.unshift({ remito: null, camion: "ABC202", horaDesp: null, cliente: "—", formula: r.code, m3: null, plantista: "—", extras: [], carga: { n: S.contador, inicio: S.clock - 240, fin: S.clock, m3: 1.5, ciclos: 1, receta: 2, recNombre: r.nombre, origen: "indumix", mats: matsFicticios(r.v, 1.5, r.code, S.contador), v: r.v, recOk: true, aguaOk: true }, nuevo: true, patPl: "ABC 202" }); S.alertas.unshift({ key: "ind:" + S.clock, tipo: "indumix", estado: "abierta", at: S.clock, titulo: `Carga hecha desde Indumix, sin el sistema (N° ${S.contador})`, det: "Receta 2 · 1,5 m³ · «ABC 202» · Observación vacía. «Sin remito» en la auditoría hasta que el emparejador la una a un remito." }); renderAll(); toast("El puente vio una carga que el sistema no pidió", "Alerta + Auditoría «Sin remito»."); }
   else if (q === "noarranca") { S.noArranca = true; toast("La próxima vez que toques CARGAR, el PLC no va a arrancar"); }
 }
 
 // ───────────────────────── Auditoría ─────────────────────────
 function armarAuditoria() {
   const r13 = { a1: 950, a2: 231, a3: 694, a4: 0, c1: 350, c2: 0, ad1: 2800, ad2: 0, w: 110 }; const code = "H30-612-15 B (CAN)";
-  const desp = [[874, "AG083GT", T(10, 42)], [875, "AF431GU", T(10, 42)], [876, "AE402HE", T(10, 43)], [877, "AG083GT", T(10, 43)], [878, "AF431GU", T(10, 43)], [879, "AE402HE", T(11, 4)], [880, "AG083GT", T(11, 4)], [881, "AF431GU", T(11, 5)], [882, "AE402HE", T(11, 24)], [883, "AG083GT", T(11, 45)], [884, "AF431GU", T(11, 55)], [885, "AE402HE", T(12, 7)]];
+  const desp = [[874, "AA303CC", T(10, 42)], [875, "AA202BB", T(10, 42)], [876, "AA101AA", T(10, 43)], [877, "AA303CC", T(10, 43)], [878, "AA202BB", T(10, 43)], [879, "AA101AA", T(11, 4)], [880, "AA303CC", T(11, 4)], [881, "AA202BB", T(11, 5)], [882, "AA101AA", T(11, 24)], [883, "AA303CC", T(11, 45)], [884, "AA202BB", T(11, 55)], [885, "AA101AA", T(12, 7)]];
   const cargas = [T(8, 2), T(8, 27), T(8, 51), T(9, 18), T(9, 40), T(10, 1), T(10, 24), T(10, 48), T(11, 10), T(11, 31), T(11, 49), T(12, 3)];
   const extras = { 876: 30, 879: 20, 882: [40, true], 884: 25 };
   const rows = [];
@@ -913,9 +913,9 @@ function armarAuditoria() {
       union: i % 4 === 3 ? "por camión y hora" : "por remito (Observación)", patPl: cam.replace(/^(\w\w)(\d{3})(\w\w)$/, "$1 $2 $3") });
   });
   const r2 = recetaDesde("H21-620-15 B (CAN)").v;
-  rows.push({ remito: "3240", tipo: "X", camion: "CRN449", horaDesp: T(7, 20), cliente: "Club Social Plátanos · Cancha 2", formula: "H21-620-15 B (CAN)", m3: 3, plantista: "Felipe", extras: [], salida: T(7, 22), carga: { n: 1, inicio: T(7, 12), fin: T(7, 16), m3: 3, ciclos: 2, receta: 2, recNombre: "H21-620-15 B", origen: "leida", mats: matsFicticios(r2, 3, "H21-620-15 B (CAN)", 3240), v: r2, recOk: true, aguaOk: true }, union: "por remito (Observación)" });
-  rows.push({ remito: null, camion: "LES431", horaDesp: null, cliente: "—", formula: "H21-620-15 B (CAN)", m3: null, plantista: "—", extras: [], salida: T(7, 49), carga: { n: 2, inicio: T(7, 41), fin: T(7, 44), m3: 1.5, ciclos: 1, receta: 2, recNombre: "H21-620-15 B", origen: "leida", mats: matsFicticios(r2, 1.5, "H21-620-15 B (CAN)", 2), v: r2, recOk: true, aguaOk: true } });
-  rows.push({ remito: "3239", tipo: "X", camion: "CRN449", horaDesp: T(7, 58), cliente: "Club Social Plátanos · Cancha 2", formula: "H21-620-15 B (CAN)", m3: 3, plantista: "Felipe", extras: [], carga: null });
+  rows.push({ remito: "3240", tipo: "X", camion: "ABC101", horaDesp: T(7, 20), cliente: "Club Social Plátanos · Cancha 2", formula: "H21-620-15 B (CAN)", m3: 3, plantista: "Felipe", extras: [], salida: T(7, 22), carga: { n: 1, inicio: T(7, 12), fin: T(7, 16), m3: 3, ciclos: 2, receta: 2, recNombre: "H21-620-15 B", origen: "leida", mats: matsFicticios(r2, 3, "H21-620-15 B (CAN)", 3240), v: r2, recOk: true, aguaOk: true }, union: "por remito (Observación)" });
+  rows.push({ remito: null, camion: "ABC202", horaDesp: null, cliente: "—", formula: "H21-620-15 B (CAN)", m3: null, plantista: "—", extras: [], salida: T(7, 49), carga: { n: 2, inicio: T(7, 41), fin: T(7, 44), m3: 1.5, ciclos: 1, receta: 2, recNombre: "H21-620-15 B", origen: "leida", mats: matsFicticios(r2, 1.5, "H21-620-15 B (CAN)", 2), v: r2, recOk: true, aguaOk: true } });
+  rows.push({ remito: "3239", tipo: "X", camion: "ABC101", horaDesp: T(7, 58), cliente: "Club Social Plátanos · Cancha 2", formula: "H21-620-15 B (CAN)", m3: 3, plantista: "Felipe", extras: [], carga: null });
   rows.sort((a, b) => ((b.carga ? b.carga.inicio : b.horaDesp) - (a.carga ? a.carga.inicio : a.horaDesp)));
   S.audit = rows;
 }
@@ -989,8 +989,8 @@ function renderGuia() {
   $("guiaRoot").innerHTML = !S.guia ? "" : `<div class="guia"><div style="display:flex;align-items:center"><b>Qué probar</b><span class="sp"></span><button class="xbtn" onclick="S.guia=false;renderGuia()">×</button></div><ol>
     <li><b>La secuencia, como en Loop (decidida el 21/10):</b> <b>1)</b> primero se <b>despacha</b>: se graba el despacho y se imprime el remito con los m³ programados (stock teórico); <b>2)</b> la orden pasa a la <b>cola de carga</b> de la PC de la planta; <b>3)</b> se <b>carga</b> allá; <b>4)</b> al terminar, el stock se ajusta con los kilos reales y, si la carga salió distinta (PARAR), se corrige el remito: sale con lo cargado (m³ corregidos), completar con otra carga, o se tiró (despacho anulado).</li>
     <li><b>Dos pantallas.</b> Arriba, «Despacho» (oficina o tablet) y «Carga» (la PC de la planta) simulan los dos equipos. «Auditoría de carga» se ve desde cualquiera.</li>
-    <li><b>De una pantalla a la otra.</b> En Despacho, tocá el viaje de Las Acacias (12:20) y el camión libre <b>AF431GU</b>, y después «Despachar e imprimir»: se imprime el remito teórico y la orden va a la cola de carga. La tarjeta del camión dice «En cola de carga · Ver carga».</li>
-    <li><b>Cargar.</b> En «Carga», Club Social (AG083GT) ya está lista: <b>CARGAR</b>, mantené apretado «está abajo» y mirá los ciclos. Probá <b>Extra agua</b> durante la carga y después de terminar: queda registrado. El GPS marca la salida unos minutos después, y se ve el tiempo de carga y la espera hasta salir.</li>
+    <li><b>De una pantalla a la otra.</b> En Despacho, tocá el viaje de Las Acacias (12:20) y el camión libre <b>AA202BB</b>, y después «Despachar e imprimir»: se imprime el remito teórico y la orden va a la cola de carga. La tarjeta del camión dice «En cola de carga · Ver carga».</li>
+    <li><b>Cargar.</b> En «Carga», Club Social (AA303CC) ya está lista: <b>CARGAR</b>, mantené apretado «está abajo» y mirá los ciclos. Probá <b>Extra agua</b> durante la carga y después de terminar: queda registrado. El GPS marca la salida unos minutos después, y se ve el tiempo de carga y la espera hasta salir.</li>
     <li><b>Receta distinta.</b> TOP (12:10) usa la receta 13: el cemento (350 contra 330) <b>frena</b> la carga y el agua (110 contra 168) <b>se resalta pero no frena</b>. En Despacho avisa antes. Como <b>Bautista</b>, «Resolver» y después «Simular… › Corrigieron la receta 13».</li>
     <li><b>Parar a mitad</b> con el PARAR rojo: sale con lo cargado, completar con otra carga o se tiró. Antes de arrancar, «Cancelar…».</li>
     <li><b>Cortes:</b> «Simular…» › cortar internet. Lo que está en la planta sigue andando, y la cola se carga igual, sin pedir nada extra; las órdenes nuevas esperan. También se puede cortar la red local PC ↔ planta o el puente.</li>

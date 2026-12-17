@@ -99,7 +99,7 @@ Barras por media hora de 06:00 a 19:00: **camiones necesarios** contra una líne
 
 ## 7. Despacho diario (cambio mínimo)
 
-- La tarjeta del pedido muestra **"Próximo: viaje 3/5 · cargar 09:40 · AF431GU"** y avisa en rojo si ya pasó la hora de carga (como el borde rojo de Loop).
+- La tarjeta del pedido muestra **"Próximo: viaje 3/5 · cargar 09:40 · AA202BB"** y avisa en rojo si ya pasó la hora de carga (como el borde rojo de Loop).
 - Al despachar, `registrar_despacho` marca como `despachado` el primer viaje pendiente del pedido (o el que se elija) y guarda `dispatch_id`. `anular_despacho` lo vuelve a `planificado`.
 - Si el pedido no tiene viajes, todo sigue exactamente como hoy.
 - **"No se pierde nada"**: la misma condición de la Fase 1, para todos los campos del despacho.
@@ -139,7 +139,7 @@ Todo con el interruptor, salvo el punto B, que es un error que afecta a todos.
 
 **D. No asignar un camión ocupado**
 - En la vista Día y en el gerenciador, un camión no se puede asignar a un viaje si en ese momento está haciendo otro viaje. Choca si su viaje anterior vuelve a planta después de la carga de este, en este pedido o en otro.
-- Se marca en rojo ("AF431GU todavía vuelve de Obra X a las 09:40") y se sugieren camiones libres.
+- Se marca en rojo ("AA202BB todavía vuelve de Obra X a las 09:40") y se sugieren camiones libres.
 
 **E. Dimensionar la flota con pocos camiones bien usados**
 - Por pedido, mostrar el cálculo: **"Ciclo: carga 10 + ida 25 + descarga 15 + lavado 10 + vuelta 25 = 85 min · un camión cada 15 min → para no cortar el hormigonado hacen falta 6 camiones"**.
@@ -169,7 +169,7 @@ Rama local `loop/fase-2-viajes` (worktree `~/Documents/rebucret-fase2`, sin push
 - **Semana:** en el formulario, "Empieza a cargar a las 06:20 · 5 viajes" debajo de la hora; si choca en la boca de carga con otro pedido de la misma planta, en rojo "Choca con [obra] en la boca de carga" y dos botones de llegada sugerida (antes/después, de a 5 min). Recuadro "Viajes" con m³ por camión y minutos entre camiones. Al guardar (crear o editar) se arman los viajes; si fallan, el pedido queda y se avisa. Tarjeta: "5 viajes · 👍"; menú ⋯ › Viajes abre el gerenciador.
 - **Gerenciador** (`components/gerenciador-viajes.tsx`): encabezado (cliente, obra, fórmula, finalidad, bomba, llegada, entregado/total), Gantt carga gris / ida celeste / descarga ámbar con m³ / vuelta verde; despachados sólidos con ✓ y sin controles; pendientes claros con m³ editable, camión sugerido y quitar. −5/+5 min, Ajustar a la hora actual, Agregar viaje (faltante), aviso de m³ que faltan/sobran. Si el pedido no tiene viajes muestra la propuesta sin guardar. Guardar → `guardar_viajes_pedido` + Actividad con lo que cambió (por viaje).
 - **Vista Día:** barra "Ordenar el día" (muestra el plan propuesto por pedido con camión; "Guardar plan del día" lo graba; deshabilitado si hay horas sin guardar) y "3 de 5 pedidos confirmados"; por pedido "Armar viajes / Viajes (5)" y "👍 Confirmar" (o "Confirmado · quién · cuándo", tocando se quita; queda en Actividad). Gráfico de demanda por media hora 06–19 con la línea de camiones disponibles y en rojo donde faltan.
-- **Despacho diario:** en la tarjeta "Próximo: viaje 3/5 · cargar 09:40 · AF431GU" (rojo si ya pasó la hora de carga) y "👍 Confirmado"; en Despachar camión, selector "Viaje" (por defecto el próximo, con sus m³ y camión sugeridos); ⋯ › Viajes. Nada más cambia en el diálogo.
+- **Despacho diario:** en la tarjeta "Próximo: viaje 3/5 · cargar 09:40 · AA202BB" (rojo si ya pasó la hora de carga) y "👍 Confirmado"; en Despachar camión, selector "Viaje" (por defecto el próximo, con sus m³ y camión sugeridos); ⋯ › Viajes. Nada más cambia en el diálogo.
 - **Actividad** (supervisor): "Funciones nuevas en prueba", lista de usuarios con interruptor; cada cambio queda en Actividad (tipo nuevo "Usuarios" en el filtro). Esta sección se ve siempre (es la llave), avisa si falta la migración.
 - **Sin el interruptor ninguna pantalla cambia.** Lo único que corre igual para todos: si un pedido **ya tiene** viajes, editarlo en Semana, cambiar la hora o el método en la vista Día o "Editar total" en Despacho diario regenera sus pendientes; y la base marca el viaje al despachar.
 
@@ -219,7 +219,7 @@ Misma rama `loop/fase-2-viajes` (rebasada sobre main). Commits: `ed5cf88` migrac
 - **C · Viajes en la grilla de Semana** (con el interruptor). Los pedidos con viajes se ven viaje por viaje en la franja de su hora de llegada, con obra, hora, n/N, m³ y camión. Despachado va en verde y pendiente en violeta. Tocar un viaje abre el gerenciador, que suma el botón "Editar pedido"; el menú ⋯ del pedido queda en cada viaje. Sin el interruptor la grilla queda igual.
 - **D · Camión ocupado.**
   - `choquesDeCamion()` detecta cuando el viaje anterior del mismo camión vuelve a planta después de la carga de este, en el mismo pedido o en otro, de cualquier planta.
-  - En el gerenciador, los camiones ocupados figuran "(ocupado)" y no se pueden elegir. Si queda alguno, sale en rojo "AF431GU todavía vuelve de Obra X a las 09:40", con botones de camiones libres, y no deja guardar.
+  - En el gerenciador, los camiones ocupados figuran "(ocupado)" y no se pueden elegir. Si queda alguno, sale en rojo "AA202BB todavía vuelve de Obra X a las 09:40", con botones de camiones libres, y no deja guardar.
   - En la vista Día sale el mismo aviso por pedido, con los libres.
   - El planificador recibe los viajes de la otra planta y los despachados como ventanas ocupadas y nunca pone un camión en dos viajes que se pisan.
   - Al rearmar, el camión que se conservaba se quita si quedaría pisado.
@@ -253,7 +253,7 @@ Misma rama `loop/fase-2-viajes` (rebasada sobre main). Commits: `ed5cf88` migrac
 #### Revisión de la 2b (05/10/2026)
 APROBADO CON CAMBIOS. Arreglado en `1a3e64c`:
 - **M1 · un camión nunca en dos viajes a la vez.**
-  - `choquesDeCamion` ahora marca **los dos** viajes que se pisan, en los dos sentidos: el otro carga antes ("AF431GU todavía vuelve de X a las 09:40") o después ("AF431GU tiene que cargar para X a las 09:00, antes de volver de este viaje"). Vale para cualquier pedido y cualquier planta, también para los despachados.
+  - `choquesDeCamion` ahora marca **los dos** viajes que se pisan, en los dos sentidos: el otro carga antes ("AA202BB todavía vuelve de X a las 09:40") o después ("AA202BB tiene que cargar para X a las 09:00, antes de volver de este viaje"). Vale para cualquier pedido y cualquier planta, también para los despachados.
   - El gerenciador no deja guardar después de ±5 min, "Ajustar a la hora actual", cambio de m³ o "Agregar viaje".
   - "Agregar viaje" solo propone el camión del último viaje si llega a volver.
   - Al rearmar un pedido (cambio de hora, etc.) se miran los viajes de los otros pedidos del día. Si el camión que se conservaba quedaría pisado, se quita y queda en Actividad ("Camión quitado: …").
