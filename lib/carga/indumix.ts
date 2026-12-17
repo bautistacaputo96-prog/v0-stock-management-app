@@ -12,7 +12,7 @@
 import { SALIDAS, type Salida } from "@/lib/carga/tipos"
 
 /** Versión del script publicado (`public/puente/indumix.js`). Tiene que coincidir con la del archivo (lo controla una prueba). */
-export const VERSION_SCRIPT = 1
+export const VERSION_SCRIPT = 2
 
 /** Orígenes de la pestaña de Indumix que pueden hablar con /api/carga/puente/* (variable PUENTE_ORIGENES, separada por comas). */
 export const ORIGENES_INDUMIX = ["http://192.168.0.10"]
@@ -91,6 +91,68 @@ export function variablesReporte(mapa = MAPA_REPORTE): string[] {
     if (m) for (const n of [m.real, m.teorico, m.corregido]) r.add(PREFIJO_REPORTE + n)
   }
   return [...r]
+}
+
+// ───────────────────────────── Recetas editadas en la pantalla RECETAS de Indumix (solo mirar) ─────────────────────────────
+
+/**
+ * Lo que se vio en la captura del 04/11 (pantalla RECETAS, «guardar-receta»):
+ * - la receta abierta en el editor es `Receta.neReceta` (1 a 20). La ESCRIBE la pantalla de Indumix al elegir una
+ *   receta para editar; el puente solo la lee. Nada que ver con `@GV.nReceta`, que es la receta elegida para CARGAR;
+ * - sus valores, en `Receta.Receta_Editar.*` (por m³; el aditivo en gramos);
+ * - GUARDAR: la pantalla escribe el campo y enseguida `Receta.beReceta` 1 y 0 (todo en ~0,1 s, un guardado por campo).
+ *   El puente lee cada ~3 s: casi nunca llega a ver ese pulso, por eso un cambio sin pulso visto queda «sin confirmar».
+ * - `CopiaReceta`, `PegaReceta`, `ModifReceta`, `CancelReceta`: banderas de la pantalla (siempre 0 en la captura);
+ *   se anotan si se ven en 1, para aprender.
+ */
+export const VAR_RECETA_ABIERTA = "Receta.neReceta"
+export const VAR_RECETA_GUARDAR = "Receta.beReceta"
+export const PREFIJO_RECETA = "Receta.Receta_Editar."
+export const MARCAS_RECETA = ["Receta.CopiaReceta", "Receta.PegaReceta", "Receta.ModifReceta", "Receta.CancelReceta"] as const
+
+export type CampoReceta =
+  | "Nombre" | "Arido1" | "Arido2" | "Arido3" | "Arido4" | "Cemento1" | "Cemento2" | "Agua1" | "Aditivo1" | "Aditivo2"
+  | "SecArido1" | "SecArido2" | "SecArido3" | "SecArido4" | "Habilitado"
+
+/**
+ * Los campos del editor (lista cerrada): a qué salida corresponden, la unidad de Indumix y el máximo que se acepta
+ * (por m³; generoso, para no rechazar un valor real: en la captura el mayor árido fue 1.100 kg y el aditivo 3.400 g).
+ */
+export const CAMPOS_RECETA: Record<CampoReceta, { nombre: string; salida: Salida | null; unidad: string; max: number | null }> = {
+  Nombre: { nombre: "Nombre", salida: null, unidad: "", max: null },
+  Arido1: { nombre: "Tolva 1", salida: "arido_1", unidad: "kg", max: 5000 },
+  Arido2: { nombre: "Tolva 2", salida: "arido_2", unidad: "kg", max: 5000 },
+  Arido3: { nombre: "Tolva 3", salida: "arido_3", unidad: "kg", max: 5000 },
+  Arido4: { nombre: "Tolva 4", salida: "arido_4", unidad: "kg", max: 5000 },
+  Cemento1: { nombre: "Rosca 1", salida: "cemento_1", unidad: "kg", max: 2000 },
+  Cemento2: { nombre: "Rosca 2", salida: "cemento_2", unidad: "kg", max: 2000 },
+  Agua1: { nombre: "Agua", salida: "agua", unidad: "L", max: 1000 },
+  Aditivo1: { nombre: "Aditivo 1", salida: "aditivo_1", unidad: "g", max: 100000 },
+  Aditivo2: { nombre: "Aditivo 2", salida: "aditivo_2", unidad: "g", max: 100000 },
+  SecArido1: { nombre: "Orden Tolva 1", salida: null, unidad: "", max: 99 },
+  SecArido2: { nombre: "Orden Tolva 2", salida: null, unidad: "", max: 99 },
+  SecArido3: { nombre: "Orden Tolva 3", salida: null, unidad: "", max: 99 },
+  SecArido4: { nombre: "Orden Tolva 4", salida: null, unidad: "", max: 99 },
+  Habilitado: { nombre: "Habilitada", salida: null, unidad: "", max: 1 },
+}
+export const LISTA_CAMPOS_RECETA = Object.keys(CAMPOS_RECETA) as CampoReceta[]
+
+/** Lo que el puente lee para mirar el editor de recetas (una segunda lectura por tic, aparte del estado). */
+export const VARIABLES_RECETA = [VAR_RECETA_ABIERTA, VAR_RECETA_GUARDAR, ...MARCAS_RECETA, ...LISTA_CAMPOS_RECETA.map((c) => PREFIJO_RECETA + c)]
+
+/** «guardada» = el puente vio el pulso de GUARDAR; «sin_confirmar» = cambió pero el pulso no se llegó a ver. */
+export const ESTADOS_RECETA = ["guardada", "sin_confirmar"] as const
+export type EstadoReceta = (typeof ESTADOS_RECETA)[number]
+export type CambioReceta = { campo: CampoReceta; antes: string | number | null; despues: string | number | null }
+
+/** «Rosca 1 (CP 40): 350 → 365 kg» para la pantalla. `nombrePlanta` = lo que dice Indumix de esa salida, si se sabe. */
+export function textoCambioReceta(c: { campo: string; antes: unknown; despues: unknown }, nombrePlanta?: string | null): string {
+  const info = (CAMPOS_RECETA as Record<string, (typeof CAMPOS_RECETA)[CampoReceta] | undefined>)[c.campo]
+  const v = (x: unknown) => (x == null || x === "" ? "—" : typeof x === "number" ? x.toLocaleString("es-AR") : String(x))
+  if (!info) return `${c.campo}: ${v(c.antes)} → ${v(c.despues)}`
+  if (c.campo === "Nombre") return `Nombre: «${v(c.antes)}» → «${v(c.despues)}»`
+  if (c.campo === "Habilitado") return `Habilitada: ${c.antes === 1 ? "sí" : c.antes === 0 ? "no" : v(c.antes)} → ${c.despues === 1 ? "sí" : c.despues === 0 ? "no" : v(c.despues)}`
+  return `${info.nombre}${nombrePlanta ? ` (${nombrePlanta})` : ""}: ${v(c.antes)} → ${v(c.despues)}${info.unidad ? ` ${info.unidad}` : ""}`
 }
 
 /** Candidatas para el diagnóstico (7.4): SUPOSICIONES; la que no existe vuelve vacía. */
@@ -213,7 +275,7 @@ function valoresValidos(x: unknown, permitidas: Set<string> | null, largo: numbe
 
 export const TIPOS_EVENTO = [
   "carga_nueva", "carga_terminada", "visto_tarde", "fin_sospechado", "contador_reinicio", "proceso", "pb_inicio", "pb_parada",
-  "reloj_reinicio", "puente_arranco", "contador_salto", "datos_carga", "suspendida", "reanudada",
+  "reloj_reinicio", "puente_arranco", "contador_salto", "datos_carga", "suspendida", "reanudada", "receta_editada",
 ] as const
 export type TipoEvento = (typeof TIPOS_EVENTO)[number]
 export const EVENTOS_DE_CARGA: TipoEvento[] = ["carga_nueva", "carga_terminada", "visto_tarde", "fin_sospechado", "datos_carga"]
@@ -227,7 +289,49 @@ export type EventoPuente = {
   at_pc: string | null
   contador: number | null
   fin_estimado: boolean
-  datos: Record<string, string | number | boolean | null>
+  /** primitivos; solo `receta_editada` trae además `cambios` (validados aparte, con lista cerrada) */
+  datos: Record<string, string | number | boolean | null | CambioReceta[]>
+}
+
+/**
+ * Datos de un `receta_editada` (validación estricta): receta 1 a 20, nombre ≤ 40, estado, cómo se cerró, banderas
+ * vistas y de 1 a 15 cambios, cada uno de un campo de la lista cerrada (sin repetir), con números entre 0 y el máximo
+ * del campo (o null si Indumix no dio un número) y el nombre como texto ≤ 40.
+ */
+export function validarDatosReceta(d: unknown): { ok: true; datos: EventoPuente["datos"] } | Malo {
+  if (!esObjeto(d)) return malo("Datos de la receta inválidos.")
+  const extra = clavesExtra(d, ["receta", "nombre", "estado", "por", "marcas", "cambios"])
+  if (extra.length) return malo(`Dato desconocido en la receta: ${extra[0].slice(0, 30)}`)
+  const n = entero(d.receta)
+  if (n == null || n < 1 || n > 20) return malo("Número de receta inválido (1 a 20).")
+  if (d.nombre != null && (typeof d.nombre !== "string" || d.nombre.length > 40)) return malo("Nombre de receta inválido.")
+  if (!ESTADOS_RECETA.includes(d.estado as EstadoReceta)) return malo("Estado de la receta inválido.")
+  if (d.por != null && !["cambio_de_receta", "quieto"].includes(String(d.por))) return malo("Cierre de la receta inválido.")
+  if (d.marcas != null && (typeof d.marcas !== "string" || !/^[A-Za-z,]{0,80}$/.test(d.marcas))) return malo("Marcas de la receta inválidas.")
+  if (!Array.isArray(d.cambios) || !d.cambios.length || d.cambios.length > LISTA_CAMPOS_RECETA.length) return malo("Cambios de la receta inválidos.")
+  const vistos = new Set<string>()
+  const cambios: CambioReceta[] = []
+  for (const c of d.cambios) {
+    if (!esObjeto(c) || clavesExtra(c, ["campo", "antes", "despues"]).length) return malo("Cambio de receta inválido.")
+    const campo = c.campo as CampoReceta
+    if (typeof campo !== "string" || !Object.prototype.hasOwnProperty.call(CAMPOS_RECETA, campo)) return malo("Campo de receta desconocido.")
+    if (vistos.has(campo)) return malo("Campo de receta repetido.")
+    vistos.add(campo)
+    const info = CAMPOS_RECETA[campo]
+    const valor = (v: unknown): { ok: boolean; v: string | number | null } => {
+      if (v == null) return { ok: true, v: null }
+      if (info.max == null) return typeof v === "string" && v.length <= 40 ? { ok: true, v } : { ok: false, v: null }
+      return typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= info.max ? { ok: true, v } : { ok: false, v: null }
+    }
+    const a = valor(c.antes), b = valor(c.despues)
+    if (!a.ok || !b.ok) return malo(`Valor inválido en ${campo}.`)
+    if (a.v === b.v) return malo(`Cambio sin cambio en ${campo}.`)
+    cambios.push({ campo, antes: a.v, despues: b.v })
+  }
+  const datos: EventoPuente["datos"] = { receta: n, nombre: (d.nombre as string | null) ?? null, estado: d.estado as EstadoReceta, cambios }
+  if (d.por != null) datos.por = String(d.por)
+  if (d.marcas) datos.marcas = d.marcas as string
+  return { ok: true, datos }
 }
 
 export function validarEvento(x: unknown): { ok: true; evento: EventoPuente } | Malo {
@@ -240,6 +344,14 @@ export function validarEvento(x: unknown): { ok: true; evento: EventoPuente } | 
   const contador = x.contador == null ? null : entero(x.contador)
   if (x.contador != null && (contador == null || contador < 0 || contador > 1e9)) return malo("Contador inválido.")
   if (EVENTOS_DE_CARGA.includes(x.tipo as TipoEvento) && !(contador != null && contador > 0)) return malo("Falta el contador de la carga.")
+  if (x.tipo === "receta_editada") {
+    // No es de una carga: sin contador, con su hora y sus datos de receta (lista cerrada)
+    if (contador != null) return malo("Una receta editada no lleva contador.")
+    if (x.at_pc == null) return malo("Falta la hora de la receta editada.")
+    const r = validarDatosReceta(x.datos)
+    if (!r.ok) return r
+    return { ok: true, evento: { id: x.id, tipo: "receta_editada", at_pc: x.at_pc as string, contador: null, fin_estimado: false, datos: r.datos } }
+  }
   const datos: EventoPuente["datos"] = {}
   if (x.datos != null) {
     if (!esObjeto(x.datos)) return malo("Datos del evento inválidos.")
