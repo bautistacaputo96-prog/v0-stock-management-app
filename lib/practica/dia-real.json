@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "nota": "Día real de noviembre con las dos plantas. Obras, clientes y patentes cambiados. Tiempos de viaje y descarga del GPS de ese día; Canning a la Obra 1 estimado (65 min, sin viaje directo medido).",
+  "etiqueta": "Un jueves de noviembre",
+  "traslado_min": 50,
+  "plantas": {
+    "canning": { "carga_min": 15, "descarga_directa_min": 28, "descarga_bomba_min": 31, "tolerancia_min": 15, "bocas_carga": 1 },
+    "hudson": { "carga_min": 10, "descarga_directa_min": 40, "descarga_bomba_min": 50, "tolerancia_min": 15, "bocas_carga": 1 }
+  },
+  "camiones": [
+    { "id": "c1", "patente": "AA901AA", "capacidad_m3": 8, "amanece": "canning", "en_taller": false },
+    { "id": "c2", "patente": "AA902AA", "capacidad_m3": 8, "amanece": "hudson", "en_taller": false },
+    { "id": "c3", "patente": "AA903AA", "capacidad_m3": 8, "amanece": "canning", "en_taller": false },
+    { "id": "c4", "patente": "AA904AA", "capacidad_m3": 8, "amanece": "canning", "en_taller": true },
+    { "id": "c5", "patente": "AA905AA", "capacidad_m3": 8, "amanece": "canning", "en_taller": true }
+  ],
+  "pedidos": [
+    { "id": "p1", "obra": "Obra 1", "cliente": "Cliente A", "planta": "canning", "hora": "06:30", "m3": 8,
+      "m3_por_viaje": 8, "metodo": "bomba", "formula": "H30", "ida_min": 65, "ida_otra_planta_min": 15,
+      "descarga_min_por_viaje": 30, "espaciado_min": null, "ultimo_ingreso": "18:00" },
+    { "id": "p2", "obra": "Obra 2", "cliente": "Cliente B", "planta": "canning", "hora": "07:45", "m3": 26.5,
+      "m3_por_viaje": 8, "metodo": "directo", "formula": "H8", "ida_min": 6, "ida_otra_planta_min": null,
+      "descarga_min_por_viaje": 30, "espaciado_min": null, "ultimo_ingreso": "18:00" },
+    { "id": "p3", "obra": "Obra 1", "cliente": "Cliente A", "planta": "hudson", "hora": "08:20", "m3": 37,
+      "m3_por_viaje": 8, "metodo": "bomba", "formula": "H30", "ida_min": 15, "ida_otra_planta_min": 65,
+      "descarga_min_por_viaje": 30, "espaciado_min": null, "ultimo_ingreso": "18:00" },
+    { "id": "p4", "obra": "Obra 3", "cliente": "Cliente C", "planta": "canning", "hora": "13:00", "m3": 47,
+      "m3_por_viaje": 8, "metodo": "bomba", "formula": "H30", "ida_min": 6, "ida_otra_planta_min": null,
+      "descarga_min_por_viaje": 25, "espaciado_min": null, "ultimo_ingreso": "18:00" }
+  ],
+  "real": {
+    "pedidos": [
+      { "id": "p1", "primera_llegada": "09:33", "fin": "10:15", "viajes": 1, "camiones": 1, "vuelta_min": null },
+      { "id": "p2", "primera_llegada": "10:21", "fin": "14:58", "viajes": 4, "camiones": 1, "vuelta_min": 4 },
+      { "id": "p3", "primera_llegada": "08:23", "fin": "13:44", "viajes": 5, "camiones": 2, "vuelta_min": 11 },
+      { "id": "p4", "primera_llegada": "14:43", "fin": "17:35", "viajes": 6, "camiones": 3, "vuelta_min": 4 }
+    ],
+    "traslados": [
+      { "camion": "c1", "de": "canning", "a": "hudson", "sale": "10:15" },
+      { "camion": "c1", "de": "hudson", "a": "canning", "sale": "11:40" },
+      { "camion": "c2", "de": "hudson", "a": "canning", "sale": "13:44" }
+    ],
+    "noche": [
+      { "camion": "c1", "duerme": "canning" },
+      { "camion": "c2", "duerme": "canning" },
+      { "camion": "c3", "duerme": "canning" }
+    ]
+  }
+}

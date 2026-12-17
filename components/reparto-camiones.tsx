@@ -9,6 +9,8 @@
  * y Alquilado recalculan en el momento. RepartoCamiones: el bloque de la vista Día (camiones, pedidos, opciones,
  * gráfico, guardar). Canning / Hudson / Ambas son vistas del mismo armado. Solo con el interruptor de funciones nuevas.
  * Si la migración del reparto no está aplicada, el bloque muestra la sugerencia y no deja guardar el reparto.
+ * Modo práctica (docs/specs/2026-12-17-dia-camiones-practica.md): con `practica`, el hook arma un día de ejemplo en
+ * memoria (lib/reparto-practica.ts) y nada lee ni escribe la base: cada función que escribe arranca con su guarda.
  */
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { createClient } from "@/lib/supabase/client"
@@ -22,6 +24,7 @@ import { currentUserName, usePermisos } from "@/lib/current-user"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { parametrosDePlanta, aMin, aHora } from "@/lib/planificador"
 import { leerDatosDia, armarVistaDia, ID_ALQUILADO, type DatosDia, type AjustesPedidos, type PedidoDia } from "@/lib/reparto-dia"
+import { datosInventado, datosDiaReal, validarDiaReal, TEXTO_PRACTICA, type DiaReal, type EscenarioPractica } from "@/lib/reparto-practica"
 import {
   contarTraslados, textoNoche, trasladoDe, mismoReparto, guardarReparto, guardarTraslado, validarReparto, lineaTraslados,
   horaArgentina, estadoPedido, tiemposViaje, textoCamionDia, textoCamionCorto, origenesPorCamion, opcionesHora, minutosDeHora,
@@ -60,9 +63,13 @@ const clonar = (r: Reparto): Reparto => JSON.parse(JSON.stringify(r))
 
 export type TrasladoForm = { minutos: string; km: string; litros: string }
 
-export function useRepartoDia({ dia, plants, activo }: { dia: Date; plants: Plant[]; activo: boolean }) {
+export function useRepartoDia({ dia, plants, activo, practica = null }: { dia: Date; plants: Plant[]; activo: boolean; /** Modo práctica: día de ejemplo en memoria, sin base */ practica?: EscenarioPractica | null }) {
   const [cargando, setCargando] = useState(false)
   const [datos, setDatos] = useState<DatosDia | null>(null)
+  // Práctica: qué escenario está cargado (al salir o cambiar, se empieza de cero), el día real y por qué no abrió
+  const [escenarioCargado, setEscenarioCargado] = useState<EscenarioPractica | null>(null)
+  const [diaReal, setDiaReal] = useState<DiaReal | null>(null)
+  const [errorPractica, setErrorPractica] = useState<string | null>(null)
   const [ruta, setRuta] = useState<{ minutos: number; km: number } | null>(null)
   const [edicion, setEdicion] = useState<Reparto | null>(null)
   // Horas y métodos cambiados en la tabla, sin guardar: el día se recalcula con ellos en el momento
@@ -92,6 +99,27 @@ export function useRepartoDia({ dia, plants, activo }: { dia: Date; plants: Plan
     if (!activo || !clavePlantas) return
     setCargando(true)
     try {
+      // Práctica: el día sale de lib/reparto-practica.ts, en memoria; nunca se lee la base
+      if (practica) {
+        let d: DatosDia | null = null, dr: DiaReal | null = null, error: string | null = null
+        try {
+          if (practica === "inventado") d = datosInventado(fechaDia, plants)
+          else {
+            const v = validarDiaReal((await import("@/lib/practica/dia-real.json")).default)
+            if (v.ok) { dr = v.dia; d = datosDiaReal(v.dia, fechaDia, plants) } else error = v.error
+          }
+        } catch (e) {
+          error = e instanceof Error ? e.message : String(e)
+        }
+        setDatos(d)
+        setDiaReal(dr)
+        setErrorPractica(error)
+        setEscenarioCargado(practica)
+        const f = d?.traslado.fila
+        setTrasladoForm({ minutos: f ? String(f.minutos) : "", km: "", litros: "" })
+        if (limpiar) { setEdicion(null); setAjustes({}); setCortes({}); setPrioridades({}); setAlquiladoState(false); setPerfilState(PERFIL_POR_DEFECTO); setRearmarPlan(false) }
+        return
+      }
       const d = await leerDatosDia(createClient(), fechaDia, plants)
       setDatos(d)
       const f = d.traslado.fila
@@ -100,12 +128,15 @@ export function useRepartoDia({ dia, plants, activo }: { dia: Date; plants: Plan
     } finally {
       setCargando(false)
     }
-  }, [activo, clavePlantas, fechaDia]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activo, clavePlantas, fechaDia, practica]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { cargar(true) }, [cargar])
+  // Práctica: al salir, la próxima vez arranca de cero
+  useEffect(() => { if (!practica) setEscenarioCargado(null) }, [practica])
 
   // Ruta del mapa entre las dos plantas (solo para mostrar y como respaldo del traslado)
   const plantRows = datos?.plantRows || []
   useEffect(() => {
+    if (practica) return
     if (!activo || plantRows.length !== 2) return
     const [a, b] = plantRows
     if (a.gps_lat == null || a.gps_lng == null || b.gps_lat == null || b.gps_lng == null) return
@@ -115,10 +146,12 @@ export function useRepartoDia({ dia, plants, activo }: { dia: Date; plants: Plan
       .then((d) => { if (vivo && Number(d?.minutos) > 0) setRuta({ minutos: Number(d.minutos), km: Number(d.km) || 0 }) })
       .catch(() => {})
     return () => { vivo = false }
-  }, [activo, plantRows])
+  }, [activo, plantRows, practica])
 
   // Listo = ya se cargó este día (aunque esté recargando: se sigue con lo último hasta que llegue lo nuevo)
-  const listo = activo && !!datos && datos.fecha === fechaDia && datos.plants.map((p) => p.id).join(",") === clavePlantas && datos.plantRows.length > 0
+  // (en la práctica, el día es del escenario elegido: sus dos plantas pueden venir en otro orden que las de la vista)
+  const listo = activo && !!datos && datos.fecha === fechaDia && datos.plantRows.length > 0
+    && (practica ? escenarioCargado === practica : datos.plants.map((p) => p.id).join(",") === clavePlantas)
   // El motor lo recibe por pedido: cada pedido de esa obra toma el corte cambiado
   const cortes = useMemo(() => {
     const out: Record<string, number | null> = {}
@@ -216,6 +249,7 @@ export function useRepartoDia({ dia, plants, activo }: { dia: Date; plants: Plan
   }
 
   async function guardar(): Promise<string | null> {
+    if (practica) return TEXTO_PRACTICA
     if (!vigente) return "No hay reparto para guardar"
     const invalido = validarReparto(vigente, (id) => patentes[id] || "Un camión", (id) => nombres[id] || "la otra planta", traslado)
     if (invalido) return invalido
@@ -235,6 +269,7 @@ export function useRepartoDia({ dia, plants, activo }: { dia: Date; plants: Plan
   const textoTrasladoFila = (f: { minutos: number | null; km: number | null; litros: number | null } | null) =>
     f && f.minutos ? `${f.minutos} min${f.km ? ` · ${f.km} km` : ""}${f.litros ? ` · ${f.litros} L` : ""}` : "sin cargar"
   async function guardarTrasladoForm(): Promise<{ error: string | null; detalle?: string }> {
+    if (practica) return { error: TEXTO_PRACTICA }
     if (!trasladoCambiado) return { error: null }
     if (!trasladoValido || plants.length !== 2) return { error: "Revisá el traslado: los minutos son obligatorios y todo tiene que ser mayor a 0" }
     const { error } = await guardarTraslado(createClient(), plants[0].id, plants[1].id, { minutos: trasladoNuevo.minutos!, km: trasladoNuevo.km, litros: trasladoNuevo.litros }, currentUserName())
@@ -247,6 +282,8 @@ export function useRepartoDia({ dia, plants, activo }: { dia: Date; plants: Plan
   const nAjustes = { horas: Object.values(ajustes).filter((a) => a.hora).length, metodos: Object.values(ajustes).filter((a) => a.metodo).length, cortes: Object.keys(cortesObra).length }
   return {
     vista, datos, fechaDia, ajustes, nAjustes, perfil, prioridades, cortes, alquilado, rearmarPlan,
+    /** Modo práctica: el escenario, el día real (para «Lo que pasó ese día») y por qué no se pudo abrir */
+    practica, diaReal: practica === "real" ? diaReal : null, errorPractica: practica ? errorPractica : null,
     /** El día con otras opciones (por ejemplo, rearmando también los viajes ajustados a mano) */
     armarCon: (o: { rearmarManuales?: boolean }) => (datos && listo ? armarVistaDia(datos, { ...opcionesVista, ...o }) : null),
     hayCambios: !!edicion || nAjustes.horas + nAjustes.metodos + nAjustes.cortes > 0,
@@ -295,10 +332,13 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
   onGuardado?: () => void
 }) {
   const { toast } = useToast()
-  const { puede, ajustaPedido } = usePermisos()
+  const { puede, ajustaPedido: ajustaPedidoReal } = usePermisos()
+  // Práctica (D3): adentro todo es editable para cualquiera (nada se escribe)
+  const enPractica = !!rep.practica
   // Ordenar el día y el reparto por camión: programacion.editar o despacho.cargar; Guardar y confirmar: programacion.editar
-  const editaReparto = puede("programacion", "editar") || puede("despacho", "cargar")
+  const editaReparto = enPractica || puede("programacion", "editar") || puede("despacho", "cargar")
   const editaTodo = puede("programacion", "editar")
+  const ajustaPedido = (p: Parameters<typeof ajustaPedidoReal>[0]) => enPractica || ajustaPedidoReal(p)
   const [ayuda, setAyuda] = useState(false)
   const [abiertos, setAbiertos] = useState<Set<string>>(new Set())
   const [plan, setPlan] = useState<PlanGuardar | null>(null)
@@ -311,7 +351,7 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
   const [mailTrabajando, setMailTrabajando] = useState<"ver" | "enviar" | null>(null)
   // La última opción del cartel que se usó (con «Deshacer»)
   const [aplicada, setAplicada] = useState<Aplicada | null>(null)
-  useEffect(() => { if (rep.activo) cargarEmpresasBombeo(createClient()).then(setEmpresas) }, [rep.activo])
+  useEffect(() => { if (rep.activo && !rep.practica) cargarEmpresasBombeo(createClient()).then(setEmpresas) }, [rep.activo, rep.practica])
   useEffect(() => { setAplicada(null) }, [rep.fechaDia])
 
   const v = rep.vista
@@ -403,6 +443,7 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
   const opcionesTraslados = res.traslados
 
   async function guardarSoloReparto() {
+    if (rep.practica) { toast({ title: TEXTO_PRACTICA }); return }
     const error = await rep.guardar()
     if (error) toast({ title: "No se guardó el reparto", description: error, variant: "destructive" })
     else toast({ title: "Reparto guardado", description: "Lo ven las dos plantas, desde cualquier computadora. Quedó en Actividad." })
@@ -410,6 +451,7 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
 
   /** El plan de "Guardar y confirmar"; con `rearmar`, los ajustados a mano también se rearman (el motor los vuelve a armar) */
   function abrirGuardarYConfirmar(rearmar = false) {
+    if (rep.practica) { toast({ title: TEXTO_PRACTICA }); return }
     const vr = rearmar && v!.manuales.length ? rep.armarCon({ rearmarManuales: true }) || v! : v!
     const p = planGuardarYConfirmar({
       tituloDia, ajustes, resultado: vr.resultado, viajesGuardados: rep.datos?.viajes || {}, vigente: Object.fromEntries(Object.entries(vr.vigente).filter(([id]) => !esFicticio(id))), guardado: rep.guardado?.reparto || null,
@@ -423,6 +465,7 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
 
   /** Quien solo carga pedidos (programacion.cargar): guarda la hora y el método de sus filas y rearma esos viajes, como el Guardar de siempre */
   async function guardarMisFilas() {
+    if (rep.practica) { toast({ title: TEXTO_PRACTICA }); return }
     setTrabajando(true)
     const sb = createClient()
     const usuario = currentUserName()
@@ -454,6 +497,7 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
   }
 
   async function guardarYConfirmar() {
+    if (rep.practica) { toast({ title: TEXTO_PRACTICA }); return }
     if (!plan) return
     setTrabajando(true)
     const sb = createClient()
@@ -511,6 +555,7 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
   }
 
   async function llamarMail(accion: "ver" | "enviar") {
+    if (rep.practica) { toast({ title: TEXTO_PRACTICA }); return }
     setMailTrabajando(accion)
     try {
       const r = await fetch("/api/programacion/armado-dia", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fecha: rep.fechaDia, accion }) })
@@ -524,6 +569,7 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
   }
 
   async function alternarConfirmado(p: PedidoDia) {
+    if (rep.practica) { toast({ title: TEXTO_PRACTICA }); return }
     const { errores } = await confirmarPedidos(createClient(), [p], currentUserName(), !p.confirmado_at)
     if (errores.length) toast({ title: "No se pudo confirmar", description: errores.join(" · "), variant: "destructive" })
     await rep.cargar(false)
@@ -612,7 +658,7 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
         <div className="flex items-start gap-2 flex-wrap">
           <div className="min-w-0">
             <p className="text-sm font-medium flex items-center gap-1.5 flex-wrap">
-              <Truck className="h-4 w-4" /> Camiones del día · {tituloDia} <NuevoBadge />
+              <Truck className="h-4 w-4" /> Camiones del día · {enPractica ? `PRÁCTICA · ${tituloDia}` : tituloDia} <NuevoBadge />
               <button type="button" className="text-muted-foreground hover:text-foreground" title="Cómo se calcula" aria-label="Cómo se calcula" onClick={() => setAyuda(!ayuda)}><CircleHelp className="h-4 w-4" /></button>
             </p>
             <p className="text-xs text-muted-foreground">
@@ -621,12 +667,15 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
             </p>
           </div>
           <div className="ml-auto flex items-center gap-1.5">
-            {!editaTodo && puede("programacion", "cargar") && Object.keys(ajustes).some((id) => { const o = original(id); return !!o && ajustaPedido(o) }) && (
+            {/* Práctica (D5): Guardar y confirmar se ve, deshabilitado; los otros guardados no aparecen */}
+            {/* (el botón deshabilitado no recibe el mouse: el cartel va en el span) */}
+            {enPractica && <span title={TEXTO_PRACTICA} className="inline-flex"><Button size="sm" disabled title={TEXTO_PRACTICA}>Guardar y confirmar</Button></span>}
+            {!enPractica && !editaTodo && puede("programacion", "cargar") && Object.keys(ajustes).some((id) => { const o = original(id); return !!o && ajustaPedido(o) }) && (
               <Button size="sm" onClick={guardarMisFilas} disabled={conAlquilado || trabajando} title="Guarda la hora y el método de tus pedidos cambiados">
                 {trabajando ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Guardar"}
               </Button>
             )}
-            {editaTodo ? (
+            {enPractica ? null : editaTodo ? (
               <Button size="sm" onClick={() => abrirGuardarYConfirmar(false)} disabled={conAlquilado || trabajando || sinPedidos} title={conAlquilado ? TEXTO_ESCENARIO : undefined}>
                 {trabajando ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : "Guardar y confirmar"}
               </Button>
@@ -647,20 +696,20 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
                     rep.ordenarDia()
                   }}><ListOrdered className="h-3.5 w-3.5 mr-2" />Ordenar el día</DropdownMenuItem>
                 )}
-                <DropdownMenuItem disabled={!!mailTrabajando || sinPedidos} onSelect={() => llamarMail("ver")}><Mail className="h-3.5 w-3.5 mr-2" />Ver el mail</DropdownMenuItem>
+                {!enPractica && <DropdownMenuItem disabled={!!mailTrabajando || sinPedidos} onSelect={() => llamarMail("ver")}><Mail className="h-3.5 w-3.5 mr-2" />Ver el mail</DropdownMenuItem>}
                 <DropdownMenuItem disabled={!rep.hayCambios && !rep.rearmarPlan && !conAlquilado && !Object.keys(rep.prioridades).length} onSelect={() => { setAplicada(null); rep.descartar() }}><X className="h-3.5 w-3.5 mr-2" />Descartar cambios</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
         </div>
-        {conAlquilado && <p className="text-xs text-muted-foreground text-right">{TEXTO_ESCENARIO}.</p>}
-        {rep.hayCambios && <p className="text-xs text-amber-700 dark:text-amber-400">Cambios sin guardar ({cambiosTxt}): todo lo de abajo ya los usa.</p>}
+        {conAlquilado && !enPractica && <p className="text-xs text-muted-foreground text-right">{TEXTO_ESCENARIO}.</p>}
+        {rep.hayCambios && <p className="text-xs text-amber-700 dark:text-amber-400">{enPractica ? `Cambios de la práctica (${cambiosTxt}): no se guardan.` : `Cambios sin guardar (${cambiosTxt}): todo lo de abajo ya los usa.`}</p>}
         {!rep.hayCambios && guardadoManda && <p className="text-xs text-muted-foreground">Se ve como se guardó. Cualquier cambio (o «Ordenar el día» en ⋯) rearma el día.</p>}
 
         {/* Ayuda (?) */}
         {ayuda && (
           <div className="text-xs text-muted-foreground rounded-md bg-muted/50 px-3 py-2 space-y-1">
-            <p>{estadoTxt}</p>
+            <p>{enPractica ? "Es una práctica con un día de ejemplo: lo que toques no se guarda." : estadoTxt}</p>
             <p>Cómo arma: cada vez que un camión queda libre, lo manda al pedido que lo necesita antes (si dos lo necesitan a la vez, al de prioridad o al de bomba). Cada pedido arranca a la hora que pediste; desde ahí los camiones se reparten entre las dos plantas. La primera carga del día es a las {REGLAS_REPARTO.primeraCarga}.</p>
             <p>Prioridad: desempata. Prioridad fuerte: ese pedido no cede camiones (se arma primero y el resto alrededor). La bomba no espera: si compite con un directo, se queda con el camión.</p>
             <p>El reparto entre plantas (dónde arranca cada camión, si pasa a la otra planta y dónde termina) es una sugerencia: en Ambas se cambia camión por camión, y lo que se toca a mano manda.</p>
@@ -838,10 +887,12 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
                           <Truck className="h-3 w-3" />{nViajes ? `Viajes (${nViajes})` : "Armar viajes"}
                         </Button>
                       )}
-                      <Button size="sm" variant="ghost" className={cn("h-6 px-1.5 text-[11px]", orig.confirmado_at && "text-emerald-700 dark:text-emerald-400")} disabled={!ajusta}
-                        title={orig.confirmado_at ? `Confirmado por ${orig.confirmado_por || "-"} · ${format(new Date(orig.confirmado_at), "dd/MM HH:mm")} (tocá para quitar)` : "Confirmar"} onClick={() => alternarConfirmado(orig)}>
-                        👍{orig.confirmado_at ? " ✓" : ""}
-                      </Button>
+                      <span className="inline-flex" title={enPractica ? TEXTO_PRACTICA : undefined}>
+                        <Button size="sm" variant="ghost" className={cn("h-6 px-1.5 text-[11px]", orig.confirmado_at && "text-emerald-700 dark:text-emerald-400")} disabled={!ajusta || enPractica}
+                          title={enPractica ? TEXTO_PRACTICA : orig.confirmado_at ? `Confirmado por ${orig.confirmado_por || "-"} · ${format(new Date(orig.confirmado_at), "dd/MM HH:mm")} (tocá para quitar)` : "Confirmar"} onClick={() => alternarConfirmado(orig)}>
+                          👍{orig.confirmado_at ? " ✓" : ""}
+                        </Button>
+                      </span>
                     </span>
                   </div>
                   {/* Desplegable: tiempos de este pedido (sigue abierto al recalcular) */}
@@ -908,8 +959,8 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
           <p key={`b${i}`} className="text-xs flex items-start gap-1 text-amber-700 dark:text-amber-400"><AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" />{a.texto}</p>
         ))}
 
-        {/* Mail del armado (fase B): estado y Enviar ahora */}
-        {!sinPedidos && (
+        {/* Mail del armado (fase B): estado y Enviar ahora (no en la práctica) */}
+        {!sinPedidos && !enPractica && (
           <div className="flex items-start gap-2 flex-wrap text-xs text-muted-foreground">
             <Mail className="h-3.5 w-3.5 mt-0.5 shrink-0" />
             <div className="space-y-0.5 min-w-0">
