@@ -3,6 +3,11 @@ import { configPuente, derivaMs, LIMITE_ESTADO, normalizarVivo, validarEstado } 
 import { TEXTO_FALTA_MIGRACION, errorPuente, exigirPuente, guardarVivo, json, leerCuerpo, opciones } from "@/lib/carga/puente-servidor"
 import { procesarEventosEstado, reintentarAuto } from "@/lib/carga/emparejar-servidor"
 
+
+/** Última vez que corrió el reintento automático por puesto (en memoria de la instancia; alcanza para espaciarlo) */
+const ultimoReintento = new Map<string, number>()
+const REINTENTO_CADA_MS = 60_000
+
 export const dynamic = "force-dynamic"
 
 export const OPTIONS = (req: Request) => opciones(req)
@@ -34,8 +39,13 @@ export async function POST(req: Request) {
 
     // Eventos en orden: cada uno se graba primero (por su id) y después se procesa (M4); tope de cargas por hora (M5)
     const resultado = await procesarEventosEstado(sb, x.puesto, c.eventos, { deriva, ahora, instancia: c.instancia })
-    // M1: las cargas sin despacho de las últimas 2 h, otra vez por el automático (un despacho grabado después)
-    await reintentarAuto(sb, x.puesto, ahora)
+    // M1: las cargas sin despacho de las últimas 2 h, otra vez por el automático (un despacho grabado después).
+    // Como mucho una vez por minuto por puesto, o cuando llegan eventos (revisión 17/12: cada 2–5 s eran ~50 consultas)
+    const ultimo = ultimoReintento.get(x.puesto.id) ?? 0
+    if (c.eventos.length || ahora - ultimo >= REINTENTO_CADA_MS) {
+      ultimoReintento.set(x.puesto.id, ahora)
+      await reintentarAuto(sb, x.puesto, ahora)
+    }
     const cfg = configPuente({ puesto: { id: x.puesto.id, nombre: x.puesto.nombre, etapa: x.puesto.etapa }, lee_reportes: x.credencial.lee_reportes })
     return json({ ok: true, eventos: resultado, ...(c.config_v && c.config_v !== cfg.config_v ? { config_cambio: true } : {}) }, 200, origen)
   } catch (e) {
