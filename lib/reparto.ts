@@ -70,7 +70,12 @@ export type Perfil = (typeof REGLAS_REPARTO.perfiles)[PerfilId]
 /** Prioridad de un pedido: normal desempata; fuerte no cede camiones */
 export type Prioridad = "normal" | "fuerte"
 /** Cómo se arma la sugerencia: si los camiones cruzan de planta en el día y dónde arranca cada uno (null = cualquiera) */
-export type ConfigDia = { cruzar: boolean; arranques: Record<string, string | null> }
+/**
+ * Cómo se arma la sugerencia: `cruzar` (los camiones pueden cambiar de planta en el día), dónde arranca cada uno y
+ * `topes` (poda de traslados, 17/12): cambios de planta en el día como máximo por camión, contando desde donde arranca
+ * (sin tope, `maxCambios`); 0 = todo el día en la planta donde arranca.
+ */
+export type ConfigDia = { cruzar: boolean; arranques: Record<string, string | null>; topes?: Record<string, number> }
 export const PERFIL_POR_DEFECTO: PerfilId = "rec"
 
 // ---------------------------------------------------------------------------
@@ -140,6 +145,8 @@ export type EntradaDia = {
   config?: ConfigDia | null
   /** Sugerencia sin la búsqueda de dónde arranca cada camión (solo «sin cruces» y «con cruces») */
   sinBusqueda?: boolean
+  /** Sugerencia sin la poda de traslados innecesarios (para comparar en las pruebas) */
+  sinPoda?: boolean
   /**
    * Pedidos que no se rearman (viajes ajustados a mano en el gerenciador): quedan con sus viajes guardados, que van
    * también en `fijos` para que ocupen a sus camiones y la boca.
@@ -424,6 +431,8 @@ type EstCam = {
   /** Ningún viaje nuevo carga antes de esto (06:00, ahora, el ficticio) */
   lb: number
   cruzar: boolean; ventanas: Ventana[] | null; usado: boolean
+  /** Cambios de planta como máximo en el día (con `cruzar`, sin reparto) */
+  tope: number
 }
 type EstPed = {
   pr: PedidoReparto; p: PedidoParaViajes; id: string; plantId: string; prm: Parametros; obra: string; conBomba: boolean
@@ -532,6 +541,8 @@ function armarCon(ent: EntradaDia, modo: { config: ConfigDia | null; reparto: Re
       lb: Math.max(ini, ent.desde ?? -H, c.disponibleDesde ?? -H),
       // Con reparto, el camión sin tramos (sin dato de dónde está) puede ir a cualquiera
       cruzar: conTramos ? false : modo.reparto ? true : !!modo.config?.cruzar,
+      // Cambios de planta como máximo en el día (la sugerencia puede ponerle un tope por camión: poda de traslados)
+      tope: (!modo.reparto ? modo.config?.topes?.[c.id] : null) ?? reglas.maxCambios,
     }
   })
 
@@ -561,7 +572,7 @@ function armarCon(ent: EntradaDia, modo: { config: ConfigDia | null; reparto: Re
       const seq = [...(ec.arranca ? [ec.arranca] : []), ...ec.ocup.filter((e) => e.inicio < x - E).map((e) => e.plantId), X, ...ec.ocup.filter((e) => e.inicio >= x - E).map((e) => e.plantId)]
       let cambios = 0
       for (let i = 1; i < seq.length; i++) if (seq[i] !== seq[i - 1]) cambios++
-      if (cambios > reglas.maxCambios) return null
+      if (cambios > ec.tope) return null
     }
     const aca = prev ? prev.plantId === X : !ec.arranca || ec.arranca === X
     return { x, libre, trip, aca }
@@ -814,9 +825,13 @@ function pedidoFijado(s: EstPed, ent: EntradaDia, perfil: Perfil, reglas: Reglas
  * La sugerencia del reparto entre plantas (5.6): se arma el día con cada candidato y queda el de menor costo
  * [atraso ponderado, traslados] (antes, el de los pedidos con prioridad fuerte: no ceden camiones): (1) cada camión
  * donde amaneció, sin cruces; (2) lo mismo con cruces; (3) búsqueda del arranque: cada camión arrancando en la otra
- * planta (con el traslado de las 06:00), con y sin cruces, mientras baje. Sin fuertes, nunca es peor que (1).
- * Ningún candidato deja a las bombas, sumadas, peor que en (1) (la bomba no espera por un traslado), salvo que mejore
- * a un pedido con prioridad fuerte.
+ * planta (con el traslado de las 06:00), con y sin cruces, mientras baje; (4) poda de traslados innecesarios: cada
+ * camión que cambia de planta en el día (o arranca movido) se prueba sin traslados en el día (todo el día donde durmió
+ * o donde arranca: `config.topes` 0, y a los demás que así cambiarían más de planta, de tope los cambios que tenían) y
+ * queda si [fuertes, atraso ponderado] no sube y hay menos traslados, mientras baje. Sin fuertes, nunca es peor que
+ * (1). Ningún candidato deja a las bombas, sumadas, peor que en (1) (la bomba no espera por un traslado), salvo que
+ * mejore a un pedido con prioridad fuerte. La sugerencia siempre trae su `config` (con los `topes`): rearmarla con esa
+ * config da el mismo día.
  */
 export function sugerirReparto(ent: EntradaDia): ResultadoDia {
   const reglas = ent.reglas || REGLAS_REPARTO
@@ -847,6 +862,46 @@ export function sugerirReparto(ent: EntradaDia): ResultadoDia {
         for (const cruzar of [false, true]) {
           const r = armar({ cruzar, arranques: { ...cfg.arranques, [c.id]: pl.id } })
           if (menor(r, mejora || mejor)) mejora = r
+        }
+      }
+    }
+    if (!mejora) break
+    mejor = mejora
+  }
+  if (ent.sinPoda) return mejor
+  // (4) Poda de traslados innecesarios (17/12): la búsqueda prueba «cruzar» para todos a la vez, no «este camión no
+  // cruza». Mientras mejore, cada camión con algún cambio de planta en el día (o que arranca en otra planta que donde
+  // durmió) se prueba todo el día donde durmió y, si arrancaba movido, todo el día donde arranca (arranque ahí y tope 0).
+  // Si así otro camión pasa a cambiar más de planta que antes (el armado le da el trabajo al que se libera antes), se le
+  // pone de tope los cambios que tenía y se vuelve a armar. Queda la variante si [fuertes, atraso ponderado] no sube,
+  // los traslados bajan y cumple la regla de la bomba.
+  const poda = (a: ResultadoDia, b: ResultadoDia) => bombaOk(a) && fuertes(a) <= fuertes(b) && a.costo![0] <= b.costo![0] && a.costo![1] < b.costo![1]
+  /** Cambios de planta de un camión en el día, desde donde arranca (como el tope del armado) */
+  const cambiosDe = (r: ResultadoDia, id: string) => {
+    let pl = r.config!.arranques[id] ?? null, n = 0
+    for (const v of r.viajes.filter((x) => x.camionId === id).sort((a, b) => a.inicioCarga - b.inicioCarga)) {
+      if (pl && v.plantId !== pl) n++
+      pl = v.plantId
+    }
+    return n
+  }
+  for (let it = 0; it < reglas.vueltasBusqueda; it++) {
+    let mejora: ResultadoDia | null = null
+    const cfg = mejor.config!
+    const antes = Object.fromEntries(ent.camiones.map((c) => [c.id, cambiosDe(mejor, c.id)]))
+    for (const c of ent.camiones) {
+      const ts = mejor.tramos[c.id] || []
+      const arranca = ts[0]?.plantId ?? null
+      if (!arranca || (ts.length < 2 && !mejor.arranquesMovidos.includes(c.id))) continue
+      for (const pl of [...new Set([c.amanece, arranca])]) {
+        if (!pl) continue
+        let config: ConfigDia = { ...cfg, arranques: { ...cfg.arranques, [c.id]: pl }, topes: { ...cfg.topes, [c.id]: 0 } }
+        for (let k = 0; k <= ent.camiones.length; k++) {
+          const r = armar(config)
+          if (poda(r, mejor) && (!mejora || menorNota(nota(r), nota(mejora)))) mejora = r
+          const suben = ent.camiones.filter((o) => o.id !== c.id && cambiosDe(r, o.id) > antes[o.id])
+          if (!suben.length) break
+          config = { ...config, topes: { ...config.topes, ...Object.fromEntries(suben.map((o) => [o.id, antes[o.id]])) } }
         }
       }
     }

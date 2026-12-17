@@ -398,3 +398,32 @@ Se hace todo junto (1a + 1b, aprobado). Si no llega todo para el 17:
 | La bomba no espera | Sin respuesta → **se mantiene**, adaptada (D3) |
 
 Sin preguntas abiertas.
+
+## 15. Poda de traslados innecesarios, 17/12
+
+**Problema:** la búsqueda de 5.6 prueba «con cruces» para todos los camiones a la vez y dónde arranca cada uno, pero no
+«este camión no cruza». Por eso la sugerencia a veces mandaba un camión a la otra planta sin que hiciera falta: en el día
+inventado de la práctica, dejar a `practica-c1` o `practica-c2` todo el día donde durmieron daba 1 traslado menos sin
+que ningún pedido empeorara (`impactoCamion`: `trasladosExtra: -1`, todo lo demás 0).
+
+**Paso 4 de la sugerencia** (`sugerirReparto`, después de la búsqueda; puro y determinista):
+
+- Mientras mejore: cada camión que en la sugerencia cambia de planta en el día (o arranca en otra planta que donde
+  durmió) se prueba **todo el día donde durmió** y, si arrancaba movido, también **todo el día donde arranca**.
+- Se expresa en la config: `ConfigDia.topes` = cambios de planta en el día como máximo por camión (sin tope,
+  `maxCambios`); el camión probado arranca en esa planta con tope 0. Si con eso el armado le da el trabajo a otro camión
+  que así cambia más de planta que antes (el que se libera antes, aunque esté en la otra planta), a ese se le pone de
+  tope los cambios que tenía y se vuelve a armar.
+- Queda la variante si cumple la regla de la bomba (`bombaOk`), los fuertes y el atraso ponderado no suben y los
+  traslados bajan. Entre varias, la de menor [fuertes, atraso, traslados].
+- La sugerencia sigue trayendo su `config` (ahora con `topes`): el cartel de opciones, `impactoCamion`, el mail y la
+  pantalla la rearman igual. `EntradaDia.sinPoda` da la sugerencia de antes (para comparar en las pruebas).
+
+**Resultado medido** (2.000 días al azar con dos plantas, 2 a 7 camiones y 2 a 8 pedidos): 8.363 → 7.118 traslados
+(−1.245, en 494 días), ningún día peor; la sugerencia pasa de 2,9 a 4,3 ms promedio por día (máximo 47 ms). En el día
+inventado: 4 → 3 traslados con el mismo atraso. En el ejemplo del 05/11 (`reparto.test.mjs`) AA101AA ya no pasa a
+Canning para Pampero: con 4 camiones Pampero termina igual (18:13, sin esperas).
+
+**Pruebas** (`reparto-por-viaje.test.mjs`): en el día inventado ningún camión tiene un traslado que se saque sin que
+ningún pedido empeore; 600 días al azar: nunca peor que sin poda en [fuertes, atraso] ni en la regla de la bomba, nunca
+más traslados, la config rearma el mismo día y sin choques.
