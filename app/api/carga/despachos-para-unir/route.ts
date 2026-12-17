@@ -17,6 +17,7 @@ const num = (x: unknown) => (x == null || x === "" || !Number.isFinite(Number(x)
  * prueba, sin carga viva, más nuevos arriba; los «posibles» del emparejador (planta + hora + m³) primero.
  * Además (17/12), para hoy y la planta real, «Programado para hoy»: los viajes planificados sin despachar (o los pedidos
  * con m³ pendientes sin viajes), porque en Canning el remito se carga DESPUÉS de cargar el camión.
+ * GET ?puesto_id=&por_cargar=1 · solo lo programado de hoy, sin despachos y con la «Próxima carga» incluida («Por cargar»).
  */
 export async function GET(req: Request) {
   try {
@@ -27,6 +28,11 @@ export async function GET(req: Request) {
     const puesto = await cargarPuestoPorId(sb, String(q.get("puesto_id") || ""))
     if (!puesto) return error("El puesto de carga no existe.", 404)
     const ahora = Date.now()
+    // «Por cargar» de Cargas de hoy (17/12): solo lo programado de hoy de la planta real, con la «Próxima carga» incluida
+    if (q.get("por_cargar")) {
+      const programados = puesto.sistema === "indumix" ? await programadosDeHoy(sb, puesto, ahora, null, { conProxima: true }) : []
+      return NextResponse.json({ programados })
+    }
     let carga: any = null
     if (q.get("carga_id")) {
       const { data } = await sb.from("cargas").select("id, puesto_id, fin_at, inicio_at, created_at, m3, dispatch_id, pedido_id").eq("id", q.get("carga_id")).maybeSingle()

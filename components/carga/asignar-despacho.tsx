@@ -11,12 +11,12 @@ import { useCallback, useEffect, useState } from "react"
 import { X } from "lucide-react"
 import { useToast } from "@/hooks/use-toast"
 import { ToastAction } from "@/components/ui/toast"
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Buscador, coincide } from "@/components/despacho/buscador"
 import { cn } from "@/lib/utils"
 import { Btn, Tag, hhmm, m3t } from "./comun"
 import type { CargaFila } from "./usar-datos-carga"
-import { deshacerUnion, textoProgramado, type ProgramadoLista } from "@/lib/carga/asignar"
+import { deshacerUnion, porCargar, textoAtraso, textoProgramado, type PorCargar, type ProgramadoLista } from "@/lib/carga/asignar"
 
 export type DespachoParaUnir = {
   id: string; created_at: string; remito: string | null; remito_tipo: string | null; patente: string | null; obra: string | null; cliente: string | null
@@ -157,6 +157,101 @@ export function ProximaCarga({ puestoId, proxima, puedeCargar, onCambio }: { pue
           </DialogContent>
         </Dialog>
       )}
+    </div>
+  )
+}
+
+/**
+ * «Por cargar» (17/12, cola del día estilo Loop): lo programado de hoy de la planta que falta cargar, por hora; el
+ * atrasado en rojo. Tocar un renglón = «Próxima carga» con ese viaje (la misma acción del botón), con confirmación.
+ * Se lee solo (cada `cadaMs`, con la pestaña a la vista) y cada vez que cambia `clave` (las cargas o la próxima).
+ */
+export function PorCargarLista({ puestoId, proxima, ocupados, puedeCargar, ahora, cadaMs, clave, onCambio }: {
+  puestoId: string; proxima: CargaFila | null; ocupados: Set<string>; puedeCargar: boolean; ahora: number; cadaMs: number; clave: string; onCambio: () => void
+}) {
+  const { toast } = useToast()
+  const [progs, setProgs] = useState<ProgramadoParaElegir[] | null>(null)
+  const [err, setErr] = useState<string | null>(null)
+  const [elegir, setElegir] = useState<PorCargar | null>(null)
+  const [ocupado, setOcupado] = useState(false)
+  useEffect(() => {
+    let vivo = true
+    const leer = () => {
+      if (document.visibilityState !== "visible") return
+      fetch(`/api/carga/despachos-para-unir?puesto_id=${encodeURIComponent(puestoId)}&por_cargar=1`)
+        .then(async (r) => { const j = await r.json().catch(() => ({})); if (!vivo) return; if (!r.ok) setErr(j?.error || `Error ${r.status}`); else { setErr(null); setProgs(j.programados || []) } })
+        .catch(() => vivo && setErr("Sin internet."))
+    }
+    leer()
+    const t = setInterval(leer, cadaMs)
+    return () => { vivo = false; clearInterval(t) }
+  }, [puestoId, cadaMs, clave])
+  // La próxima elegida de un programado (sin remito): su viaje o su pedido
+  const px = proxima && !proxima.dispatch_id ? { viaje_id: proxima.viaje_id ?? null, pedido_id: proxima.pedido_id ?? null } : null
+  const lista = porCargar(progs || [], { ahora, ocupados, proxima: px })
+  async function confirmar(p: PorCargar) {
+    setOcupado(true)
+    const r = await post("/api/carga/proxima", { puesto_id: puestoId, ...cuerpoProgramado(p) })
+    setOcupado(false)
+    if (!r.ok) { toast({ title: "No se pudo", description: r.error }); return }
+    setElegir(null)
+    toast({ title: `Próxima carga: ${textoProgramado(p)}`, description: "La próxima carga que haga Indumix queda con este viaje y se une sola al remito cuando lo carguen. Vence a las 2 h." })
+    onCambio()
+  }
+  // Dos renglones: hora · m³ · camión arriba; obra y cliente abajo. El atrasado, en rojo con «atrasado N min».
+  return (
+    <>
+      <Subtitulo texto="Por cargar" n={progs ? lista.length : null} />
+      {err && <div className="px-1 py-1 text-xs text-red-700">{err}</div>}
+      {!err && !progs && <div className="px-1 py-1 text-xs text-slate-700">Cargando…</div>}
+      {progs && !lista.length && <div className="px-1 py-1.5 text-xs text-slate-700">No queda nada programado para cargar hoy.</div>}
+      {lista.map((p) => {
+        const tarde = p.atrasadoMin != null && !p.proxima
+        const contenido = (
+          <>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[13px] font-medium tabular-nums">{p.tipo === "pedido" ? `llega ${hhmm(p.hora)}` : hhmm(p.hora)}</span>
+              {p.proxima ? <Tag tono="blue" className="text-[11px] font-medium">Próxima</Tag>
+                : tarde ? <span className="text-[11px] font-medium text-red-700">{textoAtraso(p.atrasadoMin as number)}</span> : null}
+              <span className="flex-1" />
+              <span className="whitespace-nowrap font-medium tabular-nums">{m3t(p.m3)} m³{p.tipo === "pedido" ? <span className="text-[11px] font-normal"> pend.</span> : ""}</span>
+              <span className={cn("min-w-[4.5rem] truncate text-right tracking-[.03em]", !p.patente && "text-slate-700")}>{p.patente || "sin camión"}</span>
+            </div>
+            <div className="mt-0.5 flex min-w-0 items-center gap-1">
+              <span className="min-w-0 truncate font-medium" title={p.obra || ""}>{p.obra || "Obra sin nombre"}</span>
+              {p.n != null && <span className="shrink-0 text-[11px] text-slate-700">· viaje {p.n}</span>}
+            </div>
+            {p.cliente && <div className="min-w-0 truncate text-[11px] text-slate-700" title={p.cliente}>{p.cliente}</div>}
+          </>
+        )
+        const clase = cn("d3c-card w-full rounded-md border border-r-[3px] px-2 py-1 text-left text-xs leading-tight text-slate-950",
+          p.proxima ? "border-blue-300 border-r-blue-600 bg-blue-50" : tarde ? "border-red-400 border-r-red-600 bg-red-50" : "border-slate-200 border-r-violet-700 bg-slate-50")
+        return puedeCargar && !p.proxima
+          ? <button key={p.viaje_id || p.pedido_id} className={cn(clase, "hover:ring-1 hover:ring-blue-400")} onClick={() => setElegir(p)}>{contenido}</button>
+          : <div key={p.viaje_id || p.pedido_id} className={clase}>{contenido}</div>
+      })}
+      {elegir && (
+        <Dialog open onOpenChange={(v) => !v && !ocupado && setElegir(null)}>
+          <DialogContent className="d3c k3c sm:max-w-[440px]">
+            <DialogHeader><DialogTitle>¿Es la próxima carga?</DialogTitle></DialogHeader>
+            <div className="text-[13px] font-medium text-slate-950">{elegir.tipo === "pedido" ? `llega ${hhmm(elegir.hora)}` : hhmm(elegir.hora)} · {textoProgramado(elegir)}</div>
+            <div className="text-xs text-slate-700">Se anota solo en el sistema: en Indumix se carga como siempre. Si ya había una, la reemplaza.</div>
+            <DialogFooter className="gap-2">
+              <Btn tono="ghost" disabled={ocupado} onClick={() => setElegir(null)}>Cancelar</Btn>
+              <Btn tono="pri" disabled={ocupado} onClick={() => void confirmar(elegir)}>Sí, es la próxima</Btn>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+    </>
+  )
+}
+
+/** Título de cada parte de «Cargas de hoy», con el contador. */
+export function Subtitulo({ texto, n }: { texto: string; n: number | null }) {
+  return (
+    <div className="sticky top-0 z-[1] -mx-1.5 flex items-center gap-1.5 border-b border-slate-300 bg-slate-100 px-2.5 py-0.5">
+      <h3 className="text-xs font-medium text-slate-950">{texto}</h3>{n != null && <span className="text-xs tabular-nums text-slate-700">{n}</span>}
     </div>
   )
 }

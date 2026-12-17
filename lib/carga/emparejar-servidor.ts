@@ -678,7 +678,7 @@ async function tieneCargaViva(sb: SB, dispatchId: string, excepto: string | null
  * sin carga viva (la propia `exceptoCarga` no cuenta) y, si un pedido de hoy no tiene viajes planificados, el pedido
  * con sus m³ pendientes. Solo lee.
  */
-export async function programadosDeHoy(sb: SB, puesto: PuestoMin, ahora: number, exceptoCarga: string | null = null): Promise<ProgramadoLista[]> {
+export async function programadosDeHoy(sb: SB, puesto: PuestoMin, ahora: number, exceptoCarga: string | null = null, o: { conProxima?: boolean } = {}): Promise<ProgramadoLista[]> {
   const { desde, hasta } = rangoDiaAR(ahora)
   const [vs, ps] = await Promise.all([
     sb.from("viajes").select("id, pedido_id, plant_id, n, m3, hora_carga, mixer_id, estado, dispatch_id, mixers(license_plate), scheduled_dispatches(status, suspendido_at, clients(name), construction_sites(name))")
@@ -695,7 +695,8 @@ export async function programadosDeHoy(sb: SB, puesto: PuestoMin, ahora: number,
   }))
   const ids = viajes.map((v) => v.id)
   const { data: cs } = ids.length ? await sb.from("cargas").select("id, viaje_id, estado").in("viaje_id", ids) : { data: [] }
-  const ocupados = new Set(((cs || []) as Fila[]).filter((c) => c.id !== exceptoCarga && !NO_VIVAS.includes(c.estado)).map((c) => c.viaje_id))
+  // «Por cargar» (17/12): el viaje elegido como «Próxima carga» (carga `pendiente`) sigue en la lista, marcado
+  const ocupados = new Set(((cs || []) as Fila[]).filter((c) => c.id !== exceptoCarga && !NO_VIVAS.includes(c.estado) && !(o.conProxima && c.estado === "pendiente")).map((c) => c.viaje_id))
   const pedidos = ((ps.data || []) as Fila[]).map((p) => ({
     id: p.id, plant_id: p.plant_id, status: p.status ?? null, quantity_m3: num(p.quantity_m3), dispatched_m3: num(p.dispatched_m3), scheduled_arrival_time: p.scheduled_arrival_time ?? null,
     obra: p.construction_sites?.name || null, cliente: p.clients?.name || null, suspendido_at: p.suspendido_at ?? null,

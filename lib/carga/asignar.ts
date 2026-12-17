@@ -296,3 +296,38 @@ export function avisoProgramado(c: { fin_at?: string | null; inicio_at?: string 
   if (r.sinRemito && ahora - fin > PEDIDO_AVISO_MS) return "Pasaron 4 h desde el fin y no hay ningún remito del pedido."
   return null
 }
+
+// ───────────── «Por cargar» de la columna Cargas de hoy (17/12, cola del día estilo Loop) ─────────────
+
+/** Un renglón de «Por cargar»: lo programado, si es la «Próxima carga» elegida y cuántos minutos va atrasado. */
+export type PorCargar = ProgramadoLista & { proxima: boolean; atrasadoMin: number | null }
+
+/** «atrasado 12 min» / «atrasado 1 h 05». */
+export function textoAtraso(min: number): string {
+  const m = Math.max(1, Math.floor(min))
+  return m < 60 ? `atrasado ${m} min` : `atrasado ${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")}`
+}
+
+/**
+ * «Por cargar»: lo programado de hoy que falta cargar (viene de `programadosDeHoy` con la próxima incluida), sin los
+ * viajes que ya tienen una carga leída o en curso (`ocupados`: lo ya cargado o elegido para una carga), en orden de hora
+ * (viajes y pedidos mezclados; mismo horario, por número de viaje). Atrasado = ya pasó su hora (la regla de la fase 2:
+ * del viaje, la hora de carga; del pedido sin viajes, la de llegada). Se marca el que es la «Próxima carga».
+ */
+export function porCargar(programados: ProgramadoLista[], o: { ahora: number; ocupados?: Set<string>; proxima?: { viaje_id?: string | null; pedido_id?: string | null } | null }): PorCargar[] {
+  const ocupados = o.ocupados || new Set<string>()
+  const px = o.proxima || null
+  const t = (h: string | null) => (h ? Date.parse(h) : NaN)
+  const esProxima = (p: ProgramadoLista) => !!px && (px.viaje_id ? p.viaje_id === px.viaje_id : !!px.pedido_id && p.tipo === "pedido" && p.pedido_id === px.pedido_id)
+  return programados
+    .filter((p) => !(p.viaje_id && ocupados.has(p.viaje_id)))
+    .map((p) => {
+      const dif = (o.ahora - t(p.hora)) / MIN
+      return { ...p, proxima: esProxima(p), atrasadoMin: Number.isFinite(dif) && dif > 0 ? Math.max(1, Math.floor(dif)) : null }
+    })
+    .sort((a, b) => {
+      const ta = t(a.hora), tb = t(b.hora)
+      if (Number.isFinite(ta) !== Number.isFinite(tb)) return Number.isFinite(ta) ? -1 : 1
+      return (ta - tb || 0) || (a.tipo === b.tipo ? 0 : a.tipo === "viaje" ? -1 : 1) || (a.n ?? 0) - (b.n ?? 0)
+    })
+}
