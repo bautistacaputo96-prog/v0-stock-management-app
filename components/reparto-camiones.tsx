@@ -27,9 +27,9 @@ import { leerDatosDia, armarVistaDia, ID_ALQUILADO, type DatosDia, type AjustesP
 import { datosInventado, datosDiaReal, validarDiaReal, TEXTO_PRACTICA, type DiaReal, type EscenarioPractica } from "@/lib/reparto-practica"
 import {
   contarTraslados, textoNoche, trasladoDe, mismoReparto, guardarReparto, guardarTraslado, validarReparto, lineaTraslados,
-  horaArgentina, estadoPedido, tiemposViaje, textoCamionCorto, origenesPorCamion, opcionesHora, minutosDeHora,
+  horaArgentina, estadoPedido, tiemposViaje, textoCamionDia, textoCamionCorto, mismoCamion, impactoCamion, textoImpacto, origenesPorCamion, opcionesHora, minutosDeHora,
   volverASugerencia as volverASugerenciaFn, esFicticio, TEXTO_ESCENARIO, REGLAS_REPARTO, PERFIL_POR_DEFECTO,
-  type Reparto, type PerfilId, type Prioridad, type Opciones,
+  type Reparto, type PerfilId, type Prioridad, type Opciones, type ImpactoCamion,
 } from "@/lib/reparto"
 import { choquesDeCamion, claveViaje, m3ParaSugerir, textoChoque, textoDescargaObra, textoTiempos, tiemposDelPedido, type PedidoParaViajes } from "@/lib/viajes"
 import { cargarEmpresasBombeo, textoBomba, bombaSinEmpresa, type EmpresaBombeo } from "@/lib/maestros"
@@ -379,6 +379,18 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
     }, 60)
     return () => clearTimeout(id)
   }, [v, vistaPlanta, aplicada])
+  // «Cambiar»: cuánto cambia el día con lo elegido para el camión abierto contra lo mejor. Solo ese camión, después de
+  // pintar (como las opciones de hora); un toque nuevo cancela el anterior.
+  const [impacto, setImpacto] = useState<{ id: string; i: ImpactoCamion | null } | null>(null)
+  useEffect(() => {
+    setImpacto(null)
+    const id = camionAbierto
+    if (!v || !id || !v.sugerido[id] || mismoCamion(v.vigente[id], v.sugerido[id])) return
+    const t = setTimeout(() => {
+      try { setImpacto({ id, i: impactoCamion(v.entrada, v.vigente, v.sugerido, id, v.resultado) }) } catch { setImpacto({ id, i: null }) }
+    }, 60)
+    return () => clearTimeout(t)
+  }, [v, camionAbierto])
 
   if (!rep.activo) return null
   if (!rep.listo || !v) {
@@ -866,7 +878,24 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
                       {celdasCamion({ id: m.id, r, taller })}
                     </div>
                     {abierto && r && (
-                      <div className="mt-1.5 rounded-md border bg-muted/40 px-2.5 py-2 flex items-center gap-x-3 gap-y-1.5 flex-wrap">
+                      <div className="mt-1.5 rounded-md border bg-muted/40 px-2.5 py-2 space-y-1.5">
+                      {/* Lo mejor para este camión (la sugerencia) y cuánto cambia el día con lo elegido */}
+                      {v.sugerido[m.id] && (
+                        <div className="space-y-1">
+                          <p><span className="text-muted-foreground">Lo mejor para </span>{textoCamionDia({ camionId: m.id, patente: m.license_plate, r: v.sugerido[m.id], nombres: rep.nombres, traslado: rep.traslado, traslados: rep.sugerencia?.traslados || [] })}</p>
+                          {mismoCamion(r, v.sugerido[m.id])
+                            ? <p className="text-[11px] text-emerald-700 dark:text-emerald-400">Está en lo mejor</p>
+                            : (
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <Button size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={() => { setAplicada(null); rep.volverASugerencia(m.id) }}>Usar lo mejor</Button>
+                                {impacto?.id === m.id
+                                  ? impacto.i && <span className={cn([impacto.i.pedidosTardeExtra, impacto.i.tardeExtra, impacto.i.trasladosExtra, impacto.i.esperaExtra].some((x) => x > 0) ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground")}>{textoImpacto(impacto.i)}</span>
+                                  : <span className="text-muted-foreground inline-flex items-center gap-1"><Loader2 className="h-3 w-3 animate-spin" />Comparando…</span>}
+                              </div>
+                            )}
+                        </div>
+                      )}
+                      <div className="flex items-center gap-x-3 gap-y-1.5 flex-wrap">
                         <span className="inline-flex items-center gap-1.5">
                           <span className="text-muted-foreground">Arranca en</span>
                           <PlantaBotones plantas={rep.plantas} valor={r.tramos[0]?.plantId ?? null} onElegir={(pl) => { if (!pl) return; setAplicada(null); rep.setArranca(m.id, pl) }} />
@@ -885,7 +914,7 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
                           <span className="text-muted-foreground">Termina en</span>
                           <PlantaBotones plantas={rep.plantas} valor={r.duerme} conferir onElegir={(pl) => { setAplicada(null); rep.setDuerme(m.id, pl) }} />
                         </span>
-                        {volver && <Button size="sm" variant="link" className="h-auto px-0 text-xs" onClick={() => { setAplicada(null); rep.volverASugerencia(m.id) }}>Volver a la sugerencia</Button>}
+                      </div>
                       </div>
                     )}
                     {avisosCamion(m.id).map((a, i) => (

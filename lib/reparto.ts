@@ -1662,6 +1662,54 @@ export function moverTodoElDia(reparto: Reparto, id: string, plantId: string): R
   return out
 }
 
+/**
+ * Cuánto cambia el día por lo elegido para un camión (vista Día, «Cambiar»): el día con el reparto vigente contra el
+ * mismo reparto con ese camión como en la sugerencia. Todo «Extra» es elegido − lo mejor (positivo = peor con lo
+ * elegido). Pedidos tarde = sin camiones, viajes que faltan, viaje después del corte o 1.er camión más tarde que la
+ * tolerancia; minutos tarde = la tardanza completa de los que pasan la tolerancia (como estadoPedido). Traslados y
+ * atraso ponderado = costoDelDia. Puro; no toca el armado. `actual` = el día ya armado con `vigente` (para no rearmarlo).
+ */
+export type ImpactoCamion = { igual: boolean; pedidosTardeExtra: number; tardeExtra: number; trasladosExtra: number; esperaExtra: number; atrasoExtra: number }
+export function impactoCamion(ent: EntradaDia, vigente: Reparto, sugerido: Reparto, camionId: string, actual?: ResultadoDia): ImpactoCamion {
+  const cero: ImpactoCamion = { igual: true, pedidosTardeExtra: 0, tardeExtra: 0, trasladosExtra: 0, esperaExtra: 0, atrasoExtra: 0 }
+  if (mismoCamion(vigente[camionId], sugerido[camionId])) return cero
+  // Como la pantalla: si el reparto es la sugerencia tal cual, el día es la sugerencia misma
+  const armado = (r: Reparto) => (mismoReparto(r, sugerido) ? armarDia({ ...ent, reparto: null }) : armarDia({ ...ent, reparto: r }))
+  const elegido = actual ?? armado(vigente)
+  const mejor = armado(volverASugerencia(vigente, sugerido, camionId))
+  const tarde = (r: ResultadoPedido) => {
+    const d = !r.hechos && r.primeraLlegada != null && r.llegadaPedida != null ? r.primeraLlegada - r.llegadaPedida : 0
+    return d > (r.tolerancia ?? 15) ? d : 0
+  }
+  const mal = (r: ResultadoPedido) => !r.viajes.length || (r.faltan ?? 0) > 0 || !!r.tardeCorte || tarde(r) > 0
+  const medir = (res: ResultadoDia) => {
+    const [atraso, traslados] = costoDelDia(res, ent.camiones)
+    return {
+      pedidosTarde: res.pedidos.filter(mal).length, tarde: Math.round(res.pedidos.reduce((s, r) => s + tarde(r), 0)),
+      espera: Math.round(res.pedidos.reduce((s, r) => s + (r.esperaTotal ?? 0), 0)), atraso, traslados,
+    }
+  }
+  const a = medir(elegido), b = medir(mejor)
+  const out = {
+    pedidosTardeExtra: a.pedidosTarde - b.pedidosTarde, tardeExtra: a.tarde - b.tarde, trasladosExtra: a.traslados - b.traslados,
+    esperaExtra: a.espera - b.espera, atrasoExtra: a.atraso - b.atraso,
+  }
+  return { igual: Object.values(out).every((x) => x === 0), ...out }
+}
+
+/** «Con lo que elegiste: 2 pedidos tarde más (+35 min) y 1 traslado más que con lo mejor» / «… el día queda igual» */
+export function textoImpacto(i: ImpactoCamion): string {
+  if (i.igual) return "Con lo que elegiste el día queda igual"
+  const mm = (n: number, uno: string, varios: string) => `${Math.abs(n)} ${plural(Math.abs(n), uno, varios)} ${n > 0 ? "más" : "menos"}`
+  const partes: string[] = []
+  if (i.pedidosTardeExtra) partes.push(`${mm(i.pedidosTardeExtra, "pedido tarde", "pedidos tarde")}${i.tardeExtra ? ` (${i.tardeExtra > 0 ? "+" : "−"}${textoDuracion(Math.abs(i.tardeExtra))})` : ""}`)
+  else if (i.tardeExtra) partes.push(`${textoDuracion(Math.abs(i.tardeExtra))} de atraso ${i.tardeExtra > 0 ? "más" : "menos"}`)
+  if (i.trasladosExtra) partes.push(mm(i.trasladosExtra, "traslado", "traslados"))
+  if (i.esperaExtra) partes.push(`${textoDuracion(Math.abs(i.esperaExtra))} ${i.esperaExtra > 0 ? "más" : "menos"} de espera en obra`)
+  if (!partes.length) return "Con lo que elegiste el día cambia muy poco"
+  return `Con lo que elegiste: ${lista(partes)} que con lo mejor`
+}
+
 /** La hora de salida de cada cambio de planta (la del traslado del armado si coincide; si no, llegada − traslado) */
 function salidasDe(camionId: string, r: RepartoCamion, traslado: Traslado, traslados: TrasladoCamion[]) {
   return r.tramos.map((t, i) => {
