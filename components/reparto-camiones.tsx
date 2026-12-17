@@ -12,7 +12,7 @@
  * Modo práctica (docs/specs/2026-12-17-dia-camiones-practica.md): con `practica`, el hook arma un día de ejemplo en
  * memoria (lib/reparto-practica.ts) y nada lee ni escribe la base: cada función que escribe arranca con su guarda.
  */
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createClient } from "@/lib/supabase/client"
 import { Card, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -95,8 +95,11 @@ export function useRepartoDia({ dia, plants, activo, practica = null }: { dia: D
    * Lee todo de nuevo (lib/reparto-dia.ts). limpiar = descarta la edición y los ajustes sin guardar (cambio de día,
    * después de guardar); sin limpiar (después de guardar el traslado o un viaje) lo editado se conserva.
    */
+  // M2: si se cambia de escenario antes de que termine una carga, la vieja no pisa a la nueva
+  const vuelta = useRef(0)
   const cargar = useCallback(async (limpiar = false) => {
     if (!activo || !clavePlantas) return
+    const n = ++vuelta.current
     setCargando(true)
     try {
       // Práctica: el día sale de lib/reparto-practica.ts, en memoria; nunca se lee la base
@@ -111,6 +114,7 @@ export function useRepartoDia({ dia, plants, activo, practica = null }: { dia: D
         } catch (e) {
           error = e instanceof Error ? e.message : String(e)
         }
+        if (n !== vuelta.current) return
         setDatos(d)
         setDiaReal(dr)
         setErrorPractica(error)

@@ -154,12 +154,15 @@ export function ProgramacionDia({ plants, fechaInicial }: { plants: Plant[]; /**
   const ve = useFuncionesNuevas()
   // Con el interruptor, un solo selector arriba (D12): Canning · Hudson · Ambas. Se recuerda en el navegador; la primera vez, Ambas.
   const [planVista, setPlanVistaState] = useState<string>("ambas")
+  // Práctica (D1): otra instancia del hook, con un día de ejemplo en memoria; el día real y sus cambios quedan intactos
+  const [practica, setPractica] = useState<EscenarioPractica | null>(null)
   useEffect(() => {
     try { const g = localStorage.getItem(LS_PLAN_DIA); if (g && (g === "ambas" || plants.some((p) => p.id === g))) setPlanVistaState(g) } catch {}
   }, [plants])
   const setPlanVista = (x: string) => { setPlanVistaState(x); try { localStorage.setItem(LS_PLAN_DIA, x) } catch {} }
   // «Tiempos y camiones» toma la planta del selector
-  useEffect(() => { if (ve && planVista !== "ambas" && planVista !== planta) setPlanta(planVista) }, [ve, planVista]) // eslint-disable-line react-hooks/exhaustive-deps
+  // En la práctica no: cambiar de planta ahí no toca la vista real (ni lee la base); al salir se sincroniza
+  useEffect(() => { if (!practica && ve && planVista !== "ambas" && planVista !== planta) setPlanta(planVista) }, [ve, planVista, practica]) // eslint-disable-line react-hooks/exhaustive-deps
   const enAmbas = ve && planVista === "ambas"
   const [viajesPorPedido, setViajesPorPedido] = useState<Record<string, ViajeRow[]>>({})
   const [gerenciar, setGerenciar] = useState<PedidoGerenciador | null>(null)
@@ -170,15 +173,13 @@ export function ProgramacionDia({ plants, fechaInicial }: { plants: Plant[]; /**
   const [tiempos, setTiempos] = useState<TiemposGps | null>(null)
   // Camiones por planta (solo con el interruptor). Con la migración aplicada, los camiones del día salen del reparto.
   const rep = useRepartoDia({ dia, plants, activo: ve })
-  // Práctica (D1): otra instancia del hook, con un día de ejemplo en memoria; el día real y sus cambios quedan intactos
-  const [practica, setPractica] = useState<EscenarioPractica | null>(null)
   const diaPractica = useMemo(() => addDays(startOfDay(new Date()), 1), [])
   const repPractica = useRepartoDia({ dia: diaPractica, plants, activo: ve && !!practica, practica })
   const plantasPr = useMemo(() => plantasPractica(plants), [plants])
   const enPractica = ve && !!practica
   // Si el día real no valida, la opción queda deshabilitada con el motivo
   const [errorReal, setErrorReal] = useState<string | null>(null)
-  useEffect(() => { if (practica === "real" && repPractica.errorPractica) setErrorReal(repPractica.errorPractica) }, [practica, repPractica.errorPractica])
+  useEffect(() => { if (practica === "real") setErrorReal(repPractica.errorPractica ?? null) }, [practica, repPractica.errorPractica])
   const entrarPractica = (e: EscenarioPractica) => { setVerSupuestos(false); setPractica(e) }
   const usaReparto = ve && rep.disponible && rep.listo
   const disp = useMemo(() => (usaReparto ? rep.camiones.map((c) => c.id) : disponibles), [usaReparto, rep.camiones, disponibles])
@@ -434,7 +435,7 @@ export function ProgramacionDia({ plants, fechaInicial }: { plants: Plant[]; /**
           <div className="flex items-center gap-2 flex-wrap">
             <div className="inline-flex rounded-md border border-amber-500 overflow-hidden" role="group" aria-label="Escenario">
               {(["inventado", "real"] as const).map((e) => (
-                <button key={e} type="button" aria-pressed={practica === e} disabled={e === "real" && !!errorReal} title={e === "real" && errorReal ? `No se puede abrir: ${errorReal}` : undefined}
+                <button key={e} type="button" aria-pressed={practica === e}
                   onClick={() => { if (practica !== e) setPractica(e) }}
                   className={cn("px-3 py-1.5 text-sm border-l border-amber-500 first:border-l-0 disabled:opacity-50 disabled:cursor-not-allowed", practica === e ? "bg-amber-600 text-white dark:bg-amber-500 dark:text-amber-950" : "bg-white/60 hover:bg-white dark:bg-transparent dark:hover:bg-amber-900/60")}>
                   {e === "inventado" ? "Día inventado" : "Día real"}
@@ -443,7 +444,7 @@ export function ProgramacionDia({ plants, fechaInicial }: { plants: Plant[]; /**
             </div>
             <Button size="sm" variant="outline" className="ml-auto border-amber-500 bg-white/60 dark:bg-transparent" onClick={() => setPractica(null)}>Salir de la práctica</Button>
           </div>
-          {errorReal && <p className="text-xs">El día real no se puede abrir: {errorReal}</p>}
+          {practica === "real" && errorReal && <p className="text-xs">El día real no se puede abrir: {errorReal}</p>}
         </div>
       )}
       {/* Controles */}
@@ -486,7 +487,7 @@ export function ProgramacionDia({ plants, fechaInicial }: { plants: Plant[]; /**
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuItem onSelect={() => entrarPractica("inventado")}>{ESCENARIOS_PRACTICA.inventado.nombre}</DropdownMenuItem>
-              <DropdownMenuItem disabled={!!errorReal} title={errorReal ? `No se puede abrir: ${errorReal}` : undefined} onSelect={() => entrarPractica("real")}>{ESCENARIOS_PRACTICA.real.nombre}</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => entrarPractica("real")}>{ESCENARIOS_PRACTICA.real.nombre}</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         )}
