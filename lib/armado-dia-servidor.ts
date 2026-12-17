@@ -18,10 +18,14 @@ import {
   type EstadoMail, type Amanecer, type ContenidoArmado, type Desaparecido,
 } from "@/lib/armado-dia"
 import { aHora } from "@/lib/planificador"
+import { TIEMPOS_GPS } from "@/lib/gps-viajes"
 import { npEsperandoVinculo } from "@/lib/zomatik/vincular-servidor"
 import { lineasSinNp } from "@/lib/armado-dia"
 
 type Sb = any
+
+/** El mail y el JSON los arma el servidor (nadie espera): los tiempos del GPS se esperan hasta 10 s (D2 de la spec del 17/12) */
+const LEER_DIA = { esperaTiemposMs: TIEMPOS_GPS.esperaServidorMs }
 
 async function plantasDe(sb: Sb): Promise<{ id: string; name: string }[]> {
   const { data } = await sb.from("plants").select("id, name").order("name")
@@ -84,7 +88,7 @@ const mapaAmanecer = (t: TomaGps) => Object.fromEntries(t.amanecer.map((a) => [a
 
 /** El día armado, con dónde arranca cada camión según `toma` (si viene) o lo guardado */
 async function vistaCon(sb: Sb, fecha: string, toma: TomaGps | null): Promise<{ datos: DatosDia; vista: VistaDia }> {
-  const datos = await leerDatosDia(sb, fecha, await plantasDe(sb))
+  const datos = await leerDatosDia(sb, fecha, await plantasDe(sb), LEER_DIA)
   const vista = armarVistaDia(datos, toma ? { amanece: mapaAmanecer(toma) } : {})
   return { datos, vista }
 }
@@ -96,7 +100,7 @@ const guardadoDe = (datos: DatosDia) => (datos.guardado?.reparto ? { por: datos.
  * camión según la toma del GPS guardada; si todavía no hay toma, el GPS en el momento, sin guardarlo. Solo lee.
  */
 export async function vistaParaResumen(sb: Sb, fecha: string): Promise<VistaDia> {
-  const datos = await leerDatosDia(sb, fecha, await plantasDe(sb))
+  const datos = await leerDatosDia(sb, fecha, await plantasDe(sb), LEER_DIA)
   if (datos.amanecer?.length) return armarVistaDia(datos)
   const toma = await tomarGps(sb, fecha, { guardar: false })
   return armarVistaDia(datos, { amanece: mapaAmanecer(toma) })
@@ -108,7 +112,7 @@ export async function vistaParaResumen(sb: Sb, fecha: string): Promise<VistaDia>
 /** "Conviene pasar esta noche: AA101AA a Canning (mañana Canning arranca con 3)." (de dondeDuermen de hoy) */
 async function convieneDeHoy(sb: Sb, fecha: string): Promise<string | null> {
   try {
-    const datos = await leerDatosDia(sb, sumarDias(fecha, -1), await plantasDe(sb))
+    const datos = await leerDatosDia(sb, sumarDias(fecha, -1), await plantasDe(sb), LEER_DIA)
     const v = armarVistaDia(datos)
     if (!v.noche.movidos.length) return null
     const partes = v.noche.movidos.map((id) => `${v.patentes[id]} a ${v.nombres[v.noche.duerme[id] || ""]} (mañana ${v.nombres[v.noche.duerme[id] || ""]} arranca con ${v.noche.arranca[v.noche.duerme[id] || ""]})`)
@@ -210,7 +214,7 @@ export async function pasada(sb: Sb, ahora: number = Date.now()): Promise<Record
 
 /** "Ver el mail": lo que saldría ahora. No manda ni escribe nada (GPS en el momento solo si se pide y no hay toma). */
 export async function verMail(sb: Sb, fecha: string, opts: { gps: boolean; prueba: boolean }): Promise<{ asunto: string; html: string }> {
-  const datos0 = await leerDatosDia(sb, fecha, await plantasDe(sb))
+  const datos0 = await leerDatosDia(sb, fecha, await plantasDe(sb), LEER_DIA)
   const toma = opts.gps && !datos0.amanecer?.length ? await tomarGps(sb, fecha, { guardar: false }) : null
   const vista = armarVistaDia(datos0, toma ? { amanece: mapaAmanecer(toma) } : {})
   const estado = await leerEstado(sb, fecha).catch(() => estadoVacio(fecha))
@@ -225,7 +229,7 @@ export async function verMail(sb: Sb, fecha: string, opts: { gps: boolean; prueb
 export async function enviarAhora(sb: Sb, fecha: string, usuario: string, opts: { prueba: boolean }): Promise<{ ok: boolean; error?: string; a?: string[] }> {
   const ahora = Date.now()
   if (opts.prueba) {
-    const datos0 = await leerDatosDia(sb, fecha, await plantasDe(sb))
+    const datos0 = await leerDatosDia(sb, fecha, await plantasDe(sb), LEER_DIA)
     const toma = await tomarGps(sb, fecha, { guardar: false, ahora })
     const vista = armarVistaDia(datos0, { amanece: mapaAmanecer(toma) })
     const estado = await leerEstado(sb, fecha).catch(() => estadoVacio(fecha))
@@ -240,7 +244,7 @@ export async function enviarAhora(sb: Sb, fecha: string, usuario: string, opts: 
   try {
     const estado = await leerEstado(sb, fecha)
     // Lo guardado de la toma programada; si todavía no hay, el GPS en el momento sin guardarlo
-    const datos0 = await leerDatosDia(sb, fecha, await plantasDe(sb))
+    const datos0 = await leerDatosDia(sb, fecha, await plantasDe(sb), LEER_DIA)
     const toma = datos0.amanecer?.length ? null : await tomarGps(sb, fecha, { guardar: false, ahora })
     const { datos, vista } = toma ? await vistaCon(sb, fecha, toma) : { datos: datos0, vista: armarVistaDia(datos0) }
     const m = await armarMail(sb, datos, vista, { estado, tipo: estado.envios > 0 ? "actualizacion" : "dia", prueba: false, toma, ahora })
