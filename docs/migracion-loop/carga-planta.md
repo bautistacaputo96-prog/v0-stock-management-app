@@ -1,6 +1,9 @@
 # Carga de planta desde el sistema (dosificadora Indumix, Canning)
 
 Estado: **propuesta del arquitecto (20/10/2026), con las respuestas de Bautista del 20/10 (dentro del texto) del 21/10 (punto 18) del 21/10 · 2 (punto 19) del 21/10 · 3 (punto 20) y del 21/10 · 4 (punto 21, que manda sobre todo lo anterior).** Programada la etapa simulada (ver "Hecho"); la migración no está aplicada.
+
+> **Etapa A real (17/12/2026):** el puente de lectura no es el servicio de Windows de 3.3, sino un script en una pestaña propia del origen de Indumix, abierto con un marcador. Spec: [`../specs/2026-12-17-puente-lectura-pestana.md`](../specs/2026-12-17-puente-lectura-pestana.md). Las reglas de 3.2 no cambian; B y C se deciden aparte (sección 18 de esa spec).
+
 Maqueta navegable: [`maqueta-carga-planta.html`](maqueta-carga-planta.html). Se abre con doble clic, no necesita internet y no graba nada.
 
 Leer antes: `README.md` (principios), `fase-3.md` (despacho en tres columnas y formulario Entrega), `fase-0.md` (motor `registrar_despacho`), `fase-0c.md` (permisos y la nota "Dosificadora"), `informe-loop.md` §2.12 (Auditoría de Carga) y las fotos de `capturas-indumix/`.
