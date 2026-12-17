@@ -464,7 +464,7 @@ export async function unirProgramados(sb: SB, puesto: PuestoMin, ahora: number):
   for (const c of esperan) {
     if (unidas.includes(c.id) || r.unidas.some((x) => x.carga_id === c.id)) continue
     const dudosa = r.dudosas.find((x) => x.carga_id === c.id)
-    const motivo = avisoProgramado(c, ahora, { dudosa: !!dudosa, sinRemito: r.sinRemito.includes(c.id) })
+    const motivo = avisoProgramado(c, ahora, { dudosa: !!dudosa, contra: !!dudosa?.contra, sinRemito: r.sinRemito.includes(c.id) })
     if (!motivo) continue
     const posibles = (dudosa?.posibles || []).slice(0, 5).map((pid) => { const d = libres.find((x) => x.id === pid)!; return { id: pid, remito: `${d.remito_tipo || ""} ${d.remito || ""}`.trim(), patente: d.mixers?.license_plate || null, hora: hhmmAR(d.created_at), m3: num(d.quantity_m3) } })
     await abrirAlertaProgramada(sb, puesto, c, { motivo, posibles })

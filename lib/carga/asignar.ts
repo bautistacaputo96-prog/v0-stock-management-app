@@ -183,13 +183,16 @@ export function programadoElegible(o: { hora: string | null | undefined; status?
 /**
  * Remito cargado ANTES de la carga: hasta 1 h antes de que arranque (si existía al elegir, se elegía el despacho).
  * Remito cargado DESPUÉS: hasta que termina el día (en Canning se cargan todos juntos al mediodía: el 17/12, los de
- * 07:50 a 11:30 se cargaron de 11:52 a 12:01). Si 4 h después del fin no hay ningún remito posible, la carga vuelve a
- * «¿Qué camión es?» (se sigue buscando hasta el fin del día).
+ * 07:50 a 11:30 se cargaron de 11:52 a 12:01), y al menos 4 h después del fin (una carga cerca de medianoche). Si 4 h
+ * después del fin no hay ningún remito posible, la carga vuelve a «¿Qué camión es?» (se sigue buscando hasta el fin de
+ * la ventana).
  */
 export const PEDIDO_ANTES_MS = HORA
 export const PEDIDO_AVISO_MS = 4 * HORA
 /** Las 00:00 del día siguiente (Argentina) al de `t`. */
 export const finDiaAR = (t: number) => Date.parse(`${diaAR(t)}T00:00:00-03:00`) + 24 * HORA
+/** Hasta cuándo se busca el remito de una carga que terminó en `fin`: el fin de su día, pero al menos 4 h. */
+export const finVentanaPedido = (fin: number) => Math.max(finDiaAR(fin), fin + PEDIDO_AVISO_MS)
 
 type CargaPedido = { id: string; pedido_id: string | null; mixer_id: string | null; patente_planta?: string | null; m3?: number | null; inicio_at?: string | null; fin_at?: string | null; created_at: string }
 type DespachoPedido = { id: string; scheduled_dispatch_id: string | null; mixer_id: string | null; patente?: string | null; m3?: number | null; created_at: string }
@@ -197,24 +200,36 @@ type DespachoPedido = { id: string; scheduled_dispatch_id: string | null; mixer_
 export type OtraCarga = { id: string; mixer_id?: string | null; patente_planta?: string | null }
 export type ResultadoPedido = {
   unidas: { carga_id: string; dispatch_id: string }[]
-  /** más de un remito posible de camiones distintos, sin forma de decidir: no se une */
-  dudosas: { carga_id: string; posibles: string[] }[]
+  /** remitos posibles sin forma de decidir (camiones distintos, o la patente escrita en Indumix contra el camión programado): no se une */
+  dudosas: { carga_id: string; posibles: string[]; contra?: boolean }[]
   /** sin ningún remito posible todavía */
   sinRemito: string[]
 }
 
-/** ¿El camión de la carga es el del remito? Por el camión (programado o elegido) o, si no, por la patente escrita en Indumix. */
-function mismoCamion(x: { mixer_id?: string | null; patente_planta?: string | null }, d: DespachoPedido): "si" | "no" | "?" {
-  if (x.mixer_id && d.mixer_id) return x.mixer_id === d.mixer_id ? "si" : "no"
-  if (x.patente_planta && d.patente) return mismaPatente(x.patente_planta, d.patente) ? "si" : "no"
+/**
+ * ¿El camión de la carga es el del remito? La patente escrita en Indumix es el camión REAL y decide primero; el
+ * `mixer_id` de una programada es el camión PLANIFICADO y decide solo si no hay patente. «contra»: la patente escrita
+ * dice que no y el camión planificado dice que sí (no se sabe: dudoso).
+ */
+function mismoCamion(x: { mixer_id?: string | null; patente_planta?: string | null }, d: DespachoPedido): "si" | "no" | "contra" | "?" {
+  const porMixer = x.mixer_id && d.mixer_id ? x.mixer_id === d.mixer_id : null
+  const porPatente = x.patente_planta && d.patente ? mismaPatente(x.patente_planta, d.patente) : null
+  if (porPatente != null) return porPatente ? "si" : porMixer === true ? "contra" : "no"
+  if (porMixer != null) return porMixer ? "si" : "no"
   return "?"
 }
 
+const mismosM3 = (c: { m3?: number | null }, d: { m3?: number | null }) =>
+  c.m3 != null && d.m3 != null && Number.isFinite(Number(c.m3)) && Math.abs(Number(d.m3) - Number(c.m3)) <= 0.1 + 1e-9
+
 /**
  * Une cada carga que tiene lo programado elegido (pedido, sin despacho) con un remito del MISMO pedido, creado entre
- * 1 h antes de que arranque y el fin de su día. Los despachos tienen que venir ya sin carga viva.
- * - Camión: el de la carga (o la patente escrita en Indumix) contra el del remito; si alguno coincide, solo esos.
+ * 1 h antes de que arranque y el fin de su ventana (`finVentanaPedido`). Los despachos tienen que venir ya sin carga viva.
+ * - Camión: la patente escrita en Indumix (real) y, si no hay, el camión programado, contra el del remito; si alguno
+ *   coincide, solo esos. Si la patente dice que no y el programado que sí, es dudoso.
  * - Un remito cuyo camión es el de OTRA carga sin despacho (`otras` o las otras programadas) es de ella.
+ * - Una carga sin ningún dato de camión: solo remitos hasta 4 h después del fin o con los mismos m³; y un remito sin
+ *   camión cuenta como un camión más.
  * - Desempate por m³ (±0,1).
  * - Si quedan remitos de camiones distintos, no se une (va a «¿Qué camión es?» con los posibles). Del mismo camión (o
  *   sin camión), en orden de hora: la primera carga con el primer remito.
@@ -228,28 +243,29 @@ export function unirPorPedido(cargas: CargaPedido[], despachos: DespachoPedido[]
   const unidas: ResultadoPedido["unidas"] = []
   const hechas = new Set<string>()
   const duenos: OtraCarga[] = [...ord, ...otras.filter((x) => !ord.some((c) => c.id === x.id))]
-  const candidatos = (c: CargaPedido) => {
+  const candidatos = (c: CargaPedido): { cand: DespachoPedido[]; dudoso: boolean; contra: boolean } => {
     const ini = t(c.inicio_at || c.fin_at || c.created_at)
     const fin = t(c.fin_at || c.inicio_at || c.created_at)
-    let cand = ds.filter((d) => !usados.has(d.id) && d.scheduled_dispatch_id === c.pedido_id && t(d.created_at) >= ini - PEDIDO_ANTES_MS && t(d.created_at) < finDiaAR(fin))
-      .filter((d) => mismoCamion(c, d) !== "no")
-      .filter((d) => mismoCamion(c, d) === "si" || !duenos.some((x) => x.id !== c.id && !hechas.has(x.id) && mismoCamion(x, d) === "si"))
-    const si = cand.filter((d) => mismoCamion(c, d) === "si")
-    if (si.length) cand = si
-    if (c.m3 != null && Number.isFinite(Number(c.m3))) {
-      const m = cand.filter((d) => d.m3 != null && Math.abs(Number(d.m3) - Number(c.m3)) <= 0.1 + 1e-9)
-      if (m.length) cand = m
-    }
-    return cand
+    const sinDatos = !c.mixer_id && !c.patente_planta
+    const ver = ds
+      .filter((d) => !usados.has(d.id) && d.scheduled_dispatch_id === c.pedido_id && t(d.created_at) >= ini - PEDIDO_ANTES_MS && t(d.created_at) < finVentanaPedido(fin))
+      .filter((d) => !sinDatos || t(d.created_at) <= fin + PEDIDO_AVISO_MS || mismosM3(c, d))
+      .map((d) => ({ d, v: mismoCamion(c, d) }))
+      .filter(({ d, v }) => v === "si" || !duenos.some((x) => x.id !== c.id && !hechas.has(x.id) && mismoCamion(x, d) === "si"))
+    const si = ver.filter((x) => x.v === "si").map((x) => x.d)
+    const contra = !si.length && ver.some((x) => x.v === "contra")
+    let cand = si.length ? si : contra ? ver.filter((x) => x.v !== "no").map((x) => x.d) : ver.filter((x) => x.v === "?").map((x) => x.d)
+    if (!contra) { const m = cand.filter((d) => mismosM3(c, d)); if (m.length) cand = m }
+    const camiones = new Set(cand.map((d) => d.mixer_id || normalizarPatente(d.patente) || (sinDatos ? "(sin camión)" : null)).filter(Boolean)).size
+    return { cand, dudoso: contra || camiones >= 2, contra }
   }
-  const camiones = (cand: DespachoPedido[]) => new Set(cand.map((d) => d.mixer_id || normalizarPatente(d.patente) || null).filter(Boolean)).size
   // Varias vueltas: lo que se une en una puede destrabar otra (un remito usado deja de ser posible)
   for (let cambio = true; cambio;) {
     cambio = false
     for (const c of ord) {
       if (hechas.has(c.id)) continue
-      const cand = candidatos(c)
-      if (!cand.length || camiones(cand) >= 2) continue
+      const { cand, dudoso } = candidatos(c)
+      if (!cand.length || dudoso) continue
       usados.add(cand[0].id)
       hechas.add(c.id)
       unidas.push({ carga_id: c.id, dispatch_id: cand[0].id })
@@ -260,21 +276,23 @@ export function unirPorPedido(cargas: CargaPedido[], despachos: DespachoPedido[]
   const sinRemito: string[] = []
   for (const c of ord) {
     if (hechas.has(c.id)) continue
-    const cand = candidatos(c)
+    const { cand, contra } = candidatos(c)
     if (!cand.length) sinRemito.push(c.id)
-    else dudosas.push({ carga_id: c.id, posibles: cand.map((d) => d.id) })
+    else dudosas.push({ carga_id: c.id, posibles: cand.map((d) => d.id), ...(contra ? { contra: true } : {}) })
   }
   return { unidas, dudosas, sinRemito }
 }
 
 /**
  * ¿La carga programada que no se unió vuelve a «¿Qué camión es?» (alerta abierta)? Con remitos dudosos, sí; si terminó
- * su día, sí; si pasaron 4 h desde el fin sin ningún remito posible, sí. Devuelve el motivo o null (sigue esperando).
+ * su ventana (el día, o 4 h después del fin), sí; si pasaron 4 h desde el fin sin ningún remito posible, sí. Devuelve
+ * el motivo o null (sigue esperando).
  */
-export function avisoProgramado(c: { fin_at?: string | null; inicio_at?: string | null; created_at: string }, ahora: number, r: { dudosa: boolean; sinRemito: boolean }): string | null {
+export function avisoProgramado(c: { fin_at?: string | null; inicio_at?: string | null; created_at: string }, ahora: number, r: { dudosa: boolean; contra?: boolean; sinRemito: boolean }): string | null {
   const fin = Date.parse(c.fin_at || c.inicio_at || c.created_at)
+  if (r.dudosa && r.contra) return "La patente escrita en Indumix no es la del camión programado: elegí el remito."
   if (r.dudosa) return "Hay más de un remito posible del pedido, de camiones distintos."
-  if (ahora >= finDiaAR(fin)) return "Terminó el día y no apareció el remito del pedido."
+  if (ahora >= finVentanaPedido(fin)) return "Terminó el día y no apareció el remito del pedido."
   if (r.sinRemito && ahora - fin > PEDIDO_AVISO_MS) return "Pasaron 4 h desde el fin y no hay ningún remito del pedido."
   return null
 }
