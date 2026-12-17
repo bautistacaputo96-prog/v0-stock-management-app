@@ -1698,6 +1698,11 @@ export function impactoCamion(ent: EntradaDia, vigente: Reparto, sugerido: Repar
 }
 
 /** «Con lo que elegiste: 2 pedidos tarde más (+35 min) y 1 traslado más que con lo mejor» / «… el día queda igual» */
+/** Lo elegido no empeora nada respecto de lo mejor (y no es igual): también sirve */
+export function impactoSirve(i: ImpactoCamion): boolean {
+  const xs = [i.pedidosTardeExtra, i.tardeExtra, i.trasladosExtra, i.esperaExtra, i.atrasoExtra]
+  return !i.igual && xs.every((x) => x <= 0) && xs.some((x) => x < 0)
+}
 export function textoImpacto(i: ImpactoCamion): string {
   if (i.igual) return "Con lo que elegiste el día queda igual"
   const mm = (n: number, uno: string, varios: string) => `${Math.abs(n)} ${plural(Math.abs(n), uno, varios)} ${n > 0 ? "más" : "menos"}`
@@ -1707,6 +1712,8 @@ export function textoImpacto(i: ImpactoCamion): string {
   if (i.trasladosExtra) partes.push(mm(i.trasladosExtra, "traslado", "traslados"))
   if (i.esperaExtra) partes.push(`${textoDuracion(Math.abs(i.esperaExtra))} ${i.esperaExtra > 0 ? "más" : "menos"} de espera en obra`)
   if (!partes.length) return "Con lo que elegiste el día cambia muy poco"
+  // Nada empeora y algo mejora (p. ej. un traslado menos): lo elegido también sirve
+  if (impactoSirve(i)) return `Lo que elegiste también sirve: ${lista(partes)}, sin ningún pedido peor`
   return `Con lo que elegiste: ${lista(partes)} que con lo mejor`
 }
 

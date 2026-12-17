@@ -27,7 +27,7 @@ import { leerDatosDia, armarVistaDia, ID_ALQUILADO, type DatosDia, type AjustesP
 import { datosInventado, datosDiaReal, validarDiaReal, TEXTO_PRACTICA, type DiaReal, type EscenarioPractica } from "@/lib/reparto-practica"
 import {
   contarTraslados, textoNoche, trasladoDe, mismoReparto, guardarReparto, guardarTraslado, validarReparto, lineaTraslados,
-  horaArgentina, estadoPedido, tiemposViaje, textoCamionDia, textoCamionCorto, mismoCamion, impactoCamion, textoImpacto, origenesPorCamion, opcionesHora, minutosDeHora,
+  horaArgentina, estadoPedido, tiemposViaje, textoCamionDia, textoCamionCorto, mismoCamion, impactoCamion, impactoSirve, textoImpacto, origenesPorCamion, opcionesHora, minutosDeHora,
   volverASugerencia as volverASugerenciaFn, esFicticio, TEXTO_ESCENARIO, REGLAS_REPARTO, PERFIL_POR_DEFECTO,
   type Reparto, type PerfilId, type Prioridad, type Opciones, type ImpactoCamion,
 } from "@/lib/reparto"
@@ -889,7 +889,7 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
                               <div className="flex items-center gap-2 flex-wrap">
                                 <Button size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={() => { setAplicada(null); rep.volverASugerencia(m.id) }}>Usar lo mejor</Button>
                                 {impacto?.id === m.id
-                                  ? impacto.i && <span className={cn([impacto.i.pedidosTardeExtra, impacto.i.tardeExtra, impacto.i.trasladosExtra, impacto.i.esperaExtra].some((x) => x > 0) ? "text-amber-700 dark:text-amber-400" : "text-muted-foreground")}>{textoImpacto(impacto.i)}</span>
+                                  ? impacto.i && <span className={cn([impacto.i.pedidosTardeExtra, impacto.i.tardeExtra, impacto.i.trasladosExtra, impacto.i.esperaExtra].some((x) => x > 0) ? "text-amber-700 dark:text-amber-400" : impactoSirve(impacto.i) ? "text-green-700 dark:text-green-400" : "text-muted-foreground")}>{textoImpacto(impacto.i)}</span>
                                   : <span className="text-muted-foreground inline-flex items-center gap-1"><Loader2 className="h-3 w-3 animate-spin" />Comparando…</span>}
                               </div>
                             )}
