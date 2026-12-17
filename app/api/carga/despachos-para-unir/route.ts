@@ -3,6 +3,7 @@ import { respuestaError, sbServicio } from "@/lib/auth/servidor"
 import { emparejarPorHora } from "@/lib/carga/auditoria"
 import { desdeListaDia, despachosParaUnir, esDeHoy, type DespachoLista } from "@/lib/carga/asignar"
 import { cargarPuestoPorId } from "@/lib/carga/datos"
+import { programadosDeHoy } from "@/lib/carga/emparejar-servidor"
 import { error, exigirCarga } from "@/lib/carga/servidor"
 
 export const dynamic = "force-dynamic"
@@ -14,6 +15,8 @@ const num = (x: unknown) => (x == null || x === "" || !Number.isFinite(Number(x)
  * Lista de despachos para unir una carga (spec 2026-12-17, 9.6), con carga.ver. Solo lee.
  * GET ?puesto_id=&carga_id= · los despachos de la planta del día (de una carga de otro día: ±3 h de su hora), no de
  * prueba, sin carga viva, más nuevos arriba; los «posibles» del emparejador (planta + hora + m³) primero.
+ * Además (17/12), para hoy y la planta real, «Programado para hoy»: los viajes planificados sin despachar (o los pedidos
+ * con m³ pendientes sin viajes), porque en Canning el remito se carga DESPUÉS de cargar el camión.
  */
 export async function GET(req: Request) {
   try {
@@ -26,7 +29,7 @@ export async function GET(req: Request) {
     const ahora = Date.now()
     let carga: any = null
     if (q.get("carga_id")) {
-      const { data } = await sb.from("cargas").select("id, puesto_id, fin_at, inicio_at, created_at, m3, dispatch_id").eq("id", q.get("carga_id")).maybeSingle()
+      const { data } = await sb.from("cargas").select("id, puesto_id, fin_at, inicio_at, created_at, m3, dispatch_id, pedido_id").eq("id", q.get("carga_id")).maybeSingle()
       if (!data || data.puesto_id !== puesto.id) return error("La carga no existe.", 404)
       carga = data
     }
@@ -49,10 +52,17 @@ export async function GET(req: Request) {
       obra: d.construction_sites?.name || null, cliente: d.clients?.name || null, formula: d.formulas?.code || null, m3: num(d.quantity_m3), is_test_dispatch: d.is_test_dispatch,
     }))
     const fin = carga ? new Date(carga.fin_at || carga.inicio_at || carga.created_at).getTime() : null
-    const posibles = carga && fin != null
+    // Una programada que espera el remito: los posibles son los remitos de su pedido que dejó la alerta
+    let dePedido: string[] | null = null
+    if (carga?.pedido_id && !carga.dispatch_id) {
+      const { data: al } = await sb.from("alertas_carga").select("detalle").eq("carga_id", carga.id).eq("tipo", "carga_desde_indumix").in("estado", ["abierta", "esperando_planta"]).limit(1)
+      dePedido = (((al || [])[0] as any)?.detalle?.posibles || []).map((x: any) => String(x?.id || "")).filter(Boolean)
+    }
+    const posibles = dePedido ? dePedido.filter((id) => !conCarga.has(id)) : carga && fin != null
       ? emparejarPorHora({ fin, m3: num(carga.m3) }, lista.filter((d) => !conCarga.has(d.id)).map((d) => ({ id: d.id, at: new Date(d.created_at).getTime(), m3: d.m3, formula_id: (filas.find((x) => x.id === d.id) || {}).formula_id }))).posibles
       : []
-    return NextResponse.json({ despachos: despachosParaUnir(lista, { plantId: puesto.plant_id, conCarga, posibles, desde, hasta }) })
+    const programados = hoy && puesto.sistema === "indumix" ? await programadosDeHoy(sb, puesto, ahora, carga?.id ?? null) : []
+    return NextResponse.json({ programados, despachos: despachosParaUnir(lista, { plantId: puesto.plant_id, conCarga, posibles, desde, hasta }) })
   } catch (e) {
     return respuestaError(e)
   }

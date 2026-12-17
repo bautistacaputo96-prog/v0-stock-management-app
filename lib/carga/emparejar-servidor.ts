@@ -7,11 +7,13 @@
  *   identidad de una carga es (puesto, contador de Indumix).
  * - "Próxima carga", unir, desunir y "No es de un despacho": lo que elige el plantista en /carga. Escribe SOLO en
  *   nuestra base (cargas, eventos y alertas); nunca en Indumix, ni en el despacho, ni en el stock.
+ * - Lo programado (17/12): el plantista puede elegir un viaje o pedido de hoy que todavía no tiene remito; la carga
+ *   queda con `pedido_id`/`viaje_id` y se une sola al remito de ese pedido cuando se carga (`unirProgramados`).
  *
  * Recibe el cliente de Supabase por parámetro (las rutas le pasan el de la clave de servicio): se prueba sin la base.
  */
 import { desvio, emparejar, emparejarPorHora, type Candidato } from "@/lib/carga/auditoria"
-import { UNION, camposDeDespacho, proximaVencida, SIN_DESPACHO } from "@/lib/carga/asignar"
+import { PEDIDO_ANTES_MS, UNION, avisoProgramado, camposDeDespacho, esDeHoy, m3Pendiente, programadoElegible, programadosParaElegir, proximaVencida, rangoDiaAR, SIN_DESPACHO, unirPorPedido, type ProgramadoLista } from "@/lib/carga/asignar"
 import { EVENTOS_DE_CARGA, EVENTOS_QUE_CREAN, diaAR, horaCorregida, reporteDesdeIndumix, textoPlanta, type CuerpoReporte, type EventoPuente } from "@/lib/carga/indumix"
 import { horaEstimada, segundosPlc } from "@/lib/carga/reloj"
 import { SALIDAS, grupoDeSalida, normalizarPatente, type ReportePlanta, type Salida } from "@/lib/carga/tipos"
@@ -271,10 +273,16 @@ export async function procesarEventoCarga(sb: SB, puesto: PuestoMin, ev: EventoP
   // no se sabe si es la que eligió el plantista (H3)
   const prox = ev.tipo === "visto_tarde" ? null : await proximaVigente(sb, puesto.id, ahora)
   if (prox) {
-    const { data: act } = await sb.from("cargas").update({ ...comun, union_remito: UNION.planta }).eq("id", prox.id).eq("estado", "pendiente").select("id")
+    const programada = !prox.dispatch_id && !!prox.pedido_id
+    const { data: act } = await sb.from("cargas").update({ ...comun, union_remito: programada ? UNION.esperaRemito : UNION.planta }).eq("id", prox.id).eq("estado", "pendiente").select("id")
     if (act?.length) {
-      await registrarEventoSb(sb, { carga_id: prox.id, puesto_id: puesto.id, tipo: "union", at: at || new Date(ahora).toISOString(), detalle: { modo: "proxima", contador: n, a: prox.dispatch_id, remito: prox.remito }, usuario: USUARIO_PUENTE })
+      await registrarEventoSb(sb, { carga_id: prox.id, puesto_id: puesto.id, tipo: "union", at: at || new Date(ahora).toISOString(), detalle: { modo: "proxima", contador: n, a: prox.dispatch_id, remito: prox.remito, pedido_id: prox.pedido_id ?? null, viaje_id: prox.viaje_id ?? null }, usuario: USUARIO_PUENTE })
       await cerrarAlertas(sb, prox.id, "Elegida en la planta («Próxima carga»)")
+      // Lo programado (sin remito todavía): si el remito del pedido ya está, se une ahora; si no, en el reintento
+      if (programada) {
+        const unidas = await unirProgramados(sb, puesto, ahora)
+        return { carga_id: prox.id, accion: "proxima", union: unidas.includes(prox.id) ? UNION.programado : UNION.esperaRemito }
+      }
       return { carga_id: prox.id, accion: "proxima", union: UNION.planta }
     }
   }
@@ -317,6 +325,11 @@ async function candidatos(sb: SB, puesto: PuestoMin, desde: number, hasta: numbe
  */
 export async function emparejarAuto(sb: SB, puesto: PuestoMin, carga: Fila, ahora: number, o: { conAlerta: boolean }): Promise<{ union: string | null; posibles: string[]; choque?: boolean }> {
   if (!carga || carga.dispatch_id || carga.simulada || carga.resolucion?.modo === "sin_despacho") return { union: null, posibles: [] }
+  // Con lo programado elegido (pedido, sin remito) solo se une al remito de ESE pedido (nunca por hora y m³)
+  if (carga.pedido_id) {
+    const unidas = await unirProgramados(sb, puesto, ahora)
+    return { union: unidas.includes(carga.id) ? UNION.programado : null, posibles: [] }
+  }
   // H4: si una persona ya unió o deshizo la unión de esta carga, el automático no la toca más
   if (await tocadaPorPersona(sb, carga.id)) return { union: null, posibles: [] }
   const fin = carga.fin_at ? new Date(carga.fin_at).getTime() : null
@@ -366,17 +379,118 @@ export async function tocadaPorPersona(sb: SB, cargaId: string): Promise<boolean
 /**
  * M1: vuelve a correr el automático sobre las cargas de la planta real sin despacho de las últimas 2 h que ya tienen
  * hora de fin (un despacho que se grabó después de la carga). Respeta H4 (no toca lo que tocó una persona).
+ * Primero las que tienen lo programado elegido (su remito es suyo: se unen antes que el respaldo por hora y m³).
  */
 export async function reintentarAuto(sb: SB, puesto: PuestoMin, ahora: number): Promise<number> {
+  let n = (await unirProgramados(sb, puesto, ahora)).length
   const { data } = await sb.from("cargas").select("*").eq("puesto_id", puesto.id).eq("origen", "indumix").eq("estado", "leida").is("dispatch_id", null)
     .not("fin_at", "is", null).gte("created_at", new Date(ahora - 2 * HORA).toISOString()).limit(10)
-  let n = 0
   for (const c of (data || []) as Fila[]) {
-    if (c.simulada || c.resolucion?.modo === "sin_despacho") continue
+    if (c.simulada || c.resolucion?.modo === "sin_despacho" || c.pedido_id) continue
     const r = await emparejarAuto(sb, puesto, c, ahora, { conAlerta: true })
     if (r.union) n++
   }
   return n
+}
+
+/**
+ * H4 para lo programado: elegir lo programado ES pedir que se una solo al remito del pedido. Si la última vez que una
+ * persona tocó la unión fue otra cosa (unir, cambiar, deshacer, "no es de un despacho"), el automático no la toca.
+ * Una sola consulta para todas las cargas.
+ */
+export async function programadasBloqueadas(sb: SB, cargaIds: string[]): Promise<Set<string>> {
+  if (!cargaIds.length) return new Set()
+  const { data } = await sb.from("cargas_eventos").select("carga_id, usuario, detalle, created_at").in("carga_id", cargaIds).eq("tipo", "union").order("created_at", { ascending: false }).limit(500)
+  const ultima = new Map<string, Fila>()
+  for (const e of (data || []) as Fila[]) {
+    if (!e.usuario || e.usuario === USUARIO_PUENTE || e.usuario === USUARIO_FALSO || ultima.has(e.carga_id)) continue
+    ultima.set(e.carga_id, e)
+  }
+  return new Set([...ultima].filter(([, e]) => e.detalle?.modo !== "programado").map(([id]) => id))
+}
+export const programadoBloqueado = async (sb: SB, cargaId: string) => (await programadasBloqueadas(sb, [cargaId])).has(cargaId)
+
+/** Desde cuándo se buscan cargas programadas sin remito: las 00:00 de AYER (Argentina), para avisar las del día que terminó. */
+const desdeAyerAR = (ahora: number) => Date.parse(`${diaAR(ahora)}T00:00:00-03:00`) - 24 * HORA
+
+/**
+ * Une las cargas que tienen lo programado elegido (pedido, sin despacho) con el remito de su pedido cuando aparece
+ * (`unirPorPedido`: misma planta, mismo pedido, de 1 h antes del inicio al fin del día, por camión o patente escrita
+ * en Indumix, sin llevarse el remito del camión de otra carga, desempate por m³, en orden de hora). Nunca pisa un
+ * despacho ya puesto (`is dispatch_id null`), respeta H4 y no toca el despacho.
+ * Las que no se pueden unir con seguridad (remitos dudosos), las de un día que terminó sin remito y las que a las 4 h
+ * del fin no tienen ningún remito posible vuelven a «¿Qué camión es?»: se abre (o reabre) su alerta. Devuelve las
+ * cargas que unió.
+ */
+export async function unirProgramados(sb: SB, puesto: PuestoMin, ahora: number): Promise<string[]> {
+  if (puesto.sistema !== "indumix") return []
+  const desdeAyer = new Date(desdeAyerAR(ahora)).toISOString()
+  const { data } = await sb.from("cargas").select("*").eq("puesto_id", puesto.id).eq("origen", "indumix").eq("estado", "leida").is("dispatch_id", null)
+    .not("pedido_id", "is", null).gte("created_at", desdeAyer).limit(60)
+  const todas = ((data || []) as Fila[]).filter((c) => !c.simulada && c.resolucion?.modo !== "sin_despacho" && c.pedido_id)
+  const bloqueadas = await programadasBloqueadas(sb, todas.map((c) => c.id))
+  const esperan = todas.filter((c) => !bloqueadas.has(c.id))
+  if (!esperan.length) return []
+  // Las otras cargas sin despacho con la patente escrita en Indumix: el remito de ese camión es de ellas
+  const { data: ot } = await sb.from("cargas").select("id, mixer_id, patente_planta, resolucion").eq("puesto_id", puesto.id).eq("origen", "indumix").eq("estado", "leida").is("dispatch_id", null)
+    .is("pedido_id", null).not("patente_planta", "is", null).gte("created_at", desdeAyer).limit(100)
+  const otras = ((ot || []) as Fila[]).filter((c) => c.resolucion?.modo !== "sin_despacho")
+  const pedidos = [...new Set(esperan.map((c) => c.pedido_id as string))]
+  const desde = Math.min(...esperan.map((c) => Date.parse(c.inicio_at || c.fin_at || c.created_at))) - PEDIDO_ANTES_MS
+  const { data: ds } = await sb.from("dispatches").select("id, remito, remito_tipo, created_at, mixer_id, formula_id, scheduled_dispatch_id, quantity_m3, mixers(license_plate)")
+    .eq("plant_id", puesto.plant_id).eq("is_test_dispatch", false).in("scheduled_dispatch_id", pedidos).gte("created_at", new Date(desde).toISOString())
+  const lista = (ds || []) as Fila[]
+  const ids = lista.map((d) => d.id)
+  const { data: cs } = ids.length ? await sb.from("cargas").select("id, dispatch_id, estado, completa_carga_id").in("dispatch_id", ids) : { data: [] }
+  const vivas = new Set(((cs || []) as Fila[]).filter((c) => !c.completa_carga_id && !NO_VIVAS.includes(c.estado)).map((c) => c.dispatch_id))
+  const libres = lista.filter((d) => !vivas.has(d.id))
+  const r = unirPorPedido(
+    esperan.map((c) => ({ id: c.id, pedido_id: c.pedido_id, mixer_id: c.mixer_id ?? null, patente_planta: c.patente_planta ?? null, m3: num(c.m3), inicio_at: c.inicio_at, fin_at: c.fin_at, created_at: c.created_at })),
+    libres.map((d) => ({ id: d.id, scheduled_dispatch_id: d.scheduled_dispatch_id, mixer_id: d.mixer_id ?? null, patente: d.mixers?.license_plate || null, m3: num(d.quantity_m3), created_at: d.created_at })),
+    otras.map((c) => ({ id: c.id, mixer_id: c.mixer_id ?? null, patente_planta: c.patente_planta })),
+  )
+  const unidas: string[] = []
+  for (const par of r.unidas) {
+    const d = libres.find((x) => x.id === par.dispatch_id)!
+    const { data: act, error } = await sb.from("cargas").update({ ...camposDeDespacho(d), union_remito: UNION.programado })
+      .eq("id", par.carga_id).is("dispatch_id", null).eq("pedido_id", d.scheduled_dispatch_id).select("id")
+    if (error) { if (esChoqueDespacho(error)) continue; throw error }
+    if (!act?.length) continue
+    await registrarEventoSb(sb, { carga_id: par.carga_id, puesto_id: puesto.id, tipo: "union", at: new Date(ahora).toISOString(), detalle: { modo: "por_pedido", union: UNION.programado, a: d.id, remito: d.remito, pedido_id: d.scheduled_dispatch_id }, usuario: USUARIO_PUENTE })
+    await cerrarAlertas(sb, par.carga_id, `Unida ${UNION.programado} (remito ${d.remito || "s/n"})`)
+    unidas.push(par.carga_id)
+  }
+  // Las que no se unieron: ¿vuelven a «¿Qué camión es?»?
+  for (const c of esperan) {
+    if (unidas.includes(c.id) || r.unidas.some((x) => x.carga_id === c.id)) continue
+    const dudosa = r.dudosas.find((x) => x.carga_id === c.id)
+    const motivo = avisoProgramado(c, ahora, { dudosa: !!dudosa, contra: !!dudosa?.contra, sinRemito: r.sinRemito.includes(c.id) })
+    if (!motivo) continue
+    const posibles = (dudosa?.posibles || []).slice(0, 5).map((pid) => { const d = libres.find((x) => x.id === pid)!; return { id: pid, remito: `${d.remito_tipo || ""} ${d.remito || ""}`.trim(), patente: d.mixers?.license_plate || null, hora: hhmmAR(d.created_at), m3: num(d.quantity_m3) } })
+    await abrirAlertaProgramada(sb, puesto, c, { motivo, posibles })
+  }
+  return unidas
+}
+
+/**
+ * La alerta «Carga programada sin remito»: si hay una abierta, se actualiza (solo si cambió); si la última se cerró sola
+ * (al elegir lo programado), se reabre; si no hay ninguna, se crea. Una resuelta por una persona no se reabre.
+ */
+async function abrirAlertaProgramada(sb: SB, puesto: PuestoMin, c: Fila, o: { motivo: string; posibles: { id: string; remito: string; patente: string | null; hora: string; m3: number | null }[] }) {
+  const detalle = { programado: true, pedido_id: c.pedido_id, viaje_id: c.viaje_id ?? null, nota: o.motivo, m3: num(c.m3), hora: c.fin_at ? hhmmAR(c.fin_at) : null, receta: c.receta_numero ?? null, posibles: o.posibles }
+  const { data: al } = await sb.from("alertas_carga").select("id, estado, detalle").eq("carga_id", c.id).eq("tipo", "carga_desde_indumix").order("created_at", { ascending: false }).limit(1)
+  const a = (al || [])[0] as Fila | undefined
+  const ahoraIso = new Date().toISOString()
+  if (a && ["abierta", "esperando_planta"].includes(a.estado)) {
+    if (JSON.stringify(a.detalle ?? null) !== JSON.stringify(detalle)) await sb.from("alertas_carga").update({ detalle, updated_at: ahoraIso }).eq("id", a.id)
+    return
+  }
+  if (a && a.estado === "cerrada_sola") {
+    await sb.from("alertas_carga").update({ estado: "abierta", resuelta_at: null, resuelta_por: null, motivo: null, detalle, updated_at: ahoraIso }).eq("id", a.id)
+    return
+  }
+  if (a) return
+  await sb.from("alertas_carga").insert({ puesto_id: puesto.id, tipo: "carga_desde_indumix", carga_id: c.id, receta_numero: c.receta_numero ?? null, titulo: `Carga programada sin remito (N° ${c.contador_planta ?? "?"})`, detalle })
 }
 
 /**
@@ -520,6 +634,91 @@ async function tieneCargaViva(sb: SB, dispatchId: string, excepto: string | null
   return ((data || []) as Fila[]).some((c) => c.id !== excepto && !c.completa_carga_id && !NO_VIVAS.includes(c.estado))
 }
 
+/**
+ * «Programado para hoy» (17/12) para la lista de /carga: los viajes planificados de hoy de la planta sin despachar y
+ * sin carga viva (la propia `exceptoCarga` no cuenta) y, si un pedido de hoy no tiene viajes planificados, el pedido
+ * con sus m³ pendientes. Solo lee.
+ */
+export async function programadosDeHoy(sb: SB, puesto: PuestoMin, ahora: number, exceptoCarga: string | null = null): Promise<ProgramadoLista[]> {
+  const { desde, hasta } = rangoDiaAR(ahora)
+  const [vs, ps] = await Promise.all([
+    sb.from("viajes").select("id, pedido_id, plant_id, n, m3, hora_carga, mixer_id, estado, dispatch_id, mixers(license_plate), scheduled_dispatches(status, suspendido_at, clients(name), construction_sites(name))")
+      .eq("plant_id", puesto.plant_id).eq("estado", "planificado").gte("hora_carga", new Date(desde).toISOString()).lt("hora_carga", new Date(hasta).toISOString()).order("hora_carga").limit(300),
+    sb.from("scheduled_dispatches").select("id, plant_id, status, suspendido_at, quantity_m3, dispatched_m3, scheduled_arrival_time, clients(name), construction_sites(name)")
+      .eq("plant_id", puesto.plant_id).gte("scheduled_arrival_time", new Date(desde).toISOString()).lt("scheduled_arrival_time", new Date(hasta).toISOString()).limit(300),
+  ])
+  if (vs.error) throw vs.error
+  if (ps.error) throw ps.error
+  const viajes = ((vs.data || []) as Fila[]).map((v) => ({
+    id: v.id, pedido_id: v.pedido_id, plant_id: v.plant_id, n: Number(v.n), m3: num(v.m3), hora_carga: v.hora_carga, mixer_id: v.mixer_id ?? null, estado: v.estado, dispatch_id: v.dispatch_id ?? null,
+    patente: v.mixers?.license_plate || null, obra: v.scheduled_dispatches?.construction_sites?.name || null, cliente: v.scheduled_dispatches?.clients?.name || null,
+    suspendido: !!v.scheduled_dispatches?.suspendido_at || ["cancelled", "completed", "delivered"].includes(String(v.scheduled_dispatches?.status || "")),
+  }))
+  const ids = viajes.map((v) => v.id)
+  const { data: cs } = ids.length ? await sb.from("cargas").select("id, viaje_id, estado").in("viaje_id", ids) : { data: [] }
+  const ocupados = new Set(((cs || []) as Fila[]).filter((c) => c.id !== exceptoCarga && !NO_VIVAS.includes(c.estado)).map((c) => c.viaje_id))
+  const pedidos = ((ps.data || []) as Fila[]).map((p) => ({
+    id: p.id, plant_id: p.plant_id, status: p.status ?? null, quantity_m3: num(p.quantity_m3), dispatched_m3: num(p.dispatched_m3), scheduled_arrival_time: p.scheduled_arrival_time ?? null,
+    obra: p.construction_sites?.name || null, cliente: p.clients?.name || null, suspendido_at: p.suspendido_at ?? null,
+  }))
+  return programadosParaElegir({ viajes, pedidos, plantId: puesto.plant_id, ocupados })
+}
+
+/**
+ * Lo programado que se puede elegir: un viaje planificado de HOY de la planta, sin carga, o un pedido de HOY abierto con
+ * m³ pendientes; en los dos casos, del pedido no suspendido ni cerrado.
+ */
+async function programadoValido(sb: SB, puesto: PuestoMin, o: { viajeId?: string | null; pedidoId?: string | null }, excepto: string | null, ahora: number):
+  Promise<{ p: { pedido_id: string; viaje_id: string | null; mixer_id: string | null; m3: number | null; n: number | null } } | { error: string; status: number }> {
+  const idOk = (x: string) => /^[0-9A-Za-z-]{1,64}$/.test(x)
+  if (o.viajeId) {
+    if (!idOk(o.viajeId)) return { error: "Falta el viaje.", status: 400 }
+    const { data: v } = await sb.from("viajes").select("id, pedido_id, plant_id, n, m3, mixer_id, estado, dispatch_id, hora_carga, scheduled_dispatches(status, suspendido_at)").eq("id", o.viajeId).maybeSingle()
+    if (!v) return { error: "El viaje no existe (¿lo sacaron de la programación?).", status: 404 }
+    if (v.plant_id !== puesto.plant_id) return { error: "Ese viaje es de otra planta.", status: 400 }
+    if (v.estado !== "planificado" || v.dispatch_id) return { error: "Ese viaje ya se despachó o se canceló.", status: 409 }
+    const malV = programadoElegible({ hora: v.hora_carga, status: v.scheduled_dispatches?.status, suspendido_at: v.scheduled_dispatches?.suspendido_at }, ahora)
+    if (malV) return { error: malV, status: 409 }
+    const { data: cs } = await sb.from("cargas").select("id, estado").eq("viaje_id", v.id)
+    if (((cs || []) as Fila[]).some((c) => c.id !== excepto && !NO_VIVAS.includes(c.estado))) return { error: "Ese viaje ya tiene una carga.", status: 409 }
+    const m3 = num(v.m3)
+    return { p: { pedido_id: v.pedido_id, viaje_id: v.id, mixer_id: v.mixer_id ?? null, m3: m3 && m3 > 0 ? m3 : null, n: num(v.n) } }
+  }
+  if (!o.pedidoId || !idOk(o.pedidoId)) return { error: "Falta el despacho o lo programado.", status: 400 }
+  const { data: p } = await sb.from("scheduled_dispatches").select("id, plant_id, status, suspendido_at, scheduled_arrival_time, quantity_m3, dispatched_m3, m3_por_viaje").eq("id", o.pedidoId).maybeSingle()
+  if (!p) return { error: "El pedido no existe.", status: 404 }
+  if (p.plant_id !== puesto.plant_id) return { error: "Ese pedido es de otra planta.", status: 400 }
+  const pend = m3Pendiente(p)
+  if (["cancelled", "completed", "delivered"].includes(String(p.status || "")) || pend <= 0.05) return { error: "Ese pedido ya está completo o cancelado.", status: 409 }
+  const malP = programadoElegible({ hora: p.scheduled_arrival_time, status: p.status, suspendido_at: p.suspendido_at }, ahora)
+  if (malP) return { error: malP, status: 409 }
+  const m3 = Math.min(pend, num(p.m3_por_viaje) || 8)
+  return { p: { pedido_id: p.id, viaje_id: null, mixer_id: null, m3: m3 > 0 ? Math.round(m3 * 100) / 100 : null, n: null } }
+}
+
+/**
+ * 9.6.a con lo programado (17/12): la «Próxima carga» es un viaje (o pedido) de hoy que todavía no tiene remito. Queda
+ * la fila `pendiente` con `pedido_id`, `viaje_id` y el camión planificado, SIN despacho; al llegar la carga se une sola
+ * al remito del pedido (`unirProgramados`). Una sola por puesto, como con un despacho.
+ */
+export async function elegirProximaProgramada(sb: SB, puesto: PuestoMin, o: { viajeId?: string | null; pedidoId?: string | null }, usuario: string, ahora: number): Promise<Resultado> {
+  if (puesto.sistema !== "indumix") return { ok: false, error: "La «Próxima carga» es solo para la planta real.", status: 400 }
+  if (puesto.etapa === "apagado") return { ok: false, error: "El puesto está apagado en el sistema.", status: 409 }
+  const actual = await proximaVigente(sb, puesto.id, ahora, usuario)
+  const v = await programadoValido(sb, puesto, o, actual?.id ?? null, ahora)
+  if ("error" in v) return { ok: false, error: v.error, status: v.status }
+  const p = v.p
+  if (actual && !actual.dispatch_id && actual.pedido_id === p.pedido_id && (actual.viaje_id ?? null) === p.viaje_id) return { ok: true, carga_id: actual.id }
+  if (actual) await sb.from("cargas").update({ estado: "cancelada", resolucion: { modo: "cancelada", motivo: "reemplazada", por: usuario, at: new Date(ahora).toISOString() } }).eq("id", actual.id).eq("estado", "pendiente")
+  const { data: ins, error } = await sb.from("cargas").insert({
+    puesto_id: puesto.id, plant_id: puesto.plant_id, estado: "pendiente", origen: "indumix", dispatch_id: null, pedido_id: p.pedido_id, viaje_id: p.viaje_id,
+    mixer_id: p.mixer_id, m3: p.m3, union_remito: UNION.esperaRemito, created_by: usuario,
+  }).select("id").single()
+  if (error) throw error
+  await registrarEventoSb(sb, { carga_id: ins.id, puesto_id: puesto.id, tipo: "proxima", at: new Date(ahora).toISOString(), detalle: { pedido_id: p.pedido_id, viaje_id: p.viaje_id, viaje: p.n, reemplaza: actual?.id ?? null }, usuario })
+  return { ok: true, carga_id: ins.id }
+}
+
 /** 9.6.a · "Próxima carga": una sola por puesto; elegir otra cancela la anterior («reemplazada»). */
 export async function elegirProxima(sb: SB, puesto: PuestoMin, dispatchId: string, usuario: string, ahora: number): Promise<Resultado> {
   if (puesto.sistema !== "indumix") return { ok: false, error: "La «Próxima carga» es solo para la planta real.", status: 400 }
@@ -568,7 +767,9 @@ export async function unirCarga(sb: SB, o: { puesto: PuestoMin; carga: Fila; dis
   if (o.carga.dispatch_id === v.d.id) return { ok: true, carga_id: o.carga.id }
   if (await tieneCargaViva(sb, v.d.id, o.carga.id)) return { ok: false, error: "Ese despacho ya tiene una carga.", status: 409 }
   const resol = o.carga.resolucion?.modo === "sin_despacho" ? { resolucion: null } : {}
-  const { error } = await sb.from("cargas").update({ ...camposDeDespacho(v.d), union_remito: o.union, ...resol }).eq("id", o.carga.id)
+  // El viaje programado que se había elegido queda solo si el despacho es del mismo pedido
+  const viaje = o.carga.viaje_id && o.carga.pedido_id !== v.d.scheduled_dispatch_id ? { viaje_id: null } : {}
+  const { error } = await sb.from("cargas").update({ ...camposDeDespacho(v.d), union_remito: o.union, ...resol, ...viaje }).eq("id", o.carga.id)
   if (error) {
     if (esDuplicado(error)) return { ok: false, error: "Ese despacho ya tiene una carga.", status: 409 }
     throw error
@@ -585,7 +786,32 @@ export async function desunirCarga(sb: SB, o: { puesto: PuestoMin; carga: Fila; 
   await sb.from("cargas").update({ ...SIN_DESPACHO, union_remito: null, resolucion: null }).eq("id", o.carga.id)
   const { data: al } = await sb.from("alertas_carga").select("id").eq("carga_id", o.carga.id).eq("tipo", "carga_desde_indumix").order("created_at", { ascending: false }).limit(1)
   if (al?.length) await sb.from("alertas_carga").update({ estado: "abierta", resuelta_at: null, resuelta_por: null, motivo: null, updated_at: new Date().toISOString() }).eq("id", al[0].id)
-  await registrarEventoSb(sb, { carga_id: o.carga.id, puesto_id: o.puesto.id, tipo: "union", at: new Date(o.ahora).toISOString(), detalle: { modo: "desunir", de: o.carga.dispatch_id ?? null, a: null, remito_antes: o.carga.remito ?? null, sin_despacho_antes: o.carga.resolucion?.modo === "sin_despacho" || undefined }, usuario: o.usuario })
+  await registrarEventoSb(sb, { carga_id: o.carga.id, puesto_id: o.puesto.id, tipo: "union", at: new Date(o.ahora).toISOString(), detalle: { modo: "desunir", de: o.carga.dispatch_id ?? null, a: null, remito_antes: o.carga.remito ?? null, pedido_antes: o.carga.pedido_id ?? null, viaje_antes: o.carga.viaje_id ?? null, sin_despacho_antes: o.carga.resolucion?.modo === "sin_despacho" || undefined }, usuario: o.usuario })
+  return { ok: true, carga_id: o.carga.id }
+}
+
+/**
+ * 9.6.b con lo programado (17/12): «¿Qué camión es?» → un viaje (o pedido) de hoy sin remito todavía. La carga queda
+ * con `pedido_id`, `viaje_id` y el camión del viaje, sin despacho, y sale del cartel; se une sola al remito del pedido
+ * cuando aparece. Una carga ya unida a un despacho primero se desune.
+ */
+export async function asignarProgramado(sb: SB, o: { puesto: PuestoMin; carga: Fila; viajeId?: string | null; pedidoId?: string | null; usuario: string; ahora: number }): Promise<Resultado> {
+  const mal = cargaUnible(o.puesto, o.carga)
+  if (mal) return { ok: false, ...mal }
+  if (o.carga.dispatch_id) return { ok: false, error: "La carga está unida a un despacho: primero deshacé la unión.", status: 409 }
+  if (!esDeHoy(o.carga, o.ahora)) return { ok: false, error: "Lo programado se elige solo para las cargas de hoy.", status: 400 }
+  const v = await programadoValido(sb, o.puesto, { viajeId: o.viajeId, pedidoId: o.pedidoId }, o.carga.id, o.ahora)
+  if ("error" in v) return { ok: false, error: v.error, status: v.status }
+  const p = v.p
+  if (o.carga.pedido_id === p.pedido_id && (o.carga.viaje_id ?? null) === p.viaje_id) return { ok: true, carga_id: o.carga.id }
+  const resol = o.carga.resolucion?.modo === "sin_despacho" ? { resolucion: null } : {}
+  const { data: act, error } = await sb.from("cargas").update({ pedido_id: p.pedido_id, viaje_id: p.viaje_id, mixer_id: p.mixer_id, union_remito: UNION.esperaRemito, ...resol })
+    .eq("id", o.carga.id).is("dispatch_id", null).select("id")
+  if (error) throw error
+  if (!act?.length) return { ok: false, error: "La carga se unió a un despacho mientras tanto.", status: 409 }
+  await cerrarAlertas(sb, o.carga.id, `Programado elegido en la planta por ${o.usuario}: espera el remito`, o.usuario)
+  await registrarEventoSb(sb, { carga_id: o.carga.id, puesto_id: o.puesto.id, tipo: "union", at: new Date(o.ahora).toISOString(), detalle: { modo: "programado", de_pedido: o.carga.pedido_id ?? null, pedido_id: p.pedido_id, viaje_id: p.viaje_id, viaje: p.n }, usuario: o.usuario })
+  await unirProgramados(sb, o.puesto, o.ahora)
   return { ok: true, carga_id: o.carga.id }
 }
 
@@ -596,7 +822,8 @@ export async function marcarSinDespacho(sb: SB, o: { puesto: PuestoMin; carga: F
   if (o.carga.dispatch_id) return { ok: false, error: "La carga está unida a un despacho: primero deshacé la unión.", status: 409 }
   const at = new Date(o.ahora).toISOString()
   const motivo = String(o.motivo || "").trim().slice(0, 120) || null
-  await sb.from("cargas").update({ resolucion: { modo: "sin_despacho", motivo, por: o.usuario, at }, union_remito: UNION.sinDespacho }).eq("id", o.carga.id)
+  // Si tenía lo programado elegido, deja de esperar ese remito
+  await sb.from("cargas").update({ resolucion: { modo: "sin_despacho", motivo, por: o.usuario, at }, union_remito: UNION.sinDespacho, pedido_id: null, viaje_id: null, mixer_id: null }).eq("id", o.carga.id)
   await cerrarAlertas(sb, o.carga.id, `No es de un despacho${motivo ? ` (${motivo})` : ""} · ${o.usuario}`, o.usuario)
   await registrarEventoSb(sb, { carga_id: o.carga.id, puesto_id: o.puesto.id, tipo: "union", at, detalle: { modo: "sin_despacho", motivo }, usuario: o.usuario })
   return { ok: true, carga_id: o.carga.id }

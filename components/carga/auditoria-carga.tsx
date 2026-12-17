@@ -27,7 +27,7 @@ import { ReporteDialog, type FilaReporte } from "./dialogos-carga"
 import { Buscador, coincide } from "@/components/despacho/buscador"
 
 type Planta = { id: string; name: string }
-const CATS: Bandera[] = ["sinRemito", "sinCarga", "difVol", "desv", "receta", "aguaDist", "aguaExtra", "indumix", "parada", "noDespacho"]
+const CATS: Bandera[] = ["sinRemito", "esperaRemito", "sinCarga", "difVol", "desv", "receta", "aguaDist", "aguaExtra", "indumix", "parada", "noDespacho"]
 const diaHoy = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` }
 
 export function AuditoriaCarga({ plants }: { plants: Planta[] }) {
@@ -102,7 +102,7 @@ function Auditoria({ plants }: { plants: Planta[] }) {
       id: c.id, origen: c.origen, simulada: c.simulada, estado: c.estado, contador: c.contador_planta, inicio_at: c.inicio_at, fin_at: c.fin_at || c.parada_at, m3: num(c.m3), m3_cargados: num(c.m3_cargados),
       ciclos: c.ciclos, receta_numero: c.receta_numero, receta_ok: !((c.bloqueo?.items || []) as any[]).some((i) => i.clave === "receta" && (!i.ok || i.aviso)) && !!c.bloqueo, agua_distinta: !!c.agua_distinta,
       autorizada: !!c.autorizacion, parada: c.resolucion?.modo && !["cancelada", "sin_despacho"].includes(c.resolucion.modo) ? c.resolucion.modo : c.estado === "parada" ? "sin resolver" : null,
-      sin_despacho: c.resolucion?.modo === "sin_despacho", created_at: c.created_at,
+      sin_despacho: c.resolucion?.modo === "sin_despacho", programado: !c.dispatch_id && !!c.pedido_id, created_at: c.created_at,
       completa_carga_id: c.completa_carga_id, materiales: materialesDe(c.id), plantista: c.arrancada_por, patente_planta: c.patente_planta, observacion_planta: c.observacion_planta, revisada: c.estado_auditoria === "revisada",
     })
     const aDesp = (d: any) => ({

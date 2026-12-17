@@ -36,7 +36,7 @@ import { AlertasCarga, ResolverDialog } from "./alertas-carga"
 import { RecetasPlanta } from "./recetas-planta"
 import { usarDatosCarga, preferidoGuardado, CLAVE_PUESTO, ESTADOS_COLA, ESTADOS_PLANTA, type AlertaFila, type CargaFila } from "./usar-datos-carga"
 import { ProximaCarga, QueCamion, UnirDialog } from "./asignar-despacho"
-import { cargasSinDespacho, proximaVencida } from "@/lib/carga/asignar"
+import { cargasSinDespacho, proximaVencida, textoProgramado } from "@/lib/carga/asignar"
 import { pesosDesdeVivo } from "@/lib/carga/indumix"
 import { usarPuenteSimulado } from "./usar-puente-simulado"
 import { Buscador, coincide } from "@/components/despacho/buscador"
@@ -386,7 +386,7 @@ function Pantalla({ plants, puedeCargar, puedeEditar, puedeResolver, puedeMuestr
 
       {puesto && ctx && tab === "carga" && real && (
         <div ref={grilla} className="grid gap-2" style={{ gridTemplateColumns: "280px minmax(0,1fr)", height: alto }}>
-          <PlantaReal ctx={ctx} cargas={D.cargas} vivo={D.vivo} puedeCargar={puedeCargar} ahora={ahora} ancho={anchoMedio} medio={medio}
+          <PlantaReal ctx={ctx} cargas={D.cargas} alertas={D.alertas} vivo={D.vivo} puedeCargar={puedeCargar} ahora={ahora} ancho={anchoMedio} medio={medio}
             onCambio={D.leer} onReporte={verReporte} />
         </div>
       )}
@@ -542,14 +542,16 @@ function Pantalla({ plants, puedeCargar, puedeEditar, puedeResolver, puedeMuestr
  * medio «¿Qué camión es?» y la planta en vivo leída de puestos_carga.vivo (cada 2 s). Sin CARGAR, PARAR, Suspender,
  * Bocina ni Extra agua (D15).
  */
-function PlantaReal({ ctx, cargas, vivo, puedeCargar, ahora, ancho, medio, onCambio, onReporte }: {
-  ctx: Contexto; cargas: CargaFila[]; vivo: { vivo: Record<string, any> | null; vivo_at: string | null } | null; puedeCargar: boolean; ahora: number; ancho: number
+function PlantaReal({ ctx, cargas, alertas, vivo, puedeCargar, ahora, ancho, medio, onCambio, onReporte }: {
+  ctx: Contexto; cargas: CargaFila[]; alertas: AlertaFila[]; vivo: { vivo: Record<string, any> | null; vivo_at: string | null } | null; puedeCargar: boolean; ahora: number; ancho: number
   medio: React.RefObject<HTMLElement | null>; onCambio: () => void; onReporte: (k: CargaFila) => void
 }) {
   const [cambiar, setCambiar] = useState<CargaFila | null>(null)
   const proxima = cargas.filter((c) => c.estado === "pendiente" && c.origen === "indumix" && !proximaVencida(c.created_at, ahora)).sort((a, b) => b.created_at.localeCompare(a.created_at))[0] || null
   const deHoy = cargas.filter((c) => c.origen === "indumix" && c.estado === "leida").sort((a, b) => (b.contador_planta ?? 0) - (a.contador_planta ?? 0))
-  const sinDesp = cargasSinDespacho(cargas, ahora)
+  // Una programada que espera el remito vuelve al cartel si su alerta se abrió (remitos dudosos o sin remito)
+  const abiertas = new Set(alertas.filter((a) => a.tipo === "carga_desde_indumix" && a.carga_id && ["abierta", "esperando_planta"].includes(a.estado)).map((a) => a.carga_id as string))
+  const sinDesp = cargasSinDespacho(cargas, ahora, abiertas)
   const v = vivo?.vivo || null
   const senalOk = !!vivo?.vivo_at && ahora - new Date(vivo.vivo_at).getTime() <= 60_000 && v?.indumix_ok !== false
   const abierta = v?.carga_abierta != null ? cargas.find((c) => c.contador_planta === v.carga_abierta) || null : null
@@ -568,8 +570,10 @@ function PlantaReal({ ctx, cargas, vivo, puedeCargar, ahora, ancho, medio, onCam
           {!deHoy.length && <div className="py-6 text-center text-xs text-slate-500">Todavía no hay cargas leídas de Indumix hoy.</div>}
           {deHoy.map((k) => {
             const sd = k.resolucion?.modo === "sin_despacho"
+            // Lo programado elegido que espera el remito (17/12)
+            const prog = !k.dispatch_id && !sd && !!k.pedido_id
             return (
-              <div key={k.id} className={cn("d3c-card cursor-pointer rounded-md border border-r-[3px] border-slate-200 bg-slate-50 px-2 py-1 text-xs leading-tight", k.dispatch_id ? "border-r-violet-700" : sd ? "border-r-slate-400" : "border-r-amber-500")} onClick={() => onReporte(k)}>
+              <div key={k.id} className={cn("d3c-card cursor-pointer rounded-md border border-r-[3px] border-slate-200 bg-slate-50 px-2 py-1 text-xs leading-tight", k.dispatch_id ? "border-r-violet-700" : sd ? "border-r-slate-400" : prog ? "border-r-blue-600" : "border-r-amber-500")} onClick={() => onReporte(k)}>
                 <div className="flex items-center gap-1 text-[11px] text-slate-500">
                   <span className="tabular-nums">{hhmm(k.fin_at || k.inicio_at)}</span><span>· N° {k.contador_planta ?? "—"}</span><span>· receta {k.receta_numero ?? "—"}</span>
                   <span className="flex-1" /><span className="tabular-nums text-foreground">{m3t(k.m3 || null)} m³</span>
@@ -579,9 +583,15 @@ function PlantaReal({ ctx, cargas, vivo, puedeCargar, ahora, ancho, medio, onCam
                     <span className="min-w-0 flex-1 truncate">{k.remito_tipo || "R"} {k.remito} · {k.mixers?.license_plate || "—"}{k.despacho?.obra ? ` · ${k.despacho.obra}` : ""}</span>
                     {puedeCargar && <button className="shrink-0 text-[11px] text-blue-800 underline" onClick={(ev) => { ev.stopPropagation(); setCambiar(k) }}>Cambiar</button>}
                   </div>
+                ) : prog ? (
+                  <div className="mt-0.5 flex items-center gap-1">
+                    <span className="min-w-0 flex-1 truncate">{textoProgramado({ obra: k.programado?.obra || null, n: k.programado?.viaje_n ?? null, m3: k.m3 || null, patente: k.mixers?.license_plate || null })}</span>
+                    {puedeCargar && <button className="shrink-0 text-[11px] text-blue-800 underline" onClick={(ev) => { ev.stopPropagation(); setCambiar(k) }}>Cambiar</button>}
+                  </div>
                 ) : sd ? <div className="mt-0.5"><Tag tono="slate">No es de un despacho</Tag>{k.resolucion?.motivo ? <span className="ml-1 text-[11px] text-slate-500">{k.resolucion.motivo}</span> : null}</div>
                   : <div className="mt-0.5"><Tag tono="warn">Sin despacho</Tag></div>}
                 {k.dispatch_id && union(k) && <div className="text-[11px] text-slate-500">{union(k)}{k.hora_estimada ? " · hora estimada" : ""}</div>}
+                {prog && <div className="text-[11px] text-slate-500">Programado elegido en la planta · espera el remito</div>}
               </div>
             )
           })}
@@ -888,6 +898,7 @@ function ReporteCarga({ k, filas, extras, ahora, onCerrar }: { k: CargaFila; fil
       id: k.id, origen: k.origen, simulada: k.simulada, estado: k.estado, contador: k.contador_planta, inicio_at: k.inicio_at, fin_at: k.fin_at, m3: k.m3, m3_cargados: k.m3_cargados, ciclos: k.ciclos,
       receta_numero: k.receta_numero, receta_ok: !(k.bloqueo?.items || []).some((i) => i.clave === "receta" && (!i.ok || i.aviso)), agua_distinta: k.agua_distinta, autorizada: !!k.autorizacion,
       parada: k.resolucion?.modo && !["cancelada", "sin_despacho"].includes(k.resolucion.modo) ? k.resolucion.modo : null, completa_carga_id: k.completa_carga_id, sin_despacho: k.resolucion?.modo === "sin_despacho",
+      programado: !k.dispatch_id && !!k.pedido_id,
       materiales: filas.map((f) => ({ ...f, material_id: null, grupo: INFO_SALIDA[f.salida].grupo, unidad: f.unidad || "" })) as any, plantista: k.arrancada_por, patente_planta: k.patente_planta, observacion_planta: k.observacion_planta, revisada: k.estado_auditoria === "revisada",
     }],
     extras, salida_gps: k.salida_gps || null, union: (k.union_remito as any) || null,

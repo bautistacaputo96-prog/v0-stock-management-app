@@ -3,6 +3,8 @@
 /**
  * A qué despacho corresponde cada carga de la planta real (spec 2026-12-17, D17 y 9.6): "Próxima carga" (antes),
  * "¿Qué camión es?" (durante o después), «No es de un despacho» y "Unir con un despacho" de la auditoría.
+ * Además de los despachos sin carga, se puede elegir lo «Programado para hoy» (17/12: en Canning el remito se carga
+ * después de cargar el camión); esa carga se une sola al remito del pedido cuando se carga.
  * Escribe SOLO en nuestra base (cargas): nunca en Indumix, ni en el despacho, ni en el stock.
  */
 import { useCallback, useEffect, useState } from "react"
@@ -14,12 +16,17 @@ import { Buscador, coincide } from "@/components/despacho/buscador"
 import { cn } from "@/lib/utils"
 import { Btn, Tag, hhmm, m3t } from "./comun"
 import type { CargaFila } from "./usar-datos-carga"
-import { deshacerUnion } from "@/lib/carga/asignar"
+import { deshacerUnion, textoProgramado, type ProgramadoLista } from "@/lib/carga/asignar"
 
 export type DespachoParaUnir = {
   id: string; created_at: string; remito: string | null; remito_tipo: string | null; patente: string | null; obra: string | null; cliente: string | null
   formula: string | null; m3: number | null; posible: boolean
 }
+
+export type ProgramadoParaElegir = ProgramadoLista
+
+/** Lo que se manda al elegir lo programado: el viaje o, si no hay viajes, el pedido. */
+const cuerpoProgramado = (p: ProgramadoParaElegir) => (p.viaje_id ? { viaje_id: p.viaje_id } : { pedido_id: p.pedido_id })
 
 async function post(ruta: string, body: Record<string, unknown>): Promise<{ ok: boolean; error?: string; json?: any }> {
   try {
@@ -31,26 +38,47 @@ async function post(ruta: string, body: Record<string, unknown>): Promise<{ ok: 
   }
 }
 
-/** Lista de despachos (la misma en "Próxima carga", "¿Qué camión es?" y la auditoría), con buscador. */
-export function ListaDespachos({ puestoId, cargaId, onElegir, ocupado, alto = 260 }: { puestoId: string; cargaId?: string | null; onElegir: (d: DespachoParaUnir) => void; ocupado?: boolean; alto?: number }) {
+/**
+ * Lista de despachos (la misma en "Próxima carga", "¿Qué camión es?" y la auditoría), con buscador. Con
+ * `onElegirProgramado`, arriba va «Programado para hoy» y abajo «Despachados sin carga».
+ */
+export function ListaDespachos({ puestoId, cargaId, onElegir, onElegirProgramado, ocupado, alto = 260 }: { puestoId: string; cargaId?: string | null; onElegir: (d: DespachoParaUnir) => void; onElegirProgramado?: (p: ProgramadoParaElegir) => void; ocupado?: boolean; alto?: number }) {
   const [lista, setLista] = useState<DespachoParaUnir[] | null>(null)
+  const [progs, setProgs] = useState<ProgramadoParaElegir[]>([])
   const [err, setErr] = useState<string | null>(null)
   const [buscar, setBuscar] = useState("")
   useEffect(() => {
     let vivo = true
-    setLista(null); setErr(null)
+    setLista(null); setProgs([]); setErr(null)
     fetch(`/api/carga/despachos-para-unir?puesto_id=${encodeURIComponent(puestoId)}${cargaId ? `&carga_id=${encodeURIComponent(cargaId)}` : ""}`)
-      .then(async (r) => { const j = await r.json().catch(() => ({})); if (!vivo) return; if (!r.ok) setErr(j?.error || `Error ${r.status}`); else setLista(j.despachos || []) })
+      .then(async (r) => { const j = await r.json().catch(() => ({})); if (!vivo) return; if (!r.ok) setErr(j?.error || `Error ${r.status}`); else { setLista(j.despachos || []); setProgs(j.programados || []) } })
       .catch(() => vivo && setErr("Sin internet."))
     return () => { vivo = false }
   }, [puestoId, cargaId])
   const vis = (lista || []).filter((d) => coincide(buscar, d.remito, d.patente, d.obra, d.cliente, d.formula))
+  const visProg = onElegirProgramado ? progs.filter((p) => coincide(buscar, p.obra, p.cliente, p.patente, p.n != null ? `viaje ${p.n}` : null)) : []
+  const grupo = (t: string) => <div className="sticky top-0 z-[1] border-b border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">{t}</div>
   return (
     <div className="text-xs">
       <div className="-mx-1.5"><Buscador valor={buscar} onCambio={setBuscar} /></div>
       <div className="mt-1 overflow-auto rounded-md border border-slate-200" style={{ maxHeight: alto }}>
         {err && <div className="px-2 py-2 text-red-700">{err}</div>}
         {!err && !lista && <div className="px-2 py-2 text-slate-500">Cargando…</div>}
+        {onElegirProgramado && lista && <>
+          {grupo("Programado para hoy")}
+          {!visProg.length && <div className="border-b border-slate-200 px-2 py-1.5 text-slate-500">No hay nada programado sin despachar{buscar ? " con esa búsqueda" : " hoy en esta planta"}.</div>}
+          {visProg.map((p) => (
+            <button key={p.viaje_id || p.pedido_id} disabled={ocupado} onClick={() => onElegirProgramado(p)}
+              className="flex w-full items-center gap-1.5 border-b border-slate-200 px-2 py-1 text-left hover:bg-slate-100 disabled:opacity-50">
+              <span className="tabular-nums text-slate-500">{p.tipo === "pedido" ? `llega ${hhmm(p.hora)}` : hhmm(p.hora)}</span>
+              <Tag tono="blue">{p.n != null ? `viaje ${p.n}` : "pedido"}</Tag>
+              <span className="min-w-0 flex-1 truncate">{p.obra || "—"}{p.cliente ? <span className="text-slate-500"> · {p.cliente}</span> : null}</span>
+              <span className="tabular-nums">{m3t(p.m3)} m³{p.tipo === "pedido" ? " pend." : ""}</span>
+              <span className="tracking-[.03em] text-slate-500">{p.patente || "sin camión"}</span>
+            </button>
+          ))}
+          {grupo("Despachados sin carga")}
+        </>}
         {lista && !vis.length && <div className="px-2 py-2 text-slate-500">No hay despachos sin carga{buscar ? " con esa búsqueda" : " de hoy en esta planta"}.</div>}
         {vis.map((d) => (
           <button key={d.id} disabled={ocupado} onClick={() => onElegir(d)}
@@ -70,6 +98,7 @@ export function ListaDespachos({ puestoId, cargaId, onElegir, ocupado, alto = 26
 
 /** 9.6.a · "Próxima carga": el botón, o el renglón fijo con ✕. */
 export function ProximaCarga({ puestoId, proxima, puedeCargar, onCambio }: { puestoId: string; proxima: CargaFila | null; puedeCargar: boolean; onCambio: () => void }) {
+  const patente = proxima ? proxima.mixers?.license_plate || proxima.patente_planta || null : null
   const { toast } = useToast()
   const [abierto, setAbierto] = useState(false)
   const [ocupado, setOcupado] = useState(false)
@@ -82,6 +111,15 @@ export function ProximaCarga({ puestoId, proxima, puedeCargar, onCambio }: { pue
     toast({ title: `Próxima carga: ${d.remito_tipo || "R"} ${d.remito || ""} · ${d.patente || ""}`, description: "La próxima carga que haga Indumix queda unida a este despacho. Vence a las 2 h." })
     onCambio()
   }
+  async function elegirProgramado(p: ProgramadoParaElegir) {
+    setOcupado(true)
+    const r = await post("/api/carga/proxima", { puesto_id: puestoId, ...cuerpoProgramado(p) })
+    setOcupado(false)
+    if (!r.ok) { toast({ title: "No se pudo", description: r.error }); return }
+    setAbierto(false)
+    toast({ title: `Próxima carga: ${textoProgramado(p)}`, description: "La próxima carga que haga Indumix queda con este viaje y se une sola al remito cuando lo carguen. Vence a las 2 h." })
+    onCambio()
+  }
   async function sacar() {
     const r = await post("/api/carga/proxima", { puesto_id: puestoId, cancelar: true })
     if (!r.ok) { toast({ title: "No se pudo", description: r.error }); return }
@@ -91,7 +129,9 @@ export function ProximaCarga({ puestoId, proxima, puedeCargar, onCambio }: { pue
     <div className="border-b px-2 py-1.5">
       {proxima ? (
         <div className="flex items-center gap-1 rounded-md border border-l-[3px] border-slate-200 border-l-blue-600 bg-blue-50/50 px-1.5 py-1 text-xs">
-          <span className="min-w-0 flex-1 truncate">Próxima carga: <span className="font-medium">{proxima.remito_tipo || "R"} {proxima.remito}</span> · {proxima.mixers?.license_plate || proxima.patente_planta || "—"} · {m3t(proxima.m3)} m³</span>
+          {proxima.dispatch_id
+            ? <span className="min-w-0 flex-1 truncate">Próxima carga: <span className="font-medium">{proxima.remito_tipo || "R"} {proxima.remito}</span> · {patente || "—"} · {m3t(proxima.m3)} m³</span>
+            : <span className="min-w-0 flex-1 truncate">Próxima carga: <span className="font-medium">{textoProgramado({ obra: proxima.programado?.obra ?? null, n: proxima.programado?.viaje_n ?? null, m3: proxima.m3, patente })}</span></span>}
           {puedeCargar && <button title="Sacar la próxima carga" className="shrink-0 rounded p-0.5 hover:bg-slate-200" onClick={() => void sacar()}><X className="h-3.5 w-3.5" /></button>}
         </div>
       ) : puedeCargar ? (
@@ -102,7 +142,7 @@ export function ProximaCarga({ puestoId, proxima, puedeCargar, onCambio }: { pue
           <DialogContent className="sm:max-w-[560px]">
             <DialogHeader><DialogTitle>Próxima carga: ¿qué camión se carga ahora?</DialogTitle></DialogHeader>
             <div className="text-[11px] text-slate-500">Se anota solo en el sistema: en Indumix se carga como siempre. Si ya había una, la reemplaza.</div>
-            <ListaDespachos puestoId={puestoId} onElegir={(d) => void elegir(d)} ocupado={ocupado} alto={360} />
+            <ListaDespachos puestoId={puestoId} onElegir={(d) => void elegir(d)} onElegirProgramado={(p) => void elegirProgramado(p)} ocupado={ocupado} alto={360} />
           </DialogContent>
         </Dialog>
       )}
@@ -131,6 +171,16 @@ export function usarUnir(onCambio: () => void) {
     onCambio()
     return true
   }, [toast, onCambio, deshacer])
+  const programado = useCallback(async (k: { id: string; contador_planta: number | null }, p: ProgramadoParaElegir) => {
+    const r = await post(`/api/carga/${k.id}`, { accion: "programado", ...cuerpoProgramado(p) })
+    if (!r.ok) { toast({ title: "No se pudo", description: r.error }); return false }
+    toast({
+      title: `Carga N° ${k.contador_planta ?? "—"}: ${textoProgramado(p)}`, description: "Se une sola al remito cuando lo carguen.",
+      action: <ToastAction altText="Deshacer" onClick={() => void deshacer(k.id)}>Deshacer</ToastAction>, duration: 10000,
+    })
+    onCambio()
+    return true
+  }, [toast, onCambio, deshacer])
   const sinDespacho = useCallback(async (k: { id: string }, motivo: string) => {
     const r = await post(`/api/carga/${k.id}`, { accion: "sin_despacho", motivo })
     if (!r.ok) { toast({ title: "No se pudo", description: r.error }); return false }
@@ -138,7 +188,7 @@ export function usarUnir(onCambio: () => void) {
     onCambio()
     return true
   }, [toast, onCambio, deshacer])
-  return { unir, sinDespacho, deshacer }
+  return { unir, programado, sinDespacho, deshacer }
 }
 
 /** «No es de un despacho»: motivo corto opcional con atajos. */
@@ -158,7 +208,7 @@ function SinDespachoBoton({ onMarcar }: { onMarcar: (motivo: string) => Promise<
 /** 9.6.b · Cartel ámbar arriba de la planta en vivo: la carga sin despacho más vieja primero, «1 de N». */
 export function QueCamion({ puestoId, cargas, puedeCargar, onCambio }: { puestoId: string; cargas: CargaFila[]; puedeCargar: boolean; onCambio: () => void }) {
   const [i, setI] = useState(0)
-  const { unir, sinDespacho } = usarUnir(onCambio)
+  const { unir, programado, sinDespacho } = usarUnir(onCambio)
   const [ocupado, setOcupado] = useState(false)
   if (!cargas.length) return null
   const k = cargas[Math.min(i, cargas.length - 1)]
@@ -168,6 +218,7 @@ export function QueCamion({ puestoId, cargas, puedeCargar, onCambio }: { puestoI
     <div className="rounded-md border-2 border-amber-400 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-950">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-[13px] font-medium">{titulo} — ¿Qué camión es?</span>
+        {k.pedido_id && !k.dispatch_id && <Tag tono="blue" title="Se eligió lo programado, pero el remito no se pudo unir solo">programado, espera remito{k.programado?.obra ? ` · ${k.programado.obra}` : ""}</Tag>}
         <span className="flex-1" />
         {cargas.length > 1 && <>
           <span className="text-[11px]">{Math.min(i, cargas.length - 1) + 1} de {cargas.length}</span>
@@ -176,7 +227,8 @@ export function QueCamion({ puestoId, cargas, puedeCargar, onCambio }: { puestoI
       </div>
       <div className="mt-1 rounded-md bg-card p-1">
         <ListaDespachos puestoId={puestoId} cargaId={k.id} ocupado={ocupado} alto={200}
-          onElegir={async (d) => { setOcupado(true); await unir(k, d, "planta"); setOcupado(false) }} />
+          onElegir={async (d) => { setOcupado(true); await unir(k, d, "planta"); setOcupado(false) }}
+          onElegirProgramado={async (p) => { setOcupado(true); await programado(k, p); setOcupado(false) }} />
       </div>
       <SinDespachoBoton onMarcar={(m) => sinDespacho(k, m)} />
     </div>
@@ -185,15 +237,18 @@ export function QueCamion({ puestoId, cargas, puedeCargar, onCambio }: { puestoI
 
 /** "Cambiar" (Cargas de hoy) y "Unir con un despacho" (auditoría): la misma lista en un diálogo. */
 export function UnirDialog({ puestoId, carga, desde, onCerrar, onCambio }: { puestoId: string; carga: { id: string; contador_planta: number | null; dispatch_id?: string | null }; desde: "planta" | "auditoria"; onCerrar: () => void; onCambio: () => void }) {
-  const { unir } = usarUnir(onCambio)
+  const { unir, programado } = usarUnir(onCambio)
   const [ocupado, setOcupado] = useState(false)
+  // Lo programado solo desde la planta y para una carga sin despacho (si tiene, primero se deshace la unión)
+  const conProgramados = desde === "planta" && !carga.dispatch_id
   return (
     <Dialog open onOpenChange={(v) => !v && !ocupado && onCerrar()}>
       <DialogContent className="sm:max-w-[560px]">
         <DialogHeader><DialogTitle>Carga N° {carga.contador_planta ?? "—"}: ¿qué camión es?</DialogTitle></DialogHeader>
         <div className="text-[11px] text-slate-500">{desde === "auditoria" ? "Despachos de ±3 h de la carga (o del día, si es de hoy), sin carga. " : ""}Une solo en el sistema: no cambia el despacho ni Indumix.</div>
         <ListaDespachos puestoId={puestoId} cargaId={carga.id} ocupado={ocupado} alto={360}
-          onElegir={async (d) => { setOcupado(true); const ok = await unir(carga, d, desde); setOcupado(false); if (ok) onCerrar() }} />
+          onElegir={async (d) => { setOcupado(true); const ok = await unir(carga, d, desde); setOcupado(false); if (ok) onCerrar() }}
+          onElegirProgramado={conProgramados ? async (p) => { setOcupado(true); const ok = await programado(carga, p); setOcupado(false); if (ok) onCerrar() } : undefined} />
       </DialogContent>
     </Dialog>
   )
