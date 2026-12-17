@@ -118,7 +118,7 @@ export function ResolverDialog({ alerta, ctx, formula, cargas, simulada, onEnvia
   }
   return (
     <Dialog open onOpenChange={(v) => !v && !env && onCerrar()}>
-      <DialogContent className="max-h-[94vh] overflow-y-auto sm:max-w-[820px]">
+      <DialogContent className="d3c k3c max-h-[94vh] overflow-y-auto sm:max-w-[820px]">
         <DialogHeader><DialogTitle>Resolver · receta {alerta.receta_numero} contra {formula?.code || "?"}</DialogTitle></DialogHeader>
         <div className="space-y-2 text-xs">
           <div className="rounded-md bg-muted/50 px-2 py-1.5 text-xs"><b className="font-medium">La que vale es la fórmula del sistema</b>: Indumix se adapta a ella (Bautista, 20/10). El cemento, los áridos y el aditivo frenan; el agua resalta y no frena.</div>
