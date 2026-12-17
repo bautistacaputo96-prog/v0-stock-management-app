@@ -672,6 +672,16 @@ export function textoFuente(f: { fuente: FuenteTiempo; viajes?: number; descarta
   }
 }
 
+/**
+ * Chip del pedido cuando la ida no sale del pedido ni del GPS (D3 de docs/specs/2026-12-17-dia-camiones-gps-hoy.md):
+ * «viaje a mano (30 min)» si es la de la obra, «viaje sin dato (30 min)» si es la de referencia; si no, null.
+ */
+export function avisoViajePedido(td: Pick<TiemposDelPedido, "viaje">): string | null {
+  if (td.viaje.fuente === "obra") return `viaje a mano (${td.viaje.min} min)`
+  if (td.viaje.fuente === "referencia") return `viaje sin dato (${td.viaje.min} min)`
+  return null
+}
+
 /** Una línea con los tiempos usados (Actividad, pantallas): "viaje 24 (real GPS · 12 viajes) · descarga 78 por camión de 3 m³ (…) · en planta 31 (…)". */
 export function textoTiempos(td: TiemposDelPedido): string {
   const pc = td.descarga.porCamion

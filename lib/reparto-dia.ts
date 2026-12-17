@@ -86,8 +86,11 @@ export function limitesDia(fecha: string) {
 /** La hora "HH:MM" del día `fecha` en Argentina, como ISO */
 export const isoDelDia = (fecha: string, hora: string) => new Date(`${fecha}T${hora}:00-03:00`).toISOString()
 
-/** Lee todo lo que hace falta para armar el día `fecha` (yyyy-mm-dd) de las plantas dadas. */
-export async function leerDatosDia(sb: any, fecha: string, plants: { id: string; name: string }[]): Promise<DatosDia> {
+/**
+ * Lee todo lo que hace falta para armar el día `fecha` (yyyy-mm-dd) de las plantas dadas. `esperaTiemposMs`: hasta
+ * cuánto se esperan los tiempos del GPS (por defecto 3 s; el mail y el JSON de Concretus, 10 s).
+ */
+export async function leerDatosDia(sb: any, fecha: string, plants: { id: string; name: string }[], opts: { esperaTiemposMs?: number } = {}): Promise<DatosDia> {
   const { base, ini, fin, fin2 } = limitesDia(fecha)
   const plantIds = plants.map((p) => p.id)
   const [{ data: pls }, { data: ms }, { data: ph }, { data: pm }, tiempos, guardado, ayer, traslado] = await Promise.all([
@@ -95,7 +98,7 @@ export async function leerDatosDia(sb: any, fecha: string, plants: { id: string;
     sb.from("mixers").select("id, license_plate, capacity_m3, active, status").eq("active", true).order("license_plate"),
     sb.from("scheduled_dispatches").select(SELECT_PEDIDOS_DIA).in("plant_id", plantIds).gte("scheduled_arrival_time", ini).lt("scheduled_arrival_time", fin).neq("status", "cancelled").order("scheduled_arrival_time"),
     sb.from("scheduled_dispatches").select(SELECT_PEDIDOS_DIA).in("plant_id", plantIds).gte("scheduled_arrival_time", fin).lt("scheduled_arrival_time", fin2).neq("status", "cancelled"),
-    cargarTiemposGps(sb),
+    cargarTiemposGps(sb, opts.esperaTiemposMs != null ? { esperaMs: opts.esperaTiemposMs } : {}),
     cargarReparto(sb, fecha),
     cargarReparto(sb, sumarDias(fecha, -1)),
     plantIds.length === 2 ? cargarTraslado(sb, plantIds[0], plantIds[1]) : Promise.resolve({ disponible: false, fila: null }),

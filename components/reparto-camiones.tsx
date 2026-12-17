@@ -24,6 +24,7 @@ import { currentUserName, usePermisos } from "@/lib/current-user"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { parametrosDePlanta, aMin, aHora } from "@/lib/planificador"
 import { leerDatosDia, armarVistaDia, ID_ALQUILADO, type DatosDia, type AjustesPedidos, type PedidoDia } from "@/lib/reparto-dia"
+import { esperarTiemposGps } from "@/lib/gps-viajes"
 import { datosInventado, datosDiaReal, validarDiaReal, TEXTO_PRACTICA, type DiaReal, type EscenarioPractica } from "@/lib/reparto-practica"
 import {
   contarTraslados, textoNoche, trasladoDe, mismoReparto, guardarReparto, guardarTraslado, validarReparto, lineaTraslados,
@@ -31,7 +32,7 @@ import {
   volverASugerencia as volverASugerenciaFn, esFicticio, TEXTO_ESCENARIO, REGLAS_REPARTO, PERFIL_POR_DEFECTO,
   type Reparto, type PerfilId, type Prioridad, type Opciones, type ImpactoCamion,
 } from "@/lib/reparto"
-import { choquesDeCamion, claveViaje, m3ParaSugerir, textoChoque, textoDescargaObra, textoTiempos, tiemposDelPedido, type PedidoParaViajes } from "@/lib/viajes"
+import { avisoViajePedido, choquesDeCamion, claveViaje, m3ParaSugerir, textoChoque, textoDescargaObra, textoTiempos, tiemposDelPedido, type PedidoParaViajes } from "@/lib/viajes"
 import { cargarEmpresasBombeo, textoBomba, bombaSinEmpresa, type EmpresaBombeo } from "@/lib/maestros"
 import { textoMotivo } from "@/lib/despacho"
 import { guardarHoraPedido, guardarMetodoPedido, guardarPlanDia, confirmarPedidos, planGuardarYConfirmar, guardarCorteObra, textoPlanActividad, type PlanGuardar } from "@/lib/programacion-acciones"
@@ -134,6 +135,30 @@ export function useRepartoDia({ dia, plants, activo, practica = null }: { dia: D
     }
   }, [activo, clavePlantas, fechaDia, practica]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { cargar(true) }, [cargar])
+
+  // Tiempos del GPS (D3 de docs/specs/2026-12-17-dia-camiones-gps-hoy.md): si la carga no los trajo (la lectura tardó más
+  // de 3 s), se esperan en segundo plano, sin bloquear; si llegan, entran en el mismo día (ajustes y edición quedan)
+  const [buscandoTiempos, setBuscandoTiempos] = useState(false)
+  const tiemposDe = useRef<string | null>(null)
+  const buscarTiempos = useCallback((d: DatosDia, refrescar: boolean) => {
+    const clave = `${d.fecha}|${d.leidoAt}`
+    tiemposDe.current = clave
+    setBuscandoTiempos(true)
+    esperarTiemposGps(createClient(), { refrescar }).then((t) => {
+      if (tiemposDe.current !== clave) return
+      if (t) setDatos((prev) => (prev && !prev.tiempos && prev.fecha === d.fecha && prev.leidoAt === d.leidoAt ? { ...prev, tiempos: t } : prev))
+      setBuscandoTiempos(false)
+    })
+  }, [])
+  useEffect(() => {
+    if (practica) return
+    if (!datos || datos.tiempos || tiemposDe.current === `${datos.fecha}|${datos.leidoAt}`) return
+    buscarTiempos(datos, false)
+  }, [datos, practica, buscarTiempos])
+  /** null = los tiempos están (o es la práctica); si no, se están buscando o falta tocar Reintentar */
+  const tiemposGps: "buscando" | "sin" | null = practica || !datos || datos.tiempos ? null : buscandoTiempos || tiemposDe.current !== `${datos.fecha}|${datos.leidoAt}` ? "buscando" : "sin"
+  const reintentarTiempos = () => { if (!practica && datos && !datos.tiempos) buscarTiempos(datos, true) }
+
   // Práctica: al salir, la próxima vez arranca de cero
   useEffect(() => { if (!practica) setEscenarioCargado(null) }, [practica])
 
@@ -288,6 +313,8 @@ export function useRepartoDia({ dia, plants, activo, practica = null }: { dia: D
     vista, datos, fechaDia, ajustes, nAjustes, perfil, prioridades, cortes, alquilado, rearmarPlan,
     /** Modo práctica: el escenario, el día real (para «Lo que pasó ese día») y por qué no se pudo abrir */
     practica, diaReal: practica === "real" ? diaReal : null, errorPractica: practica ? errorPractica : null,
+    /** Sin los tiempos del GPS (D3): «buscando» o «sin» (con Reintentar) */
+    tiemposGps, reintentarTiempos,
     /** El día con otras opciones (por ejemplo, rearmando también los viajes ajustados a mano) */
     armarCon: (o: { rearmarManuales?: boolean }) => (datos && listo ? armarVistaDia(datos, { ...opcionesVista, ...o }) : null),
     hayCambios: !!edicion || nAjustes.horas + nAjustes.metodos + nAjustes.cortes > 0,
@@ -792,6 +819,15 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
           </div>
         </div>
         {conAlquilado && !enPractica && <p className="text-xs text-muted-foreground text-right">{TEXTO_ESCENARIO}.</p>}
+        {/* Sin los tiempos del GPS (D3): nunca en la práctica */}
+        {!enPractica && rep.tiemposGps && (
+          <p className="text-xs rounded-md border border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-100 px-2 py-1 flex items-center gap-1.5 flex-wrap">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />Sin los tiempos del GPS: el plan usa los tiempos cargados a mano.
+            {rep.tiemposGps === "buscando"
+              ? <span className="inline-flex items-center gap-1"><Loader2 className="h-3 w-3 animate-spin" />(buscando…)</span>
+              : <Button size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={rep.reintentarTiempos}>Reintentar</Button>}
+          </p>
+        )}
         {rep.hayCambios && <p className="text-xs text-amber-700 dark:text-amber-400">{enPractica ? `Cambios de la práctica (${cambiosTxt}): no se guardan.` : `Cambios sin guardar (${cambiosTxt}): todo lo de abajo ya los usa.`}</p>}
         {!rep.hayCambios && guardadoManda && <p className="text-xs text-muted-foreground">Se ve como se guardó. Cualquier cambio (o «Ordenar el día» en ⋯) rearma el día.</p>}
 
@@ -974,6 +1010,10 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
               const col = colorPedido(id)
               const abierto = abiertos.has(id)
               const viajesPedido = res.viajes.filter((x) => x.pedidoId === id)
+              // D3: con los tiempos del GPS, si la ida de este pedido no sale del pedido ni del GPS (nunca en la práctica)
+              const avisoViaje = !enPractica && rep.datos?.tiempos
+                ? avisoViajePedido(tiemposDelPedido(p as PedidoParaViajes, parametrosDePlanta(rep.datos.plantRows.find((x) => x.id === p.plant_id)), rep.datos.tiempos))
+                : null
               return (
                 <div key={id} className="px-3 py-2.5 space-y-1.5">
                   {/* Línea 1: obra, prioridad y último ingreso */}
@@ -1025,6 +1065,12 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
                       </span>
                     </span>
                   </div>
+                  {/* Debajo de la línea 3: de dónde sale el viaje (D3) */}
+                  {avisoViaje && (
+                    <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                      <span className="rounded-full bg-muted px-1.5 py-0.5 text-muted-foreground" title="El viaje a la obra no sale del GPS ni del pedido">{avisoViaje}</span>
+                    </div>
+                  )}
                   {/* Desplegable: tiempos de este pedido (sigue abierto al recalcular) */}
                   <div>
                     <button type="button" className="text-xs text-primary inline-flex items-center gap-0.5" aria-expanded={abierto}
