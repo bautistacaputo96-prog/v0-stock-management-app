@@ -51,7 +51,7 @@ type Escenario = { traslado_min: number; plantas: Record<PlantaClave, TiemposPla
 
 const SIN_GUARDADO = { disponible: false, reparto: null, origen: null, actualizadoPor: null, actualizado: null }
 /** «Santa Rita» → "practica-o-santa-rita": la misma obra (aunque tenga dos pedidos) comparte id y último ingreso */
-const idObra = (p: PedidoPractica, _i: number) =>
+const idObra = (p: PedidoPractica) =>
   `practica-o-${p.obra.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`
 
 function armarDatos(e: Escenario, fecha: string, plants: Plant[]): DatosDia {
@@ -67,8 +67,8 @@ function armarDatos(e: Escenario, fecha: string, plants: Plant[]): DatosDia {
     }
   })
   const mixers: MixerDia[] = e.camiones.map((c) => ({ id: `practica-${c.id}`, license_plate: c.patente, capacity_m3: c.capacidad_m3, active: true, status: c.en_taller ? "maintenance" : "available" }))
-  const pedidosHoy: PedidoDia[] = e.pedidos.map((p, i) => {
-    const obra = idObra(p, i)
+  const pedidosHoy: PedidoDia[] = e.pedidos.map((p) => {
+    const obra = idObra(p)
     return {
       id: `practica-${p.id}`, plant_id: pl[p.planta], construction_site_id: obra, quantity_m3: p.m3, dispatched_m3: 0, status: "scheduled",
       scheduled_arrival_time: isoDelDia(fecha, p.hora), metodo_descarga: p.metodo, m3_por_viaje: p.m3_por_viaje, espaciado_min: p.espaciado_min,
@@ -80,7 +80,7 @@ function armarDatos(e: Escenario, fecha: string, plants: Plant[]): DatosDia {
   })
   // Ida desde la otra planta: un TiemposGps mínimo, así el motor usa la vuelta directa a la otra planta
   const otra = (k: PlantaClave): PlantaClave => (k === "canning" ? "hudson" : "canning")
-  const conOtra = e.pedidos.map((p, i) => ({ p, obra: idObra(p, i) })).filter((x) => x.p.ida_otra_planta_min != null)
+  const conOtra = e.pedidos.map((p) => ({ p, obra: idObra(p) })).filter((x) => x.p.ida_otra_planta_min != null)
   const tiempos: TiemposGps | null = conOtra.length
     ? {
       desde: fecha, plantas: {},
@@ -207,8 +207,9 @@ const RE_COORD = /-?\d{1,3}\.\d{4,}/
 
 /**
  * Valida el archivo del día real con una lista cerrada de campos y formatos (5.2): una clave de más o de menos, una
- * patente fuera de la serie ficticia AA9xxAA, una obra o un cliente con nombre, un uuid, un mail o una coordenada lo
- * hacen inválido. Es lo que impide que se cuele un dato real en el repo público.
+ * patente fuera de la serie ficticia AA9xxAA, un cliente con nombre, una obra con algo más que su nombre (números de 6
+ * cifras o más, símbolos), un uuid, un mail o una coordenada lo hacen inválido. Las obras van con su nombre (17/12). Es
+ * lo que impide que se cuele un dato real en el repo público.
  */
 export function validarDiaReal(x: unknown): { ok: true; dia: DiaReal } | { ok: false; error: string } {
   try {
@@ -246,6 +247,7 @@ export function validarDiaReal(x: unknown): { ok: true; dia: DiaReal } | { ok: f
       texto(o.id, /^p\d{1,2}$/, `${d}.id`, "tiene que ser p y un número (p1)")
       // El nombre de la obra va tal cual (17/12, Bautista: «con nombres de obras»); sin datos del cliente ni números largos
       texto(o.obra, /^[A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñü0-9 ·.-]{1,39}$/, `${d}.obra`, "tiene que ser el nombre de la obra, sin otros datos")
+      libre(o.obra, `${d}.obra`)
       texto(o.cliente, /^Cliente [A-Z]{1,2}$/, `${d}.cliente`, "tiene que ser «Cliente X»")
       planta(o.planta, `${d}.planta`)
       hora(o.hora, `${d}.hora`)

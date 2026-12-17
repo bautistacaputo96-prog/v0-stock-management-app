@@ -1722,14 +1722,15 @@ export function moverTodoElDia(reparto: Reparto, id: string, plantId: string): R
  * mismo reparto con ese camión como en la sugerencia. Todo «Extra» es elegido − lo mejor (positivo = peor con lo
  * elegido). Pedidos tarde = sin camiones, viajes que faltan, viaje después del corte o 1.er camión más tarde que la
  * tolerancia; minutos tarde = la tardanza completa de los que pasan la tolerancia (como estadoPedido). Traslados y
- * atraso ponderado = costoDelDia. Puro; no toca el armado. `actual` = el día ya armado con `vigente` (para no rearmarlo).
+ * atraso ponderado = costoDelDia. Puro; no toca el armado. `actual` = el día ya armado con `vigente` y `sugerencia` = la
+ * sugerencia ya armada con `ent` (para no rearmarlos: volver a sugerir corre toda la búsqueda).
  */
 export type ImpactoCamion = { igual: boolean; pedidosTardeExtra: number; tardeExtra: number; trasladosExtra: number; esperaExtra: number; atrasoExtra: number }
-export function impactoCamion(ent: EntradaDia, vigente: Reparto, sugerido: Reparto, camionId: string, actual?: ResultadoDia): ImpactoCamion {
+export function impactoCamion(ent: EntradaDia, vigente: Reparto, sugerido: Reparto, camionId: string, actual?: ResultadoDia, sugerencia?: ResultadoDia): ImpactoCamion {
   const cero: ImpactoCamion = { igual: true, pedidosTardeExtra: 0, tardeExtra: 0, trasladosExtra: 0, esperaExtra: 0, atrasoExtra: 0 }
   if (mismoCamion(vigente[camionId], sugerido[camionId])) return cero
   // Como la pantalla: si el reparto es la sugerencia tal cual, el día es la sugerencia misma
-  const armado = (r: Reparto) => (mismoReparto(r, sugerido) ? armarDia({ ...ent, reparto: null }) : armarDia({ ...ent, reparto: r }))
+  const armado = (r: Reparto) => (mismoReparto(r, sugerido) ? (sugerencia ?? armarDia({ ...ent, reparto: null })) : armarDia({ ...ent, reparto: r }))
   const elegido = actual ?? armado(vigente)
   const mejor = armado(volverASugerencia(vigente, sugerido, camionId))
   const tarde = (r: ResultadoPedido) => {
@@ -1752,12 +1753,12 @@ export function impactoCamion(ent: EntradaDia, vigente: Reparto, sugerido: Repar
   return { igual: Object.values(out).every((x) => x === 0), ...out }
 }
 
-/** «Con lo que elegiste: 2 pedidos tarde más (+35 min) y 1 traslado más que con lo mejor» / «… el día queda igual» */
 /** Lo elegido no empeora nada respecto de lo mejor (y no es igual): también sirve */
 export function impactoSirve(i: ImpactoCamion): boolean {
   const xs = [i.pedidosTardeExtra, i.tardeExtra, i.trasladosExtra, i.esperaExtra, i.atrasoExtra]
   return !i.igual && xs.every((x) => x <= 0) && xs.some((x) => x < 0)
 }
+/** «Con lo que elegiste: 2 pedidos tarde más (+35 min) y 1 traslado más que con lo mejor» / «… el día queda igual» */
 export function textoImpacto(i: ImpactoCamion): string {
   if (i.igual) return "Con lo que elegiste el día queda igual"
   const mm = (n: number, uno: string, varios: string) => `${Math.abs(n)} ${plural(Math.abs(n), uno, varios)} ${n > 0 ? "más" : "menos"}`

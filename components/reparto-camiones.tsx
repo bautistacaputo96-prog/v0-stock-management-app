@@ -312,8 +312,12 @@ function estiloPlanta(rep: RepartoDia, plantId: string) {
 }
 
 const CELDA_CAMBIADA = "border-amber-400 bg-amber-50 dark:bg-amber-950/40"
-/** Camiones del día (Ambas): Camión · Arranca · En el día · Termina · Cambiar; en el celular, Camión + Cambiar y abajo el resto */
-const GRILLA_CAMIONES = "grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-0.5 items-center sm:grid-cols-[9.5rem_10rem_minmax(0,1fr)_8rem_4.5rem]"
+/**
+ * Camiones del día (Ambas): Camión · Arranca · En el día · Termina · Cambiar, desde lg (en tablet, con la barra lateral, no
+ * entra); más chico, como en el celular: Camión + Cambiar y abajo el resto. Columnas con mínimo y máximo fijos (cada fila es
+ * su propia grilla: así quedan alineadas) y «En el día» se lleva lo que sobra.
+ */
+const GRILLA_CAMIONES = "grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-0.5 items-center lg:grid-cols-[minmax(7rem,9.5rem)_minmax(7.5rem,10rem)_minmax(0,1fr)_minmax(6rem,8rem)_4.5rem]"
 const hhm = (m: number) => aHora(((Math.round(m) % 1440) + 1440) % 1440)
 /** Frase de cada perfil de tiempos (la del boceto) */
 const FRASE_PERFIL: Record<PerfilId, (tol: number) => string> = {
@@ -387,7 +391,7 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
     const id = camionAbierto
     if (!v || !id || !v.sugerido[id] || mismoCamion(v.vigente[id], v.sugerido[id])) return
     const t = setTimeout(() => {
-      try { setImpacto({ id, i: impactoCamion(v.entrada, v.vigente, v.sugerido, id, v.resultado) }) } catch { setImpacto({ id, i: null }) }
+      try { setImpacto({ id, i: impactoCamion(v.entrada, v.vigente, v.sugerido, id, v.resultado, v.sugerencia) }) } catch { setImpacto({ id, i: null }) }
     }, 60)
     return () => clearTimeout(t)
   }, [v, camionAbierto])
@@ -685,19 +689,19 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
   const PILDORA_CONFIRMAR = "rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground whitespace-nowrap"
   /**
    * Camiones del día (Ambas): las celdas Arranca, En el día y Termina de un camión. En la compu son columnas de la
-   * grilla (sm:contents); en el celular, un renglón «arranca X · 11:21 → Y · termina Y». Se llama como función.
+   * grilla (lg:contents); más chico, un renglón «arranca X · 11:21 → Y · termina Y». Se llama como función.
    */
   function celdasCamion({ id, r, taller, sinNoche }: { id: string; r: Reparto[string] | undefined; taller?: boolean; sinNoche?: boolean }) {
-    const fila = (txt: React.ReactNode) => <span className="order-2 col-span-2 pl-5 sm:pl-0 sm:col-span-3 text-muted-foreground">{txt}</span>
+    const fila = (txt: React.ReactNode) => <span className="order-2 col-span-2 pl-5 lg:pl-0 lg:col-span-3 text-muted-foreground">{txt}</span>
     if (taller) return fila("en taller")
     if (r && r.sale === false) return fila("no sale")
     const ts = r?.tramos || []
     const movido = arranques.find((x) => x.camionId === id)
     const ult = ts.length ? ts[ts.length - 1].plantId : null
     const fin = r?.duerme ?? null
-    const etiqueta = (t: string) => <span className="sm:hidden text-muted-foreground">{t}</span>
+    const etiqueta = (t: string) => <span className="lg:hidden text-muted-foreground">{t}</span>
     return (
-      <div className="order-2 col-span-2 pl-5 sm:pl-0 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 sm:contents">
+      <div className="order-2 col-span-2 pl-5 lg:pl-0 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 lg:contents">
         {/* Arranca */}
         <span className="inline-flex items-center gap-1 flex-wrap">
           {etiqueta("arranca")}
@@ -708,12 +712,12 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
         </span>
         {/* En el día */}
         <span className="inline-flex items-center gap-1 flex-wrap">
-          <span className="sm:hidden text-muted-foreground">·</span>
+          <span className="lg:hidden text-muted-foreground">·</span>
           {ts.length > 1
             ? ts.slice(1).map((t, k) => {
                 const h = salidaTramo(id, t)
                 return (
-                  <span key={k} className="inline-flex items-center gap-1 whitespace-nowrap">
+                  <span key={k} className="inline-flex items-center gap-1 flex-wrap">
                     {k > 0 && <span className="text-muted-foreground">·</span>}
                     {h != null && <span className="tabular-nums">{hhm(h)}</span>}
                     <span className="text-muted-foreground">→</span>
@@ -725,7 +729,7 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
         </span>
         {/* Termina */}
         <span className="inline-flex items-center gap-1 flex-wrap">
-          <span className="sm:hidden text-muted-foreground">· termina</span>
+          <span className="lg:hidden text-muted-foreground">· termina</span>
           {fin ? chipPlanta(fin) : ult ? chipPlanta(ult) : null}
           {fin && ult && fin !== ult && (
             <span className="inline-flex text-muted-foreground" title={`Termina de trabajar en ${rep.nombres[ult] || "la otra planta"} y a la noche pasa a ${rep.nombres[fin] || "la otra planta"}`} aria-label={`A la noche pasa a ${rep.nombres[fin] || "la otra planta"}`}><Moon className="h-3 w-3" /></span>
@@ -844,9 +848,9 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
         ) : (
           <div className="space-y-1">
             <p className="text-xs text-muted-foreground">Camiones del día: dónde arranca cada uno, si pasa a la otra planta y dónde termina.</p>
-            {/* Una fila por camión: Camión · Arranca · En el día · Termina · Cambiar. En el celular, dos renglones. */}
+            {/* Una fila por camión: Camión · Arranca · En el día · Termina · Cambiar. Debajo de lg, dos renglones. */}
             <div className="rounded-md border divide-y text-xs">
-              <div className={cn(GRILLA_CAMIONES, "hidden sm:grid px-2.5 py-1 text-[11px] text-muted-foreground")}>
+              <div className={cn(GRILLA_CAMIONES, "hidden lg:grid px-2.5 py-1 text-[11px] text-muted-foreground")}>
                 <span className="pl-5">Camión</span><span>Arranca</span><span>En el día</span><span>Termina</span><span />
               </div>
               {(rep.datos?.mixers || []).map((m) => {
@@ -869,7 +873,7 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
                           <button type="button" className="text-muted-foreground hover:text-foreground" title="Volver a la sugerencia" aria-label={`${m.license_plate}: volver a la sugerencia`} onClick={() => { setAplicada(null); rep.volverASugerencia(m.id) }}><RotateCcw className="h-3 w-3" /></button>
                         )}
                       </span>
-                      <span className="order-1 sm:order-3 justify-self-end">
+                      <span className="order-1 lg:order-3 justify-self-end">
                         {cambia && (
                           <Button size="sm" variant={abierto ? "default" : "outline"} className="h-6 px-2 text-xs" aria-expanded={abierto}
                             onClick={() => setCamionAbierto(abierto ? null : m.id)}>{abierto ? "Listo" : "Cambiar"}</Button>
@@ -930,10 +934,10 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
                       <input type="checkbox" checked={conAlquilado} title="Sale" onChange={(ev) => { setAplicada(null); rep.setAlquilado(ev.target.checked ? null : false) }} aria-label="Alquilado sale" />
                       <strong className={cn(!conAlquilado && "font-medium")}>Alquilado</strong>
                     </label>
-                    <span className="order-1 sm:order-3" />
+                    <span className="order-1 lg:order-3" />
                     {conAlquilado
                       ? celdasCamion({ id: ID_ALQUILADO, r: { sale: true, tramos: (res.tramos[ID_ALQUILADO] || []).map((t) => ({ plantId: t.plantId, desde: t.desde })), duerme: null }, sinNoche: true })
-                      : <span className="order-2 col-span-2 pl-5 sm:pl-0 sm:col-span-3">tildalo para probar con un camión más (no se guarda)</span>}
+                      : <span className="order-2 col-span-2 pl-5 lg:pl-0 lg:col-span-3">tildalo para probar con un camión más (no se guarda)</span>}
                   </div>
                 </div>
               )}
