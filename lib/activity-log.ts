@@ -9,7 +9,7 @@
 import { createClient } from "@/lib/supabase/client"
 import { currentUserName } from "@/lib/current-user"
 
-export type ActivityAction = "crear" | "editar" | "borrar" | "transferir"
+export type ActivityAction = "crear" | "editar" | "borrar" | "transferir" | "omitir"
 export type ActivityEntity =
   | "despacho"
   | "ingreso"

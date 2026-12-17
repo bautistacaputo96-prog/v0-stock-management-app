@@ -34,6 +34,7 @@ import { textoMotivo } from "@/lib/despacho"
 import { errorFibraKgM3, fibraKgM3, kgDeFibra, textoBolsitas, textoFibraCamion, textoKg } from "@/lib/fibra"
 import { estadoNpDePedido, type EstadoPedidoNp } from "@/lib/zomatik/np-cliente"
 import { FibraNpAviso } from "@/components/despacho/fibra-np-aviso"
+import { HumedadAcopio } from "@/components/despacho/humedad-acopio"
 
 type Plant = { id: string; name: string }
 type ScheduledDispatch = {
@@ -123,12 +124,6 @@ export function PlantistaView({ plants }: { plants: Plant[] }) {
   // Al confirmar una carga se abre esto para que el operario imprima el remito en el momento
   const [remitoListo, setRemitoListo] = useState<{ id: string; remito: string; m3: number; cliente: string; obra: string; patente: string; chofer?: string } | null>(null)
 
-  // Daily humidity state
-  const [humidityMaterials, setHumidityMaterials] = useState<any[]>([])
-  const [showHumidityModal, setShowHumidityModal] = useState(false)
-  const [humidityChecked, setHumidityChecked] = useState(false)
-  const [humidityForm, setHumidityForm] = useState<Record<string, { mode: "direct" | "calculate"; humidity: string; wetWeight: string; dryWeight: string }>>({})
-  const [savingHumidity, setSavingHumidity] = useState(false)
   // Fase 0c-1: permisos
   const { puede } = usePermisos()
   const puedeDespachar = puede("despacho", "cargar")
@@ -147,12 +142,6 @@ export function PlantistaView({ plants }: { plants: Plant[] }) {
     return () => clearInterval(interval)
   }, [selectedPlant, selectedDate, ve])
 
-  useEffect(() => {
-    // Fase 0c-1: el aviso de humedad solo le aparece a quien carga materia prima
-    if (selectedPlant && isToday(selectedDate) && !humidityChecked && puedeHumedad) {
-      checkDailyHumidity()
-    }
-  }, [selectedPlant, puedeHumedad]) // eslint-disable-line react-hooks/exhaustive-deps
 
   async function loadLastSampleNumber() {
     const supabase = createClient()
@@ -167,100 +156,6 @@ export function PlantistaView({ plants }: { plants: Plant[] }) {
     setLastSampleNumber(data?.sample_number || null)
   }
 
-  async function checkDailyHumidity() {
-    if (humidityChecked) return
-    const supabase = createClient()
-    if (!supabase) return
-    // Fecha local (Argentina), no UTC: a la noche toISOString ya daría el día siguiente
-    const today = format(new Date(), "yyyy-MM-dd")
-    const { data: materials } = await supabase
-      .from("materials")
-      .select("id, name, stockpile_humidity")
-      .eq("plant_id", selectedPlant)
-      // Solo la Arena Fina: es la única a la que se le mide la humedad (la de la 0/6 no se toma)
-      .ilike("name", "arena fina")
-      .order("name")
-    if (!materials || materials.length === 0) { setHumidityChecked(true); return }
-    const { data: todayLogs } = await supabase
-      .from("daily_stockpile_humidity")
-      .select("material_id")
-      .eq("reading_date", today)
-      .eq("plant_id", selectedPlant)
-      .in("material_id", materials.map(m => m.id))
-    const loggedMaterialIds = new Set(todayLogs?.map(l => l.material_id) || [])
-    const pendingMaterials = materials.filter(m => !loggedMaterialIds.has(m.id))
-    if (pendingMaterials.length > 0) {
-      setHumidityMaterials(pendingMaterials)
-      const initialForm: Record<string, { mode: "direct" | "calculate"; humidity: string; wetWeight: string; dryWeight: string }> = {}
-      pendingMaterials.forEach(m => {
-        initialForm[m.id] = { mode: "direct", humidity: m.stockpile_humidity?.toString() || "", wetWeight: "", dryWeight: "" }
-      })
-      setHumidityForm(initialForm)
-      setShowHumidityModal(true)
-    } else {
-      setHumidityChecked(true)
-    }
-  }
-
-  async function saveHumidity() {
-    if (!puedeHumedad) return
-    setSavingHumidity(true)
-    const supabase = createClient()
-    if (!supabase) { setSavingHumidity(false); return }
-    const today = format(new Date(), "yyyy-MM-dd")
-    try {
-      for (const material of humidityMaterials) {
-        const form = humidityForm[material.id]
-        let humidity: number
-        if (form.mode === "direct") {
-          humidity = parseFloat(form.humidity)
-          if (isNaN(humidity) || humidity < 0) {
-            toast({ title: "Error", description: `Ingresá la humedad de ${material.name}`, variant: "destructive" })
-            setSavingHumidity(false)
-            return
-          }
-        } else {
-          const wet = parseFloat(form.wetWeight) || 0
-          const dry = parseFloat(form.dryWeight) || 0
-          if (dry <= 0) {
-            toast({ title: "Error", description: `Peso seco invalido para ${material.name}`, variant: "destructive" })
-            setSavingHumidity(false)
-            return
-          }
-          humidity = ((wet - dry) / dry) * 100
-        }
-        // Una lectura por material, planta y día (índice único): si ya había una, se reemplaza.
-        // El trigger trg_update_stockpile_humidity copia el valor a materials.stockpile_humidity,
-        // que es la humedad que usa el despacho para corregir la arena.
-        const { error } = await supabase.from("daily_stockpile_humidity").upsert({
-          material_id: material.id,
-          plant_id: selectedPlant,
-          reading_date: today,
-          humidity_percent: humidity,
-          wet_weight_grams: form.mode === "calculate" ? parseFloat(form.wetWeight) : null,
-          dry_weight_grams: form.mode === "calculate" ? parseFloat(form.dryWeight) : null,
-          recorded_by: currentUserName(),
-        }, { onConflict: "plant_id,material_id,reading_date" })
-        if (error) throw error
-        logActivity({
-          action: "crear",
-          entity: "humedad",
-          entityId: material.id,
-          reference: material.name,
-          plantId: selectedPlant,
-          details: { Material: material.name, "Humedad (%)": Math.round(humidity * 100) / 100, Fecha: today },
-        })
-      }
-      toast({ title: "Humedad registrada", description: "Los valores de humedad del acopio fueron actualizados" })
-      setShowHumidityModal(false)
-      setHumidityChecked(true)
-    } catch (error: any) {
-      console.error("[v0] Error saving humidity:", error)
-      toast({ title: "Error", description: `No se pudo guardar la humedad${error?.message ? `: ${error.message}` : ""}`, variant: "destructive" })
-    } finally {
-      setSavingHumidity(false)
-    }
-  }
 
   async function loadData() {
     const supabase = createClient()
@@ -1298,98 +1193,8 @@ export function PlantistaView({ plants }: { plants: Plant[] }) {
         }}
       />
 
-      {/* Daily Humidity Modal */}
-      <Dialog open={showHumidityModal} onOpenChange={setShowHumidityModal}>
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Humedad del Acopio - Control Diario</DialogTitle>
-            <DialogDescription>
-              Registre la humedad actual de los materiales en acopio. Este control es obligatorio una vez por dia.
-            </DialogDescription>
-          </DialogHeader>
-
-          <div className="space-y-4 py-4 max-h-[60vh] overflow-y-auto">
-            {humidityMaterials.map((material) => {
-              const form = humidityForm[material.id] || { mode: "direct", humidity: "", wetWeight: "", dryWeight: "" }
-              const calculatedHumidity = form.mode === "calculate" && form.wetWeight && form.dryWeight
-                ? (((parseFloat(form.wetWeight) - parseFloat(form.dryWeight)) / parseFloat(form.dryWeight)) * 100).toFixed(2)
-                : null
-
-              return (
-                <Card key={material.id}>
-                  <CardHeader className="py-3">
-                    <CardTitle className="text-sm font-medium">{material.name}</CardTitle>
-                    {material.stockpile_humidity !== null && (
-                      <p className="text-xs text-muted-foreground">Ultima humedad: {material.stockpile_humidity.toFixed(2)}%</p>
-                    )}
-                  </CardHeader>
-                  <CardContent className="space-y-3">
-                    <div className="flex gap-2">
-                      <Button
-                        type="button"
-                        variant={form.mode === "direct" ? "default" : "outline"}
-                        size="sm"
-                        onClick={() => setHumidityForm({ ...humidityForm, [material.id]: { ...form, mode: "direct" } })}
-                      >
-                        Ingresar %
-                      </Button>
-                      <Button
-                        type="button"
-                        variant={form.mode === "calculate" ? "default" : "outline"}
-                        size="sm"
-                        onClick={() => setHumidityForm({ ...humidityForm, [material.id]: { ...form, mode: "calculate" } })}
-                      >
-                        Calcular
-                      </Button>
-                    </div>
-
-                    {form.mode === "direct" ? (
-                      <div className="space-y-2">
-                        <Label className="text-xs">Humedad (%)</Label>
-                        <Input
-                          type="number" step="0.1" placeholder="Ej: 5.5"
-                          value={form.humidity}
-                          onChange={(e) => setHumidityForm({ ...humidityForm, [material.id]: { ...form, humidity: e.target.value } })}
-                        />
-                      </div>
-                    ) : (
-                      <div className="space-y-3">
-                        <div className="grid grid-cols-2 gap-3">
-                          <div className="space-y-1">
-                            <Label className="text-xs">Peso Humedo (g)</Label>
-                            <Input
-                              type="number" placeholder="Ej: 500"
-                              value={form.wetWeight}
-                              onChange={(e) => setHumidityForm({ ...humidityForm, [material.id]: { ...form, wetWeight: e.target.value } })}
-                            />
-                          </div>
-                          <div className="space-y-1">
-                            <Label className="text-xs">Peso Seco (g)</Label>
-                            <Input
-                              type="number" placeholder="Ej: 475"
-                              value={form.dryWeight}
-                              onChange={(e) => setHumidityForm({ ...humidityForm, [material.id]: { ...form, dryWeight: e.target.value } })}
-                            />
-                          </div>
-                        </div>
-                        {calculatedHumidity && (
-                          <p className="text-sm font-medium text-primary">Humedad calculada: {calculatedHumidity}%</p>
-                        )}
-                        <p className="text-xs text-muted-foreground">Formula: (Peso Humedo - Peso Seco) / Peso Seco × 100</p>
-                      </div>
-                    )}
-                  </CardContent>
-                </Card>
-              )
-            })}
-          </div>
-
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setShowHumidityModal(false)}>Omitir por ahora</Button>
-            <Button onClick={saveHumidity} disabled={savingHumidity}>{savingHumidity ? "Guardando..." : "Guardar Humedad"}</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {/* Humedad del acopio: una vez por día, con la muestra (la misma del Despacho) */}
+      <HumedadAcopio plantId={selectedPlant} habilitado={puedeHumedad && isToday(selectedDate)} />
     </div>
   )
 }
