@@ -198,7 +198,9 @@ export function cuerpoMpValido(cuerpo: string | null | undefined, ofMp: number |
   if (campos.filter(([k, v]) => k === "ordenfabricacion" && v === String(ofMp)).length !== 1) return false
   if (campos.filter(([k, v]) => k === "fparam" && v === "").length !== 1) return false
   const materiales = campos.filter(([k]) => /^adescontar_\d+$/.test(k))
-  if (!materiales.length || materiales.some(([, v]) => !/^\d+(\.\d+)?$/.test(v) || !(Number(v) > 0))) return false
+  // Vacío o 0 = ese material no se descuenta (17/12/2026); al menos uno tiene que descontar algo
+  const enCero = (v: string) => v === "" || (/^\d+(\.\d+)?$/.test(v) && Number(v) === 0)
+  if (!materiales.length || materiales.some(([, v]) => !enCero(v) && !/^\d+(\.\d+)?$/.test(v)) || materiales.every(([, v]) => enCero(v))) return false
   return campos.every(([k]) => k === "ordenfabricacion" || k === "fparam" || /^adescontar_\d+$/.test(k))
 }
 

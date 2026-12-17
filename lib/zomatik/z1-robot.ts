@@ -438,7 +438,9 @@ export async function descontarMpOf(nav: NavegadorNp, d: DatosMpOf, o: OpcionesZ
     if (!f.ok) return revisar(f.motivo === "sin_composicion" ? `${f.mensaje} (${ofTexto})` : f.mensaje, recorte(pag.html))
     // Arena del sistema (solo con la llave): cambia el valor de las filas de arena; nombres y demás campos, iguales
     const c = d.arenaSistema !== undefined ? arenaDelSistema(f, d.arenaSistema) : { campos: f.campos, materiales: f.materiales, notas: [] as string[] }
-    const nota = c.notas.length ? msjArenaZomatik(c.notas) : null
+    // Un material en 0 en la composición de Zomatik no se descuenta: que quede dicho (revisión 17/12)
+    const cero = f.enCero?.length ? `En 0 en la composición de Zomatik, no se descontó: ${f.enCero.join(", ")}.` : null
+    const nota = [c.notas.length ? msjArenaZomatik(c.notas) : null, cero].filter(Boolean).join(" ") || null
     await aRebucret(nav)
     // La marca, ANTES de mandar: si quien llama no la puede poner, tira y no sale nada
     await marcar(PASO_MP, { mp: c.materiales })
