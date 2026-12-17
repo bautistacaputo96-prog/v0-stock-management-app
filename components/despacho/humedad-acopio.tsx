@@ -7,8 +7,9 @@
  * 17/12/2026 (Bautista): se mide siempre con la muestra. La muestra húmeda viene puesta en 500 g (se puede cambiar) y
  * el plantista escribe el peso de la muestra seca en gramos; la humedad sale al instante:
  *   (húmedo − seco) / seco × 100.
- * El cartel aparece una sola vez por día y por planta: no vuelve si ya se cargó la humedad o si alguien tocó «Omitir»
- * (cada «Omitir» queda en Actividad con quién y cuándo).
+ * El cartel aparece una sola vez por día a cada persona: no vuelve si ya se cargó la humedad de la planta o si esa
+ * persona tocó «Omitir» (o lo cerró) hoy; cada «Omitir» queda en Actividad con quién y cuándo. Que lo omita uno no se
+ * lo saca a los demás. Mientras falte la humedad, queda un botón chico «Falta la humedad de hoy» para cargarla.
  */
 import { useEffect, useState } from "react"
 import { format } from "date-fns"
@@ -35,6 +36,8 @@ export function HumedadAcopio({ plantId, habilitado }: { plantId: string; habili
   const [revisada, setRevisada] = useState<Record<string, boolean>>({})
   const [form, setForm] = useState<Record<string, Fila>>({})
   const [guardando, setGuardando] = useState(false)
+  // Falta la humedad de hoy (aunque el cartel esté cerrado): deja el botón para cargarla
+  const [pendiente, setPendiente] = useState(false)
 
   useEffect(() => {
     if (!habilitado || !plantId || revisada[plantId]) return
@@ -47,18 +50,18 @@ export function HumedadAcopio({ plantId, habilitado }: { plantId: string; habili
       if (!mats?.length) { setRevisada((r) => ({ ...r, [plantId]: true })); return }
       const [{ data: logs }, { data: omitidos }] = await Promise.all([
         sb.from("daily_stockpile_humidity").select("material_id").eq("reading_date", hoy).eq("plant_id", plantId).in("material_id", mats.map((m: any) => m.id)),
-        // Una vez por día: si hoy alguien ya tocó «Omitir» en esta planta, no se vuelve a mostrar
-        sb.from("activity_log").select("id").eq("entity", "humedad").eq("action", "omitir").eq("plant_id", plantId).gte("created_at", `${hoy}T00:00:00-03:00`).limit(1),
+        // Una vez por día a cada persona: si hoy esta persona ya tocó «Omitir» en esta planta, no se le vuelve a abrir
+        sb.from("activity_log").select("id").eq("entity", "humedad").eq("action", "omitir").eq("plant_id", plantId).eq("user_name", currentUserName()).gte("created_at", `${hoy}T00:00:00-03:00`).limit(1),
       ])
       if (!vivo) return
       setRevisada((r) => ({ ...r, [plantId]: true }))
-      if ((omitidos || []).length) return
       const hechos = new Set((logs || []).map((l: any) => l.material_id))
       const faltan = (mats as Material[]).filter((m) => !hechos.has(m.id))
       if (!faltan.length) return
       setMateriales(faltan)
       setForm(Object.fromEntries(faltan.map((m) => [m.id, { humedo: String(PESO_MUESTRA_HUMEDA), seco: "" }])))
-      setAbierto(true)
+      setPendiente(true)
+      if (!(omitidos || []).length) setAbierto(true)
     })()
     return () => { vivo = false }
   }, [plantId, habilitado]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -88,6 +91,7 @@ export function HumedadAcopio({ plantId, habilitado }: { plantId: string; habili
         logActivity({ action: "crear", entity: "humedad", entityId: m.id, reference: m.name, plantId, details: { Material: m.name, "Muestra húmeda (g)": num(f.humedo), "Muestra seca (g)": num(f.seco), "Humedad (%)": Math.round(humedad * 100) / 100, Fecha: hoy } })
       }
       toast({ title: "Humedad registrada", description: calculos.map((c) => `${c.m.name}: ${c.humedad.toFixed(2)} %`).join(" · ") })
+      setPendiente(false)
       setAbierto(false)
     } catch (e: any) {
       toast({ title: "Error", description: `No se pudo guardar la humedad${e?.message ? `: ${e.message}` : ""}`, variant: "destructive" })
@@ -105,6 +109,13 @@ export function HumedadAcopio({ plantId, habilitado }: { plantId: string; habili
   }
 
   return (
+    <>
+    {pendiente && !abierto && habilitado && (
+      <Button type="button" size="sm" variant="outline" onClick={() => setAbierto(true)}
+        className="fixed bottom-3 left-3 z-40 border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-600 dark:bg-amber-950 dark:text-amber-100">
+        Falta la humedad de hoy · Cargar
+      </Button>
+    )}
     <Dialog open={abierto} onOpenChange={(v) => { if (!v) omitir() }}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
@@ -147,5 +158,6 @@ export function HumedadAcopio({ plantId, habilitado }: { plantId: string; habili
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    </>
   )
 }
