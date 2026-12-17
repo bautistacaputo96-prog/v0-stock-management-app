@@ -12,7 +12,7 @@
  */
 import { desvio, emparejar, emparejarPorHora, type Candidato } from "@/lib/carga/auditoria"
 import { UNION, camposDeDespacho, proximaVencida, SIN_DESPACHO } from "@/lib/carga/asignar"
-import { EVENTOS_DE_CARGA, diaAR, horaCorregida, reporteDesdeIndumix, textoPlanta, type CuerpoReporte, type EventoPuente } from "@/lib/carga/indumix"
+import { EVENTOS_DE_CARGA, EVENTOS_QUE_CREAN, diaAR, horaCorregida, reporteDesdeIndumix, textoPlanta, type CuerpoReporte, type EventoPuente } from "@/lib/carga/indumix"
 import { horaEstimada, segundosPlc } from "@/lib/carga/reloj"
 import { SALIDAS, grupoDeSalida, normalizarPatente, type ReportePlanta, type Salida } from "@/lib/carga/tipos"
 
@@ -238,12 +238,19 @@ export async function procesarEventoCarga(sb: SB, puesto: PuestoMin, ev: EventoP
   const datos = datosDeEvento(ev)
   const marca = o.falso ? { nota: NOTA_FALSO } : {}
 
-  if (ev.tipo === "fin_sospechado") {
+  // Camión y remito que el plantista escribió en Indumix durante la carga (se borran al terminar: el puente manda el
+  // último valor que no es rótulo). Con ellos se une por remito o patente (17/12)
+  const textos = sinNulos({ patente_planta: datos.patente_planta, cliente_planta: datos.cliente_planta, observacion_planta: datos.observacion_planta })
+
+  if (ev.tipo === "fin_sospechado" || ev.tipo === "datos_carga") {
     const c = await cargaPorContador(sb, puesto.id, n, ahora, { cerca: at })
     if (!c) return { carga_id: null, accion: "sin_carga" }
-    if (at && (!c.fin_at || c.hora_estimada)) await sb.from("cargas").update({ fin_at: at, hora_estimada: ev.fin_estimado === true, dia_planta: c.dia_planta || diaAR(at) }).eq("id", c.id)
-    const r = await emparejarAuto(sb, puesto, { ...c, fin_at: at || c.fin_at }, ahora, { conAlerta: true })
-    return { carga_id: c.id, accion: "fin", union: r.union }
+    const cambios: Record<string, unknown> = { ...textos }
+    if (ev.tipo === "fin_sospechado" && at && (!c.fin_at || c.hora_estimada)) Object.assign(cambios, { fin_at: at, hora_estimada: ev.fin_estimado === true, dia_planta: c.dia_planta || diaAR(at) })
+    if (Object.keys(cambios).length) await sb.from("cargas").update(cambios).eq("id", c.id)
+    const actual = { ...c, ...cambios }
+    const r = await emparejarAuto(sb, puesto, actual, ahora, { conAlerta: ev.tipo === "fin_sospechado" })
+    return { carga_id: c.id, accion: ev.tipo === "fin_sospechado" ? "fin" : "datos", union: r.union }
   }
 
   const horas = ev.tipo === "carga_nueva" ? { inicio_at: at } : ev.tipo === "carga_terminada" ? { fin_at: at } : {}
@@ -390,7 +397,7 @@ export async function procesarEventosEstado(sb: SB, puesto: PuestoMin, eventos: 
     if (ev.at_pc && !at) { resultado[ev.id] = "rechazado"; continue }
     const deCarga = EVENTOS_DE_CARGA.includes(ev.tipo)
     const detalle: Record<string, unknown> = { ...ev.datos, contador: ev.contador, fin_estimado: ev.fin_estimado || undefined, instancia: o.instancia }
-    if (deCarga && ev.tipo !== "fin_sospechado") {
+    if (EVENTOS_QUE_CREAN.includes(ev.tipo)) {
       const { data: ult } = await sb.from("cargas_eventos").select("id").eq("puesto_id", puesto.id).in("tipo", ["carga_nueva", "carga_terminada", "visto_tarde"])
         .gte("created_at", new Date(o.ahora - HORA).toISOString()).limit(TOPE_CARGAS_HORA + 1)
       if ((ult || []).length >= TOPE_CARGAS_HORA) {

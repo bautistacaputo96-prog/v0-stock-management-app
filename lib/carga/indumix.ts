@@ -63,8 +63,9 @@ export const VARIABLE_TIEMPO_CARGA: string | null = null
 export const VARIABLES_PESOS: Partial<Record<Salida, { real: string; objetivo: string }>> = {}
 
 /**
- * 8.1 · ¿`Cont_Ciclo` sube al ARRANCAR o al TERMINAR la carga? Lo más probable es al arrancar (así lo modela el
- * simulador). Se confirma con el diagnóstico (P5) y se cambia acá, sin tocar el marcador.
+ * 8.1 · `Cont_Ciclo` sube al ARRANCAR la carga: CONFIRMADO en la planta el 17/12 (carga de 6 m³ en 4 ciclos: a las
+ * 11:17:40 el contador pasó de 33 a 34 junto con NaCiclo → 1 y Proceso «Fin» → «Cargando Agua ANTICIPADA»). El fin
+ * real es Proceso → «Fin» con NaCiclo → 0 (11:37:24). Si cambiara, se cambia acá, sin tocar el marcador.
  */
 export const CONTADOR_SUBE_AL: "inicio" | "fin" = "inicio"
 
@@ -212,10 +213,12 @@ function valoresValidos(x: unknown, permitidas: Set<string> | null, largo: numbe
 
 export const TIPOS_EVENTO = [
   "carga_nueva", "carga_terminada", "visto_tarde", "fin_sospechado", "contador_reinicio", "proceso", "pb_inicio", "pb_parada",
-  "reloj_reinicio", "puente_arranco", "contador_salto",
+  "reloj_reinicio", "puente_arranco", "contador_salto", "datos_carga", "suspendida", "reanudada",
 ] as const
 export type TipoEvento = (typeof TIPOS_EVENTO)[number]
-export const EVENTOS_DE_CARGA: TipoEvento[] = ["carga_nueva", "carga_terminada", "visto_tarde", "fin_sospechado"]
+export const EVENTOS_DE_CARGA: TipoEvento[] = ["carga_nueva", "carga_terminada", "visto_tarde", "fin_sospechado", "datos_carga"]
+/** Los que crean una carga (cuentan para el tope por hora) */
+export const EVENTOS_QUE_CREAN: TipoEvento[] = ["carga_nueva", "carga_terminada", "visto_tarde"]
 
 export type EventoPuente = {
   id: string

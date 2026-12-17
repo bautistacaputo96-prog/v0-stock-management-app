@@ -45,9 +45,40 @@ reales, y las cargas reales entran por el emparejador que ya existe.
   «TIEMPO DE CARGA 9:31 MM:ss» quedó fijo desde la carga anterior (variable desconocida).
   → En reposo **todo queda congelado con los valores de la última carga**. Ni `Proceso`, ni «EN CICLO», ni `NaCiclo =
   NCiclo` dicen si la planta terminó.
-- **Los operarios no completan Cliente, Camión ni Observación**: Indumix devuelve los textos literales «Cliente»,
-  «Camion», «Observacion» (los rótulos por defecto). → **No se puede emparejar por remito ni por patente.** Bautista
-  (17/12): no se les pide escribir en Indumix; lo dicen **en nuestro sistema** (D17, 9.6).
+- ~~Los operarios no completan Cliente, Camión ni Observación~~ **Corregido con la carga real de las 11:17 (0.2):** en
+  reposo Indumix devuelve los rótulos «Cliente», «Camion», «Observacion», pero **durante la carga el plantista sí escribe
+  el camión y el remito** («AG - 083», «1141») y **se borran al terminar**. Bautista (17/12): no se les pide escribir en
+  Indumix; lo dicen **en nuestro sistema** (D17, 9.6). Lo que escriban igual se aprovecha (0.2).
+
+### 0.2 Una carga real capturada (17/12, 11:17 a 11:37, 6 m³ en 4 ciclos)
+
+Variables: ciclo = `@GV.Registro.NaCiclo`, cont = `@GV.Cont_Ciclo`, proceso = `Receta.Proceso`, camion = `@GV.Camion`,
+remito = `@GV.Observacion`.
+
+```
+11:17:40 · ciclo 4 → 1 · cont 33 → 34 · proceso Fin → Cargando Agua ANTICIPADA
+11:17:43 · camion Camion → AG - 083
+11:18:06 · proceso → Cargando Arido 2 ; 11:18:09 → Carga ; 11:18:35 → Cargando Agua
+11:19:25 · remito Observacion → 1141
+11:19:38 · ciclo 1 → 2 · proceso → Cargando Agua ANTICIPADA ; 11:20:04 → Cargando Arido 2 ; 11:20:09 → Carga ; 11:22:07 → Cargando Agua
+11:23:11 · ciclo 2 → 3 · proceso → Cargando Agua ANTICIPADA ; 11:23:36 → Cargando Arido 2 ; 11:23:42 → Carga
+11:24:21 · proceso Carga → SUSPENCION ; 11:28:34 → Marcha ; 11:28:53 → Cargando Agua
+11:29:58 · ciclo 3 → 4 · proceso → Cargando Agua ANTICIPADA ; 11:30:24 → Cargando Arido 2 ; 11:30:25 → SUSPENCION ; 11:30:28 → Carga
+11:37:24 · camion AG - 083 → Camion · remito 1141 → Observacion · ciclo 4 → 0 · proceso Carga → Fin
+```
+
+Conclusiones (mandan sobre 0.1, D10, D11, 8.1 y 8.2):
+1. **El contador sube al ARRANCAR** (`CONTADOR_SUBE_AL = "inicio"`, confirmado), junto con NaCiclo → 1 y Proceso «Fin» →
+   «Cargando Agua ANTICIPADA».
+2. **Fin de la carga = Proceso → «Fin» con NaCiclo → 0** (y Camión/Observación vuelven a los rótulos). Es el fin REAL
+   (hora de la PC, `fin_estimado: false`); la estimación por ciclos queda solo si no se puede leer el Proceso.
+3. **Camión y remito**: el puente guarda el último valor que no es rótulo visto durante la carga, avisa apenas cambia
+   (evento `datos_carga`) y lo manda con el fin. Con eso se une por remito («1141») o por patente: se acepta el principio
+   de la patente con al menos 5 caracteres y 3 números («AG - 083» = AG083GT).
+4. **Suspensiones**: «SUSPENCION» … «Marcha» (o el estado que siga). Se suman por carga (acá 4 min 13 s + 3 s = 256 s) y
+   van con el fin (`suspendido_s`, `suspensiones`) y en eventos `suspendida` / `reanudada`. Sin alerta.
+5. **Tiempo de cada ciclo** (de un NaCiclo al siguiente, el último hasta el fin): c1 1:58, c2 3:33, c3 6:47 (con la
+   suspensión), c4 7:26; total 19:44. Van con el fin (`ciclos_s` = "118,213,407,446", `total_s` = 1184).
 
 ---
 
@@ -69,8 +100,8 @@ su despacho, **sin tocar la operación de la planta** y sin instalar nada en la 
 | D7 | Estado en vivo en **2 columnas nuevas de `puestos_carga`**: `vivo jsonb` y `vivo_at timestamptz`. **Aprobado** | `/carga` ya lee `puestos_carga`. Una fila que se pisa | Tabla de lecturas, Realtime |
 | D8 | Puesto nuevo **"Canning · Indumix"** (`sistema='indumix'`, etapa `lectura`). **El simulador pasa a `apagado` en la misma migración** (Bautista). `cargarPuesto()` **no cambia**; `/carga` y la auditoría eligen el puesto con una función nueva | No romper la Entrega, `/api/carga/enviar` ni Fórmulas | Convertir el simulador en real |
 | D9 | La **identidad de una carga** es `(puesto, contador de Indumix)` = `Cont_Ciclo` en vivo = `NCarga` del reporte. La carga **nace cuando el puente ve subir el contador** y el reporte la **completa** | Con el contador en vivo (0.1) cada carga tiene número desde el primer momento, aun con `lee_reportes` apagada | Crear la carga solo desde el reporte |
-| D10 | **Señal principal de carga nueva/terminada: el contador** (`Cont_Ciclo`). `Proceso`, «EN CICLO» y `NaCiclo = NCiclo` **no deciden nada** | Es la única variable conocida que cambia una vez por carga | Detectar por `Proceso = "Fin"` |
-| D11 | **Unir una carga a su despacho**, en este orden: (1) lo que eligió el plantista en `/carga` (D17); (2) remito o patente si vinieran escritos en Indumix; (3) **planta + hora + m³** como respaldo automático. Los rótulos «Cliente», «Camion», «Observacion» son **vacíos**. Lo dudoso queda para "¿Qué camión es?" y "Unir a mano" | Los operarios no completan esos campos (0.1) y no se les pide (Bautista) | Pedir que escriban en Indumix |
+| D10 | **Señal principal de carga nueva: el contador** (`Cont_Ciclo`, sube al arrancar). **Fin: Proceso → «Fin» con NaCiclo → 0** (0.2, 17/12). «EN CICLO» y `NaCiclo = NCiclo` **no deciden nada** | Es la única variable conocida que cambia una vez por carga | Detectar por `Proceso = "Fin"` |
+| D11 | **Unir una carga a su despacho**, en este orden: (1) lo que eligió el plantista en `/carga` (D17); (2) remito o patente escritos en Indumix durante la carga (0.2: se guardan antes de que se borren); (3) **planta + hora + m³** como respaldo automático. Los rótulos «Cliente», «Camion», «Observacion» son **vacíos**. Lo dudoso queda para "¿Qué camión es?" y "Unir a mano" | Los operarios no completan esos campos (0.1) y no se les pide (Bautista) | Pedir que escriban en Indumix |
 | D12 | **Horas** = hora de la PC **corregida con la diferencia PC ↔ servidor medida en el mismo envío**. La hora de Indumix se guarda cruda. `dia_planta` lo calcula el servidor | La hora de la PC puede estar corrida; el servidor sí está en hora. El reloj de Indumix vuelve a 1970 | Confiar en la hora de la PC o del PLC |
 | D13 | El emparejador se **saca a una función compartida** que usan la ruta actual (simulador, con sesión) y la del puente (con credencial) | Un solo lugar para la regla de unión | Copiar la ruta |
 | D14 | Migración en `supabase/migrations/202612171200_carga_puente_lectura.sql`, que Bautista corre a mano | Convención de **este** repo (README §3) | `scripts/AAAA-MM-DD-*.sql` (convención de Concretus) |
@@ -311,8 +342,8 @@ de "quieto" no avanzan, y con más de 60 s sin datos el estado pasa a `desconoci
     (`contador = k+1`, `inicio_pc` = ahora, selección de ese momento) y, si la carga `k` estaba abierta, `fin_sospechado`
     de `k`;
   - si sube **al terminar**: evento `carga_terminada` (`contador = k+1`, `fin_pc` = ahora).
-  - Cuál de las dos: constante `CONTADOR_SUBE_AL = "inicio" | "fin"` en `lib/carga/indumix.ts`, que baja por `config`
-    (arranca en `"inicio"` y se corrige con el diagnóstico sin tocar el marcador).
+  - Cuál de las dos: constante `CONTADOR_SUBE_AL = "inicio" | "fin"` en `lib/carga/indumix.ts`, que baja por `config`.
+    **Confirmado `"inicio"` con la carga real del 17/12 (0.2).**
 - **Sube más de 1** (el puente estuvo cerrado): un evento por cada número salteado, marcado `visto_tarde: true` (sin
   horas); el reporte las completa.
 - **Baja** (`k+1 < k`): reinicio del contador → evento `contador_reinicio` y se sigue desde el nuevo valor. No se cierra ni
@@ -321,13 +352,17 @@ de "quieto" no avanzan, y con más de 60 s sin datos el estado pasa a `desconoci
 ### 8.2 Fin de la última carga (cuando el contador sube al arrancar)
 
 La última carga del día no tiene "la siguiente" que la cierre. En orden:
+0. **Proceso → «Fin» con NaCiclo → 0 (0.2): fin real**, con el último camión y remito, el tiempo suspendido y el de cada
+   ciclo. Mientras se pueda leer el Proceso, no se estima nada (una suspensión larga haría que la estimación cierre la
+   carga antes de tiempo).
 1. Si se descubre la variable de «TIEMPO DE CARGA»: **fin = cuando deja de cambiar** durante ≥ 10 s.
-2. Si no: con la carga abierta, cuando `NaCiclo` llega a `NCiclo` se anota esa hora; **fin estimado = esa hora + la
+2. Si no (sin poder leer el Proceso): con la carga abierta, cuando `NaCiclo` llega a `NCiclo` se anota esa hora; **fin estimado = esa hora + la
    duración de un ciclo** de esa misma carga (la diferencia entre los cambios de `NaCiclo`; si fue de un ciclo solo, 110 s).
    Evento `fin_sospechado` con `fin_estimado: true`, después de 30 s más sin cambios.
 3. El **reporte** (si `lee_reportes`) confirma: `HoraFin` pasada a hora real manda sobre la estimación (10).
 
-`Proceso`, «EN CICLO», `PB_INICIO` y `PB_PARADA` **no deciden**: sus cambios se mandan como eventos (`proceso`,
+Fuera de 0 (el «Fin» con NaCiclo 0 de una carga abierta) y de las suspensiones, `Proceso`, «EN CICLO», `PB_INICIO` y
+`PB_PARADA` **no deciden**: sus cambios se mandan como eventos (`proceso`,
 `pb_parada`) para aprender. Ejemplo del 17/12: `Proceso = "Fin"` con «EN CICLO» verde y `NaCiclo 4/4` en reposo **no**
 genera ningún fin.
 

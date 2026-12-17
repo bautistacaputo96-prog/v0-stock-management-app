@@ -164,18 +164,29 @@ export function emparejar(
   if (obs) {
     const tipo = tipoDeObservacion(carga.observacion)
     const cand = candidatos.filter((x) => x.remito && digitos(x.remito) === obs)
-    const puntos = (x: Candidato) => (tipo && (x.tipo || tipoDeObservacion(x.remito)) === tipo ? 2 : 0) + (pat && normalizarPatente(x.patente) === pat ? 1 : 0)
+    const puntos = (x: Candidato) => (tipo && (x.tipo || tipoDeObservacion(x.remito)) === tipo ? 2 : 0) + (pat && mismaPatente(pat, x.patente) ? 1 : 0)
     const dist = (x: Candidato) => (carga.fin != null ? Math.abs(carga.fin - x.at) : 0)
     const c = [...cand].sort((a, b) => puntos(b) - puntos(a) || dist(a) - dist(b))[0]
     if (c) return { id: c.id, union: "por remito (Observación)" }
   }
   if (pat && carga.fin != null) {
     const enVentana = candidatos
-      .filter((x) => normalizarPatente(x.patente) === pat && carga.fin! >= x.at - 30 * MIN && carga.fin! <= x.at + 120 * MIN)
+      .filter((x) => mismaPatente(pat, x.patente) && carga.fin! >= x.at - 30 * MIN && carga.fin! <= x.at + 120 * MIN)
       .sort((a, b) => Math.abs(carga.fin! - a.at) - Math.abs(carga.fin! - b.at))
     if (enVentana[0]) return { id: enVentana[0].id, union: "por camión y hora" }
   }
   return null
+}
+
+/**
+ * ¿La patente escrita en Indumix es la del camión? Igual, o el principio de la patente con al menos 5 caracteres y 3
+ * números: en la planta escriben «AG - 083» para el AG083GT (17/12).
+ */
+export function mismaPatente(escrita: string | null | undefined, patente: string | null | undefined): boolean {
+  const a = normalizarPatente(escrita), b = normalizarPatente(patente)
+  if (!a || !b) return false
+  if (a === b) return true
+  return a.length >= 5 && (a.match(/\d/g) || []).length >= 3 && b.startsWith(a)
 }
 
 export type CandidatoHora = { id: string; at: number; m3: number | null; formula_id?: string | null }

@@ -160,7 +160,7 @@
         if (subeAl === "inicio" && m.abierta) ev.push(finDeAbierta(m.abierta, ahora))
         if (c - desde === 1) {
           if (subeAl === "fin") { ev.push({ tipo: "carga_terminada", contador: c, at: ahora, datos: seleccion(v) }); m.abierta = null }
-          else { ev.push({ tipo: "carga_nueva", contador: c, at: ahora, datos: seleccion(v) }); m.abierta = nuevaAbierta(c, ahora, naPrevio, tiempoPrevio) }
+          else { ev.push({ tipo: "carga_nueva", contador: c, at: ahora, datos: seleccion(v) }); m.abierta = nuevaAbierta(c, ahora, naPrevio, tiempoPrevio); m.abierta.camion = textoPlanta(v[V.camion]); m.abierta.observacion = textoPlanta(v[V.observacion]) }
         } else if (c - desde > 10) {
           // Un salto grande no es "el puente estuvo cerrado un rato": un solo aviso, sin inventar cargas
           ev.push({ tipo: "contador_salto", contador: c, at: ahora, datos: { de: desde, a: c } })
@@ -178,29 +178,57 @@
       }
     }
 
-    // Fin de la carga abierta (cuando el contador sube al arrancar): 8.2
+    // Seguimiento de la carga abierta (cuando el contador sube al arrancar, confirmado en la planta el 17/12): 8.2
     if (subeAl === "inicio" && m.abierta) {
       var a = m.abierta
       var na = entero(v[V.ciclo]), nt = entero(v[V.ciclos])
+      var proc = v[V.proceso]
+      var conProceso = proc !== undefined
+      var p = normalProceso(proc)
       if (na != null && a.ultimo_na !== na) {
         a.cambios.push(ahora)
         a.vio_cambio = true
+        if (na >= 1) a.inicios.push({ c: na, t: ahora })
         if (nt != null && nt > 0 && na >= nt) a.llego_final = ahora
       }
       if (na != null) a.ultimo_na = na
+      // Camión y remito: el plantista los escribe en Indumix DURANTE la carga y se borran al terminar: se guarda el
+      // último valor que no es rótulo y se avisa apenas cambia (el servidor puede unir por remito o patente)
+      var cam = textoPlanta(v[V.camion]), obs = textoPlanta(v[V.observacion])
+      var cambioTexto = false
+      if (cam && cam !== a.camion) { a.camion = cam; cambioTexto = true }
+      if (obs && obs !== a.observacion) { a.observacion = obs; cambioTexto = true }
+      if (cambioTexto) ev.push({ tipo: "datos_carga", contador: a.contador, at: ahora, datos: { camion: a.camion, observacion: a.observacion } })
+      // Suspensiones: «SUSPENCION» … «Marcha». Se suman (dato de la carga, sin alerta)
+      if (conProceso) {
+        var susp = p.indexOf("SUSPEN") === 0
+        if (susp && a.susp_desde == null) { a.susp_desde = ahora; a.suspensiones++; ev.push({ tipo: "suspendida", contador: a.contador, at: ahora, datos: {} }) }
+        else if (!susp && a.susp_desde != null) {
+          var dS = ahora - a.susp_desde
+          a.susp_ms += dS
+          a.susp_desde = null
+          ev.push({ tipo: "reanudada", contador: a.contador, at: ahora, datos: { duracion_s: Math.round(dS / 1000) } })
+        }
+      }
       if (varTiempo && v[varTiempo] !== undefined) {
         if (a.ultimo_tiempo !== undefined && a.ultimo_tiempo !== v[varTiempo]) { a.tiempo_cambio = ahora; a.tiempo_corrio = true }
         a.ultimo_tiempo = v[varTiempo]
       }
-      if (a.tiempo_corrio && a.tiempo_cambio != null && ahora - a.tiempo_cambio >= 10000) {
-        ev.push({ tipo: "fin_sospechado", contador: a.contador, at: a.tiempo_cambio, fin_estimado: false, datos: { por: "tiempo_de_carga" } })
+      var procPrevio = previos ? normalProceso(previos[V.proceso]) : ""
+      if (conProceso && p === "FIN" && na === 0 && !(procPrevio === "FIN" && naPrevio === 0)) {
+        // FIN REAL (visto en la planta el 17/12): Proceso → «Fin» con NaCiclo → 0
+        ev.push({ tipo: "fin_sospechado", contador: a.contador, at: ahora, fin_estimado: false, datos: datosDeFin(a, ahora, "proceso_fin") })
         m.abierta = null
-      } else if (a.llego_final != null) {
+      } else if (a.tiempo_corrio && a.tiempo_cambio != null && ahora - a.tiempo_cambio >= 10000) {
+        ev.push({ tipo: "fin_sospechado", contador: a.contador, at: a.tiempo_cambio, fin_estimado: false, datos: datosDeFin(a, a.tiempo_cambio, "tiempo_de_carga") })
+        m.abierta = null
+      } else if (!conProceso && a.llego_final != null) {
+        // Respaldo, solo si no se puede leer el Proceso: fin estimado por la duración de los ciclos
         var dur = a.cambios.length >= 2 ? a.cambios[a.cambios.length - 1] - a.cambios[a.cambios.length - 2] : 110000
         if (!(dur > 0) || dur > 15 * 60000) dur = 110000
         a.fin_estimado = a.llego_final + dur
         if (ahora >= a.fin_estimado + 30000 && m.quieto_ms >= 30000) {
-          ev.push({ tipo: "fin_sospechado", contador: a.contador, at: a.fin_estimado, fin_estimado: true, datos: { por: "ciclos" } })
+          ev.push({ tipo: "fin_sospechado", contador: a.contador, at: a.fin_estimado, fin_estimado: true, datos: datosDeFin(a, a.fin_estimado, "ciclos") })
           m.abierta = null
         }
       }
@@ -213,17 +241,41 @@
   }
 
   function nuevaAbierta(c, ahora, naPrevio, tiempoPrevio) {
-    return { contador: c, inicio: ahora, ultimo_na: naPrevio, cambios: [], vio_cambio: false, llego_final: null, fin_estimado: null, ultimo_tiempo: tiempoPrevio, tiempo_cambio: null, tiempo_corrio: false }
+    return {
+      contador: c, inicio: ahora, ultimo_na: naPrevio, cambios: [], inicios: [], vio_cambio: false, llego_final: null, fin_estimado: null,
+      ultimo_tiempo: tiempoPrevio, tiempo_cambio: null, tiempo_corrio: false, camion: null, observacion: null, susp_desde: null, susp_ms: 0, suspensiones: 0,
+    }
+  }
+
+  /** "Fin", "SUSPENCION", "Marcha"… sin espacios de más ni mayúsculas. */
+  function normalProceso(t) { return t == null ? "" : String(t).trim().toUpperCase() }
+
+  /**
+   * Lo que se manda con el fin de la carga: el último camión y remito escritos en Indumix (se borran al terminar), el
+   * tiempo suspendido, el tiempo de cada ciclo y el total (segundos).
+   */
+  function datosDeFin(a, fin, por) {
+    var susp = a.susp_ms + (a.susp_desde != null ? Math.max(0, fin - a.susp_desde) : 0)
+    var ciclos = []
+    for (var i = 0; i < a.inicios.length; i++) {
+      var hasta = i + 1 < a.inicios.length ? a.inicios[i + 1].t : fin
+      ciclos.push(Math.round((hasta - a.inicios[i].t) / 1000))
+    }
+    var d = { por: por, camion: a.camion, observacion: a.observacion, suspendido_s: Math.round(susp / 1000), suspensiones: a.suspensiones }
+    if (ciclos.length) d.ciclos_s = ciclos.join(",").slice(0, 80)
+    if (a.inicio != null) d.total_s = Math.round((fin - a.inicio) / 1000)
+    return d
   }
 
   /** La carga abierta se cierra porque arrancó otra: el fin estimado si ya lo había, si no, ahora. */
   function finDeAbierta(a, ahora) {
-    return { tipo: "fin_sospechado", contador: a.contador, at: a.fin_estimado != null && a.fin_estimado <= ahora ? a.fin_estimado : ahora, fin_estimado: true, datos: { por: "arranco_otra" } }
+    var fin = a.fin_estimado != null && a.fin_estimado <= ahora ? a.fin_estimado : ahora
+    return { tipo: "fin_sospechado", contador: a.contador, at: fin, fin_estimado: true, datos: datosDeFin(a, fin, "arranco_otra") }
   }
 
   // ── Cola sin internet (11) ──
 
-  var DESCARTABLES = ["proceso", "pb_inicio", "pb_parada", "puente_arranco", "contador_salto"]
+  var DESCARTABLES = ["proceso", "pb_inicio", "pb_parada", "puente_arranco", "contador_salto", "suspendida", "reanudada"]
   // Si con eso no alcanza, en este orden: las vistas tarde (sin hora), los fines y al final las demás. Los reportes, nunca.
   var ORDEN_DESCARTE = [DESCARTABLES, ["visto_tarde"], ["fin_sospechado"], null]
 
@@ -369,7 +421,7 @@
     renglon.setAttribute("style", renglon.getAttribute("style").replace(/background:[^;]*;color:[^;]*/, "") + ";" + COLORES[c])
     var m = S.memo
     if (!m || m.contador == null) segundo.textContent = "Indumix: leyendo…"
-    else if (m.abierta) segundo.textContent = "Indumix: Cargando N° " + m.abierta.contador + (m.previos ? " · ciclo " + (m.previos[V.ciclo] || "?") + "/" + (m.previos[V.ciclos] || "?") : "")
+    else if (m.abierta) segundo.textContent = "Indumix: Cargando N° " + m.abierta.contador + (m.previos ? " · ciclo " + (m.previos[V.ciclo] || "?") + "/" + (m.previos[V.ciclos] || "?") : "") + (m.abierta.camion ? " · " + m.abierta.camion : "") + (m.abierta.observacion ? " · " + m.abierta.observacion : "")
     else segundo.textContent = "Indumix: Libre · contador " + m.contador
     if (S.descartados) segundo.textContent += " · " + S.descartados + " avisos viejos descartados (cola llena)"
   }
