@@ -241,6 +241,15 @@ día hábil a la mañana): la prueba la hace Bautista en el preview.
   contesta igual y la lectura sigue en segundo plano; si la plataforma congela o mata la función antes del `finally`,
   la sesión queda abierta hasta que Wialon la vence sola (~5 min sin uso). Mirar en el preview que no se acumulen.
 
+- **R11 remito con el camión equivocado** (revisión, M7): si el remito se carga con otro camión, el viaje real del camión
+  correcto queda sin remito y puede asociarse por la zona (D7) además del remito: un hecho de más en el pedido. Se ve en
+  la línea «N viajes sin remito tomados como hechos» y «No usarlo» lo apaga. Decidir con datos reales del preview.
+- **R12 obra mal ubicada** (segunda revisión): si la ubicación cargada de la obra está más lejos que su radio del lugar
+  real de descarga, con remito el viaje quedaba «yendo» todo el viaje (camión ocupado de más, `libreDesde` corrido).
+  Regla: fuera de la zona, la parada principal de `reconstruirViajes` vale como estadía en obra si dura al menos
+  max(10 min, 50 % de la descarga normal del pedido) —una parada de tránsito es corta— o si después el camión vuelve a la
+  planta. Una parada corta en el camino sigue dando «yendo». Esa estadía no cuenta para medir (no es por zona).
+
 ## 13. Correcciones de Bautista (17/12)
 
 | Dato | Cómo quedó |
@@ -267,7 +276,11 @@ conservadora, **después de D7** (si D7 lo asocia, manda D7) y solo para viajes 
    ida ni descarga (D9, D10). Si a `salida + 2 × ida` (la ida del pedido o de la obra; si no, por la distancia) no llegó a
    la zona, se descarta. Al llegar, manda D7.
 4. Lo que queda sin asociar y sigue en la calle se cuenta aparte (`enCalleSinPedido`) y la línea «GPS de hoy» dice
-   «N camiones en la calle sin pedido».
+   «N camiones en la calle sin pedido». No cuenta camiones sin señal hace más de 30 min ni los que están en una planta.
+
+Ajustes de la segunda revisión: el provisorio por plan vale solo si el viaje va «yendo» y no si el camión se está
+acercando a otra planta (traslado) en vez de a la obra; sin obra ubicada ni ida, el provisorio vence a las 2 h de la
+salida; los viajes planificados se leen en la misma tanda de consultas que el resto.
 
 El servidor lee además, solo lectura, los viajes planificados de hoy (`viajes`: `pedido_id, plant_id, mixer_id,
 hora_salida`, `estado = planificado`) y la ida del pedido (`viaje_min`, `construction_sites.travel_time_minutes`).

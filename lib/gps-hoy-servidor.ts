@@ -5,6 +5,7 @@
  * No guarda nada: ni viajes_gps ni el vínculo camión ↔ unidad. La respuesta no lleva coordenadas ni patentes.
  * Caché de 60 s y una sola consulta en vuelo; corte interno de 15 s.
  */
+import { parametrosDePlanta } from "@/lib/planificador"
 import { abrirSesion, cerrarSesion, unidades, mensajesIntervalo } from "@/lib/wialon"
 import { emparejarUnidades, mensajesDesdeWialon, fechaAR, inicioDiaAR, type PlantaGeo } from "@/lib/gps-viajes"
 import { viajesDelDia, asociarViajesHoy, GPS_HOY, type GpsHoy, type DespachoHoy, type PedidoHoy, type PlanificadoHoy, type ViajeDelDia } from "@/lib/gps-hoy"
@@ -39,15 +40,17 @@ async function leer(sb: any, ahora: number): Promise<GpsHoy> {
   const iniIso = new Date(ini * 1000).toISOString(), finIso = new Date((ini + 24 * 3600) * 1000).toISOString()
   const vacio = (error: string): GpsHoy => ({ conectado: false, fecha, hora: new Date(ahora).toISOString(), viajes: [], sinPedido: 0, error })
 
-  const [pl, mx, de, pe] = await Promise.all([
-    sb.from("plants").select("id, gps_lat, gps_lng"),
+  const [pl, mx, de, pe, vj] = await Promise.all([
+    sb.from("plants").select("id, gps_lat, gps_lng, t_descarga_directa_min, t_descarga_bomba_min"),
     sb.from("mixers").select("id, license_plate, gps_unit_id, active"),
     sb.from("dispatches")
       .select("id, mixer_id, dispatch_date, created_at, remito, plant_id, construction_site_id, scheduled_dispatch_id, quantity_m3, is_test_dispatch")
       .gte("dispatch_date", iniIso).lt("dispatch_date", finIso),
     sb.from("scheduled_dispatches")
-      .select("id, plant_id, construction_site_id, scheduled_arrival_time, quantity_m3, m3_por_viaje, viaje_min, status, construction_sites(gps_lat, gps_lng, travel_time_minutes)")
+      .select("id, plant_id, construction_site_id, scheduled_arrival_time, quantity_m3, m3_por_viaje, viaje_min, descarga_min, metodo_descarga, status, construction_sites(gps_lat, gps_lng, travel_time_minutes, requires_pump)")
       .gte("scheduled_arrival_time", iniIso).lt("scheduled_arrival_time", finIso).neq("status", "cancelled"),
+    // D7 bis: los viajes planificados guardados de hoy (contra el plan). Si no se pueden leer, sin plan
+    sb.from("viajes").select("pedido_id, plant_id, mixer_id, hora_salida").eq("estado", "planificado").gte("hora_salida", iniIso).lt("hora_salida", finIso),
   ])
   const error = pl.error || mx.error || de.error || pe.error
   if (error) throw new Error(error.message || "No se pudieron leer los datos de hoy")
@@ -66,14 +69,11 @@ async function leer(sb: any, ahora: number): Promise<GpsHoy> {
       obra: ok ? { lat: Number(cs.gps_lat), lng: Number(cs.gps_lng) } : null,
       // Ida del plan (para el vencimiento del provisorio): la del pedido o la de la obra; si no, por la distancia
       ida: Number(p.viaje_min) > 0 ? Number(p.viaje_min) : Number(cs?.travel_time_minutes) > 0 ? Number(cs.travel_time_minutes) : null,
+      // Descarga normal de un camión del pedido (la del pedido o la de la planta, por sus m³): para la parada fuera de zona
+      descargaNormal: descargaNormal(p, cs, (pl.data || []).find((x: any) => x.id === p.plant_id)),
     }
   })
-  // D7 bis: los viajes planificados guardados de hoy (contra el plan). Solo lectura; si no se pueden leer, sin plan
-  let planificados: PlanificadoHoy[] = []
-  if (pedidos.length) {
-    const vj = await sb.from("viajes").select("pedido_id, plant_id, mixer_id, hora_salida").in("pedido_id", pedidos.map((p) => p.id)).eq("estado", "planificado")
-    if (!vj.error) planificados = (vj.data || []) as PlanificadoHoy[]
-  }
+  const planificados: PlanificadoHoy[] = vj.error ? [] : ((vj.data || []) as PlanificadoHoy[])
 
   // Wialon: sesión propia (no se mezcla con la de En vivo), de a un camión, y se cierra siempre
   const sid = await abrirSesion()
@@ -98,4 +98,13 @@ async function leer(sb: any, ahora: number): Promise<GpsHoy> {
   }
   const r = asociarViajesHoy({ camiones, despachos, pedidos, plantas, planificados, ahora })
   return { conectado: true, fecha, hora: new Date(ahora).toISOString(), viajes: r.viajes, sinPedido: r.sinPedido, enCalleSinPedido: r.enCalleSinPedido }
+}
+
+/** Descarga de un camión del pedido sin los tiempos del GPS: la del pedido (por 8 m³) o la de la planta, por sus m³ */
+function descargaNormal(p: any, cs: any, planta: any): number {
+  const prm = parametrosDePlanta(planta)
+  const bomba = (p.metodo_descarga || (cs?.requires_pump ? "bomba" : "directo")) === "bomba"
+  const d8 = Number(p.descarga_min) > 0 ? Number(p.descarga_min) : bomba ? prm.descargaBombaMin : prm.descargaDirectaMin
+  const m3 = Number(p.m3_por_viaje) > 0 ? Number(p.m3_por_viaje) : 8
+  return Math.max(5, Math.round((d8 * m3) / 8))
 }
