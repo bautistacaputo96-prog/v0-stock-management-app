@@ -1145,7 +1145,9 @@ const CACHE_TIEMPOS_MS = 10 * 60_000
  * La lectura en curso (D1 de docs/specs/2026-12-17-dia-camiones-gps-hoy.md): otra llamada mientras corre la reutiliza
  * (salvo `refrescar`), y si termina con datos queda en la caché aunque la carrera ya haya devuelto null.
  */
-let enVuelo: { n: number; p: Promise<TiemposGps | null> } | null = null
+let enVuelo: { n: number; en: number; p: Promise<TiemposGps | null> } | null = null
+/** Una lectura en vuelo de más de esto se da por colgada: la próxima llamada lee de nuevo (no se queda esperándola) */
+const VUELO_MAX_MS = 60_000
 let lecturas = 0
 /** Número de la lectura que dejó la caché (una lectura vieja que termina tarde no pisa a una más nueva) */
 let cacheDe = 0
@@ -1214,13 +1216,13 @@ function leerTiemposGps(sb: any, hoy: string): Promise<TiemposGps | null> {
  */
 export function cargarTiemposGps(sb: any, opts: { refrescar?: boolean; hoy?: string; esperaMs?: number } = {}): Promise<TiemposGps | null> {
   if (!opts.refrescar && cacheTiempos && Date.now() - cacheTiempos.en < CACHE_TIEMPOS_MS) return cacheTiempos.p
-  let vuelo = !opts.refrescar ? enVuelo : null
+  let vuelo = !opts.refrescar && enVuelo && Date.now() - enVuelo.en < VUELO_MAX_MS ? enVuelo : null
   if (!vuelo) {
     // Refrescar descarta lo guardado (como antes): si la lectura nueva falla, la próxima vez se vuelve a leer
     if (opts.refrescar) cacheTiempos = null
     const n = ++lecturas
     const p = leerTiemposGps(sb, opts.hoy || fechaAR(new Date()))
-    vuelo = { n, p }
+    vuelo = { n, en: Date.now(), p }
     enVuelo = vuelo
     // Lo que llega (aunque sea tarde) queda en la caché; un error o una lectura vacía no (la próxima vez se reintenta)
     p.then((t) => {

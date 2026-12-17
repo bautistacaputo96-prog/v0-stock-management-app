@@ -235,6 +235,12 @@ día hábil a la mañana): la prueba la hace Bautista en el preview.
 - **R9 pendiente:** con remitos y sin `gpsHoy`, el próximo viaje tampoco respeta el fin real del último hecho
   (`entradaPedido`). Extender D12 a todos los días cambia el mail y el JSON: decidir aparte.
 
+- **R10 sesiones de Wialon en serverless** (revisión, M3): cada lectura de `/api/gps/hoy` abre su propia sesión y la
+  cierra en un `finally`. La caché de 60 s y la consulta en vuelo son por instancia: con varias instancias de Vercel
+  pueden abrirse sesiones en paralelo (una por instancia y por minuto). Si la lectura pasa el corte de 15 s, la ruta
+  contesta igual y la lectura sigue en segundo plano; si la plataforma congela o mata la función antes del `finally`,
+  la sesión queda abierta hasta que Wialon la vence sola (~5 min sin uso). Mirar en el preview que no se acumulen.
+
 ## 13. Correcciones de Bautista (17/12)
 
 | Dato | Cómo quedó |
@@ -245,3 +251,29 @@ día hábil a la mañana): la prueba la hace Bautista en el preview.
 
 Sin preguntas abiertas que frenen. Para ver en el preview: si 3 min de refresco y el radio de 2,5 km andan bien en otras
 obras (los dos están en `GPS_HOY`).
+
+## 14. D7 bis (17/12): el camión que salió sin remito y todavía no llegó
+
+Decidido por el coordinador después de la revisión. Con D7 solo, un camión que salió sin remito no se asociaba hasta
+tener estadía en una zona, y mientras tanto el plan no lo contaba ocupado (podía darle un viaje nuevo). Regla
+conservadora, **después de D7** (si D7 lo asocia, manda D7) y solo para viajes en curso sin remito:
+
+1. **Contra el plan guardado:** si hay un viaje planificado guardado del mismo camión, de la misma planta, con la salida a
+   ± 60 min → ese pedido (no completo ni cancelado, sin todos sus viajes). Si hay plan, no se mira la dirección.
+2. **Por dirección de marcha**, solo si no hay plan: a más de 2 km de la planta de salida, la distancia a la obra bajó
+   ≥ 1 km en los últimos ≥ 3 min, con los frenos de D7 (misma planta, ventana, tope de viajes) y **una sola** obra
+   candidata acercándose (dos o más → no se asocia).
+3. La asociación es **provisoria** (`ViajeHoy.provisorio`): cuenta como hecho y camión ocupado (D8, D12), pero no mide
+   ida ni descarga (D9, D10). Si a `salida + 2 × ida` (la ida del pedido o de la obra; si no, por la distancia) no llegó a
+   la zona, se descarta. Al llegar, manda D7.
+4. Lo que queda sin asociar y sigue en la calle se cuenta aparte (`enCalleSinPedido`) y la línea «GPS de hoy» dice
+   «N camiones en la calle sin pedido».
+
+El servidor lee además, solo lectura, los viajes planificados de hoy (`viajes`: `pedido_id, plant_id, mixer_id,
+hora_salida`, `estado = planificado`) y la ida del pedido (`viaje_min`, `construction_sites.travel_time_minutes`).
+
+**Otras correcciones de la revisión (17/12):** `libreDesde` sale solo de hechos con hora del GPS (viajes del GPS de hoy y
+remitos con su viaje del GPS); un remito sin GPS se estima desde su hora de despacho y no corre el próximo viaje (B1). Con
+zona de obra, una parada en el camino no es la obra: sin estadía en la zona el camión sigue «yendo»; la parada principal
+vale solo sin zona o dentro de ella (B2). Una descarga se mide solo si dura ≥ 5 min (M1). Una lectura de tiempos en vuelo
+de más de 60 s no se reutiliza (M2). Al volver a la pestaña se relee el GPS si la lectura tiene más de 3 min (M4).

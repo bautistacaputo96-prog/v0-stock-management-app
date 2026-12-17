@@ -174,12 +174,15 @@ export function useRepartoDia({ dia, plants, activo, practica = null }: { dia: D
   /** Obras con «Usar lo normal» (en memoria, no se guarda) */
   const [tiemposHoyApagados, setTiemposHoyApagados] = useState<Set<string>>(new Set())
   const [pedirGpsHoy, setPedirGpsHoy] = useState(0)
+  /** Cuándo se pidió la última lectura (para releer al volver a la pestaña) */
+  const gpsHoyPedido = useRef(0)
   useEffect(() => {
     if (practica) return
     if (!activo || !esHoy || !usarGpsHoy) return
     let vivo = true
     const traer = () => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return
+      gpsHoyPedido.current = Date.now()
       setGpsHoyBuscando(true)
       fetch("/api/gps/hoy")
         .then(async (r) => ({ ok: r.ok, d: await r.json().catch(() => ({})) }))
@@ -193,7 +196,10 @@ export function useRepartoDia({ dia, plants, activo, practica = null }: { dia: D
     }
     traer()
     const id = setInterval(traer, GPS_HOY.refrescoMs)
-    return () => { vivo = false; clearInterval(id) }
+    // Al volver a la pestaña, si la última lectura tiene más de 3 min, se relee en el momento
+    const alVolver = () => { if (document.visibilityState === "visible" && Date.now() - gpsHoyPedido.current >= GPS_HOY.refrescoMs) traer() }
+    document.addEventListener("visibilitychange", alVolver)
+    return () => { vivo = false; clearInterval(id); document.removeEventListener("visibilitychange", alVolver) }
   }, [activo, esHoy, usarGpsHoy, practica, fechaDia, pedirGpsHoy])
   /** La lectura que usa el plan: de hoy, prendida y con menos de 15 min (si no se pudo actualizar) */
   const gpsHoyUsado = !practica && esHoy && usarGpsHoy && gpsHoy && gpsHoy.fecha === fechaDia
@@ -895,8 +901,12 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
               <>GPS de hoy apagado · <button type="button" className="text-primary hover:underline" onClick={() => rep.usarGpsHoy(true)}>Usarlo</button></>
             ) : rep.gpsHoy ? (
               <>
-                <span>GPS de hoy · {horaArgentina(rep.gpsHoy.hora)}{rep.gpsHoyError ? <span className="text-amber-700 dark:text-amber-400"> (del GPS de las {horaArgentina(rep.gpsHoy.hora)}, no se pudo actualizar)</span> : null}</span>
+                {rep.gpsHoyError
+                  ? <span>GPS de hoy · <span className="text-amber-700 dark:text-amber-400">del GPS de las {horaArgentina(rep.gpsHoy.hora)}, no se pudo actualizar</span></span>
+                  : <span>GPS de hoy · {horaArgentina(rep.gpsHoy.hora)}</span>}
                 {(v.hoy?.hechosGps || 0) > 0 && <span>· {v.hoy!.hechosGps} {v.hoy!.hechosGps === 1 ? "viaje sin remito tomado" : "viajes sin remito tomados"} como hechos</span>}
+                {/* D7 bis: lo que sigue en la calle sin pedido (solo se cuenta) */}
+                {(rep.gpsHoy.enCalleSinPedido || 0) > 0 && <span>· {rep.gpsHoy.enCalleSinPedido} {rep.gpsHoy.enCalleSinPedido === 1 ? "camión en la calle sin pedido" : "camiones en la calle sin pedido"}</span>}
                 <span>·</span>
                 <button type="button" className="text-primary hover:underline disabled:opacity-50" disabled={rep.gpsHoyBuscando} onClick={rep.actualizarGps}>{rep.gpsHoyBuscando ? "Actualizando…" : "Actualizar"}</button>
                 <span>·</span>
@@ -1097,8 +1107,9 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
               // GPS de hoy (D8, D10): hechos que vio el GPS sin remito y tiempos de hoy de su obra
               const hoy = v.hoy?.pedidos[id] || null
               const tHoy = hoy?.tiempos || null
-              // D3: con los tiempos del GPS, si la ida de este pedido no sale del pedido ni del GPS (nunca en la práctica)
-              const avisoViaje = !enPractica && rep.datos?.tiempos
+              // D3: con los tiempos del GPS, si la ida de este pedido no sale del pedido ni del GPS (nunca en la práctica, ni si
+              // se está usando la ida de hoy)
+              const avisoViaje = !enPractica && rep.datos?.tiempos && !hoy?.usaIda
                 ? avisoViajePedido(tiemposDelPedido(p as PedidoParaViajes, parametrosDePlanta(rep.datos.plantRows.find((x) => x.id === p.plant_id)), rep.datos.tiempos))
                 : null
               return (

@@ -37,6 +37,17 @@ export const GPS_HOY = {
   ventanaAntesMin: 120,
   /** Dos obras que califican y quedan a menos de esto de diferencia: no se asocia */
   distinguirKm: 0.3,
+  // D7 bis · camión en camino sin remito (provisorio)
+  /** Contra el plan guardado: viaje planificado del mismo camión y planta con la salida a ± esto */
+  provisorioPlanMin: 60,
+  /** Por dirección de marcha: a más de esto de la planta de salida */
+  provisorioLejosPlantaKm: 2,
+  /** … y la distancia a la obra bajó al menos esto … */
+  provisorioAcercaKm: 1,
+  /** … en los últimos (al menos) estos minutos */
+  provisorioVentanaMin: 3,
+  /** Si a salida + este factor × ida no llegó a la zona, se descarta */
+  provisorioVenceFactor: 2,
   // D8 · viajes hechos en memoria
   /** Un viaje sin remito consume el planificado del mismo camión con la salida a ± esto */
   consumirPlanificadoMin: 60,
@@ -98,6 +109,11 @@ export type ViajeHoy = {
   /** La estadía se midió con la zona de la obra (D6): sirve para medir la descarga y la ida de hoy */
   medidoZona: boolean
   ultimoMsg: string
+  /**
+   * D7 bis: salió sin remito y todavía no llegó; se asoció por el plan guardado o por la dirección de marcha. Cuenta
+   * como hecho y camión ocupado, pero no mide ida ni descarga. Al llegar a la zona manda D7.
+   */
+  provisorio?: boolean
 }
 
 /** Respuesta de /api/gps/hoy */
@@ -110,6 +126,8 @@ export type GpsHoy = {
   viajes: ViajeHoy[]
   /** Viajes de hoy que no se pudieron asociar a un pedido (solo se cuentan) */
   sinPedido: number
+  /** De esos, camiones que están en la calle ahora (viaje en curso sin pedido): «N camiones en la calle sin pedido» */
+  enCalleSinPedido?: number
   error?: string
 }
 
@@ -136,7 +154,11 @@ export type PedidoHoy = {
   m3_por_viaje?: number | null
   status?: string | null
   obra: LatLng | null
+  /** Minutos de ida que usa el plan (para el vencimiento del provisorio, D7 bis); si no viene, por la distancia */
+  ida?: number | null
 }
+/** Viaje planificado guardado (para D7 bis: contra el plan) */
+export type PlanificadoHoy = { pedido_id: string; plant_id?: string | null; mixer_id: string | null; hora_salida: string }
 
 const iso = (t: number) => new Date(t * 1000).toISOString()
 const seg = (s: string) => Date.parse(s) / 1000
@@ -306,7 +328,9 @@ export function estadoViaje(x: ViajeDelDia, obra: LatLng | null, plantas: Planta
     llegadaObra = iso(est.desde)
     salidaObra = est.completa || v.llegada_planta ? iso(est.hasta) : null
     medidoZona = true
-  } else if (v.principal >= 0) {
+  } else if (v.principal >= 0 && (radio == null || distanciaKm(v.paradas[v.principal], obra!) <= radio)) {
+    // La parada principal solo vale si la obra no tiene zona (sin ubicación o cerca de planta) o si cae dentro de la
+    // zona: una parada en el camino no es la obra (con zona y sin estadía, el camión sigue yendo)
     const par = v.paradas[v.principal]
     llegadaObra = v.llegada_obra
     salidaObra = v.llegada_planta || par.j < v._msgs.length - 1 ? v.salida_obra : null
@@ -325,15 +349,21 @@ export function estadoViaje(x: ViajeDelDia, obra: LatLng | null, plantas: Planta
  *    tiene estadía en la zona, lo detenido en la zona ≥ lo detenido fuera, llega desde la hora pedida − 120 min y el
  *    pedido no tiene ya todos sus viajes. Si califica más de una: la de detención más cercana a la obra; si dos quedan a
  *    menos de 300 m de diferencia, no se asocia.
- * 3. Lo demás: sin pedido (solo se cuenta).
+ * 3. D7 bis (17/12): un viaje en curso, sin remito, que todavía no llegó a ninguna zona, cuenta como ocupado si se puede
+ *    asociar de forma conservadora (provisorio; ver asociarProvisorio). Si no, o si venció, sin pedido.
+ * 4. Lo demás: sin pedido (solo se cuenta); los que están en la calle, aparte (`enCalleSinPedido`).
  */
 export function asociarViajesHoy(args: {
   camiones: { mixerId: string; viajes: ViajeDelDia[] }[]
   despachos: DespachoHoy[]
   pedidos: PedidoHoy[]
   plantas: PlantaGeo[]
+  /** Viajes planificados guardados de hoy (D7 bis, contra el plan) */
+  planificados?: PlanificadoHoy[]
+  /** Hora de la lectura (ms); por defecto, el último mensaje */
+  ahora?: number
   R?: ReglasGpsHoy
-}): { viajes: ViajeHoy[]; sinPedido: number } {
+}): { viajes: ViajeHoy[]; sinPedido: number; enCalleSinPedido: number } {
   const R = args.R || GPS_HOY
   const { plantas } = args
   const pedido = new Map(args.pedidos.map((p) => [p.id, p]))
@@ -362,6 +392,8 @@ export function asociarViajesHoy(args: {
   const cuenta = new Map<string, number>()
   for (const d of args.despachos) if (d.scheduled_dispatch_id && !d.is_test_dispatch) cuenta.set(d.scheduled_dispatch_id, (cuenta.get(d.scheduled_dispatch_id) || 0) + 1)
   const sinRemito: { x: ViajeDelDia; mixerId: string }[] = []
+  /** Sin remito y sin obra por D7 (van a D7 bis o quedan sin pedido) */
+  const pendientes: { x: ViajeDelDia; mixerId: string }[] = []
   for (const [x, { mixerId, d }] of salida) {
     if (d) {
       if (d.is_test_dispatch) continue // árido: el viaje queda consumido y no cuenta
@@ -388,13 +420,81 @@ export function asociarViajesHoy(args: {
       }
     }
     cands.sort((a, b) => a.km - b.km)
-    if (!cands.length || (cands.length > 1 && cands[1].km - cands[0].km < R.distinguirKm)) { sinPedido++; continue }
+    if (!cands.length || (cands.length > 1 && cands[1].km - cands[0].km < R.distinguirKm)) { pendientes.push({ x, mixerId }); continue }
     const p = cands[0].p
     cuenta.set(p.id, (cuenta.get(p.id) || 0) + 1)
     out.push(armar(x, mixerId, p, null))
   }
+  // 3. D7 bis: en curso y sin llegar, provisorio (después de D7, en el orden del día)
+  const ahora = args.ahora ?? Math.max(0, ...args.camiones.flatMap((c) => c.viajes.map((x) => x.ultimo.t * 1000)))
+  const enCalle = new Set<string>()
+  for (const { x, mixerId } of pendientes) {
+    const p = x.v.llegada_planta ? null : asociarProvisorio(x, mixerId, { pedidos: args.pedidos, plantas, planificados: args.planificados || [], cuenta, ahora, R })
+    if (!p) {
+      sinPedido++
+      if (!x.v.llegada_planta) enCalle.add(mixerId)
+      continue
+    }
+    cuenta.set(p.id, (cuenta.get(p.id) || 0) + 1)
+    out.push({
+      ...armar(x, mixerId, p, null), provisorio: true, estado: "yendo", llegadaObra: null, salidaObra: null, medidoZona: false,
+      faltanMin: p.obra ? minutosEstimados(distanciaKm(x.ultimo, p.obra)) : null,
+    })
+  }
   out.sort((a, b) => a.salida.localeCompare(b.salida) || a.mixerId.localeCompare(b.mixerId))
-  return { viajes: out, sinPedido }
+  return { viajes: out, sinPedido, enCalleSinPedido: enCalle.size }
+}
+
+/**
+ * D7 bis (17/12): un camión que salió sin remito y todavía no llegó cuenta como ocupado. Regla conservadora, en orden:
+ * 1. Contra el plan guardado: un viaje planificado del mismo camión, de la misma planta, con la salida a ± 60 min → ese
+ *    pedido (si no está completo ni cancelado y no tiene ya todos sus viajes).
+ * 2. Solo si no hay plan: por la dirección de marcha. A más de 2 km de la planta, la distancia a la obra bajó al menos 1 km
+ *    en los últimos (al menos) 3 min, con los frenos de D7 (misma planta, ventana, tope de viajes) y una sola obra
+ *    candidata acercándose (dos o más: no se asocia).
+ * Vence: si a salida + 2 × ida no llegó a la zona, no se asocia. Null si no se puede.
+ */
+export function asociarProvisorio(
+  x: ViajeDelDia, mixerId: string,
+  ctx: { pedidos: PedidoHoy[]; plantas: PlantaGeo[]; planificados: PlanificadoHoy[]; cuenta: Map<string, number>; ahora: number; R?: ReglasGpsHoy },
+): PedidoHoy | null {
+  const R = ctx.R || GPS_HOY
+  const v = x.v
+  if (v.llegada_planta) return null
+  const salidaP = ctx.plantas.find((p) => p.id === v.plant_id_salida)
+  if (!salidaP) return null
+  const salida = Date.parse(v.salida_planta)
+  const libre = (p: PedidoHoy) => p.status !== "completed" && p.status !== "cancelled" && (ctx.cuenta.get(p.id) || 0) < viajesDelPedido(p)
+  const vencido = (p: PedidoHoy) => {
+    const ida = Number(p.ida) > 0 ? Number(p.ida) : p.obra ? minutosEstimados(distanciaKm(salidaP, p.obra)) : null
+    return ida != null && ctx.ahora > salida + R.provisorioVenceFactor * ida * 60_000
+  }
+  // 1. Contra el plan guardado
+  const pedidoDe = new Map(ctx.pedidos.map((p) => [p.id, p]))
+  const planes = ctx.planificados
+    .filter((y) => y.mixer_id === mixerId && Math.abs(Date.parse(y.hora_salida) - salida) <= R.provisorioPlanMin * 60_000)
+    .filter((y) => (y.plant_id ?? pedidoDe.get(y.pedido_id)?.plant_id) === v.plant_id_salida)
+    .sort((a, b) => Math.abs(Date.parse(a.hora_salida) - salida) - Math.abs(Date.parse(b.hora_salida) - salida))
+  if (planes.length) {
+    const p = planes.map((y) => pedidoDe.get(y.pedido_id)).find((q): q is PedidoHoy => !!q && libre(q) && !vencido(q))
+    return p || null
+  }
+  // 2. Por la dirección de marcha
+  const ms = v._msgs, ult = x.ultimo
+  if (distanciaKm(ult, salidaP) <= R.provisorioLejosPlantaKm) return null
+  const antes = [...ms].reverse().find((m) => m.t <= ult.t - R.provisorioVentanaMin * 60 && m.t * 1000 >= salida)
+  if (!antes) return null
+  const acercan = ctx.pedidos.filter((p) => {
+    if (!p.obra || p.plant_id !== v.plant_id_salida || !libre(p) || vencido(p)) return false
+    if (radioZona(p.obra, salidaP, ctx.plantas, R) == null) return false
+    const llega = ult.t * 1000 + minutosEstimados(distanciaKm(ult, p.obra)) * 60_000
+    if (llega < Date.parse(p.scheduled_arrival_time) - R.ventanaAntesMin * 60_000) return false
+    return distanciaKm(antes, p.obra) - distanciaKm(ult, p.obra) >= R.provisorioAcercaKm
+  })
+  // Una sola obra acercándose (varios pedidos de la misma obra: el de hora más temprana)
+  const obras = new Set(acercan.map((p) => p.construction_site_id ?? p.id))
+  if (obras.size !== 1) return null
+  return [...acercan].sort((a, b) => a.scheduled_arrival_time.localeCompare(b.scheduled_arrival_time))[0]
 }
 
 // ---------------------------------------------------------------------------
@@ -415,7 +515,7 @@ export type DescargaHoy = {
   estadia: number | null
   /** Primer camión de su pedido */
   primero: boolean
-  /** Estadía completa, medida por la zona y de al menos 5 min: cuenta para la descarga de hoy */
+  /** Estadía completa, medida por la zona, de al menos 5 min y con al menos 5 min de descarga: cuenta para la descarga de hoy */
   medida: boolean
 }
 
@@ -440,7 +540,8 @@ export function descargasDeHoy(viajes: ViajeHoy[], R: ReglasGpsHoy = GPS_HOY): M
       const salida = v.salidaObra ? Date.parse(v.salidaObra) : null
       const inicio = Math.max(llegada, anterior ?? -Infinity)
       const estadia = salida != null ? (salida - llegada) / MIN : null
-      const medida = v.medidoZona && salida != null && estadia! >= R.estadiaMin
+      // Se mide solo una descarga de al menos 5 min (si salió enseguida de que se fue el anterior, no se ve la descarga)
+      const medida = !v.provisorio && v.medidoZona && salida != null && estadia! >= R.estadiaMin && (salida - inicio) / MIN >= R.estadiaMin
       filas.push({
         viaje: v, llegada, inicio, salida, descarga: medida ? Math.max(0, Math.round((salida! - inicio) / MIN)) : null,
         espera: Math.round((inicio - llegada) / MIN), estadia: estadia != null ? Math.round(estadia) : null,

@@ -7,7 +7,7 @@
  */
 import { abrirSesion, cerrarSesion, unidades, mensajesIntervalo } from "@/lib/wialon"
 import { emparejarUnidades, mensajesDesdeWialon, fechaAR, inicioDiaAR, type PlantaGeo } from "@/lib/gps-viajes"
-import { viajesDelDia, asociarViajesHoy, GPS_HOY, type GpsHoy, type DespachoHoy, type PedidoHoy, type ViajeDelDia } from "@/lib/gps-hoy"
+import { viajesDelDia, asociarViajesHoy, GPS_HOY, type GpsHoy, type DespachoHoy, type PedidoHoy, type PlanificadoHoy, type ViajeDelDia } from "@/lib/gps-hoy"
 
 let cache: { en: number; r: GpsHoy } | null = null
 let enVuelo: Promise<GpsHoy> | null = null
@@ -46,7 +46,7 @@ async function leer(sb: any, ahora: number): Promise<GpsHoy> {
       .select("id, mixer_id, dispatch_date, created_at, remito, plant_id, construction_site_id, scheduled_dispatch_id, quantity_m3, is_test_dispatch")
       .gte("dispatch_date", iniIso).lt("dispatch_date", finIso),
     sb.from("scheduled_dispatches")
-      .select("id, plant_id, construction_site_id, scheduled_arrival_time, quantity_m3, m3_por_viaje, status, construction_sites(gps_lat, gps_lng)")
+      .select("id, plant_id, construction_site_id, scheduled_arrival_time, quantity_m3, m3_por_viaje, viaje_min, status, construction_sites(gps_lat, gps_lng, travel_time_minutes)")
       .gte("scheduled_arrival_time", iniIso).lt("scheduled_arrival_time", finIso).neq("status", "cancelled"),
   ])
   const error = pl.error || mx.error || de.error || pe.error
@@ -64,8 +64,16 @@ async function leer(sb: any, ahora: number): Promise<GpsHoy> {
       id: p.id, plant_id: p.plant_id, construction_site_id: p.construction_site_id ?? null, scheduled_arrival_time: p.scheduled_arrival_time,
       quantity_m3: Number(p.quantity_m3) || 0, m3_por_viaje: p.m3_por_viaje ?? null, status: p.status ?? null,
       obra: ok ? { lat: Number(cs.gps_lat), lng: Number(cs.gps_lng) } : null,
+      // Ida del plan (para el vencimiento del provisorio): la del pedido o la de la obra; si no, por la distancia
+      ida: Number(p.viaje_min) > 0 ? Number(p.viaje_min) : Number(cs?.travel_time_minutes) > 0 ? Number(cs.travel_time_minutes) : null,
     }
   })
+  // D7 bis: los viajes planificados guardados de hoy (contra el plan). Solo lectura; si no se pueden leer, sin plan
+  let planificados: PlanificadoHoy[] = []
+  if (pedidos.length) {
+    const vj = await sb.from("viajes").select("pedido_id, plant_id, mixer_id, hora_salida").in("pedido_id", pedidos.map((p) => p.id)).eq("estado", "planificado")
+    if (!vj.error) planificados = (vj.data || []) as PlanificadoHoy[]
+  }
 
   // Wialon: sesión propia (no se mezcla con la de En vivo), de a un camión, y se cierra siempre
   const sid = await abrirSesion()
@@ -88,6 +96,6 @@ async function leer(sb: any, ahora: number): Promise<GpsHoy> {
   } finally {
     await cerrarSesion(sid)
   }
-  const r = asociarViajesHoy({ camiones, despachos, pedidos, plantas })
-  return { conectado: true, fecha, hora: new Date(ahora).toISOString(), viajes: r.viajes, sinPedido: r.sinPedido }
+  const r = asociarViajesHoy({ camiones, despachos, pedidos, plantas, planificados, ahora })
+  return { conectado: true, fecha, hora: new Date(ahora).toISOString(), viajes: r.viajes, sinPedido: r.sinPedido, enCalleSinPedido: r.enCalleSinPedido }
 }

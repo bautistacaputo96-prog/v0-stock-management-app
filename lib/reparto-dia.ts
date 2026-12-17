@@ -367,7 +367,7 @@ export function armarVistaDia(d: DatosDia, opts: {
   const hoyPedidos: Record<string, HoyPedido> = {}
   const tiemposAplicados: string[] = []
   /** Los hechos del GPS de hoy, los tiempos de hoy (si se repiten) y desde cuándo puede descargar el próximo (D8, D11, D12) */
-  const conHoy = (p: PedidoDia, pg: PedidoDia, prm: import("@/lib/planificador").Parametros, existentes: ViajeRow[]) => {
+  const conHoy = (p: PedidoDia, pg: PedidoDia, prm: import("@/lib/planificador").Parametros, existentes: ViajeRow[], conHoraGps: Set<string>) => {
     const vs = gpsHoy!.viajes.filter((v) => v.pedidoId === p.id)
     const ex = conGpsHoy(pg, existentes, vs, d, prm, ahoraGps, inicios)
     const obraId = p.construction_site_id ?? p.construction_sites?.id ?? null
@@ -388,8 +388,12 @@ export function armarVistaDia(d: DatosDia, opts: {
       ...(usaDescarga ? { descarga_min: Math.max(5, Math.round(((tiempos!.descarga.min! - (prm.lavadoMin || 0)) * 8) / m3)) } : {}),
       ...(usaIda ? { viaje_min: tiempos!.ida.min! } : {}),
     }
-    // D12: el próximo viaje no descarga antes del fin de descarga más tardío de los hechos
-    const fines = ex.filter((v) => v.estado === "despachado").map((v) => (Date.parse(v.hora_fin_descarga) - base) / 60_000)
+    // D12: el próximo viaje no descarga antes del fin de descarga más tardío de los hechos con hora del GPS (los viajes
+    // del GPS de hoy y los remitos con su viaje del GPS). Un remito sin GPS se estima desde su hora de despacho (el
+    // manual va con 12:00): no corre el próximo viaje
+    const fines = ex
+      .filter((v) => v.estado === "despachado" && (v.gpsHoy || (!!v.dispatch_id && conHoraGps.has(v.dispatch_id))))
+      .map((v) => (Date.parse(v.hora_fin_descarga) - base) / 60_000)
     return { p: pm, existentes: ex, ...(fines.length ? { libreDesde: Math.max(...fines) } : {}) }
   }
   const aPedidos = (ps: PedidoDia[], hoy = false): PedidoReparto[] => ps
@@ -399,9 +403,11 @@ export function armarVistaDia(d: DatosDia, opts: {
       // Ida real de la obra desde las otras plantas (para volver directo a la otra planta)
       const obraGps = p.construction_site_id && d.tiempos ? d.tiempos.obras[p.construction_site_id] : null
       const idaOtras = Object.fromEntries(plantas.filter((x) => x.id !== p.plant_id && obraGps?.ida[x.id]?.min).map((x) => [x.id, Number(obraGps!.ida[x.id].min)]))
-      const existentes = conHechos(pg, d.viajes[p.id] || [], hoy && gpsHoy ? conDespachosHoy(d, gpsHoy, pg, prmDe(p.plant_id)!, ahoraGps, inicios) : d, prmDe(p.plant_id)!)
+      const dH = hoy && gpsHoy ? conDespachosHoy(d, gpsHoy, pg, prmDe(p.plant_id)!, ahoraGps, inicios) : d
+      const existentes = conHechos(pg, d.viajes[p.id] || [], dH, prmDe(p.plant_id)!)
+      const conHoraGps = new Set((dH.gpsDespachos || []).map((x) => x.dispatch_id))
       return {
-        ...(hoy && gpsHoy ? conHoy(p, pg, prmDe(p.plant_id)!, existentes) : { p: pg, existentes }), obra: nombreVisible(p.construction_sites?.name) || "Pedido",
+        ...(hoy && gpsHoy ? conHoy(p, pg, prmDe(p.plant_id)!, existentes, conHoraGps) : { p: pg, existentes }), obra: nombreVisible(p.construction_sites?.name) || "Pedido",
         corte: minutosDeHora(p.construction_sites?.reception_hours_end), ...(Object.keys(idaOtras).length ? { idaOtras } : {}),
       }
     })
