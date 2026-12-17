@@ -22,6 +22,8 @@ export async function POST(req: Request) {
     const sb = sbServicio()
     const puesto = await cargarPuestoPorId(sb, String(body?.puesto_id || ""))
     if (!puesto) return error("El puesto de carga no existe.", 404)
+    // M3: esta ruta es solo del simulador; la planta real sube por /api/carga/puente/* con la credencial del puesto
+    if (puesto.sistema !== "simulador") return error("Esta ruta es solo de la planta simulada: la planta real sube por el puente.", 400)
     const rep = body?.reporte as ReportePlanta
     if (!rep || !Number.isFinite(Number(rep.numero))) return error("Falta el reporte de Indumix.")
     // 9.5.3: sin hora de fin, queda nula (no se reemplaza por "ahora")

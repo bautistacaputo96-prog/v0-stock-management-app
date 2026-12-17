@@ -102,7 +102,7 @@ function Auditoria({ plants }: { plants: Planta[] }) {
       id: c.id, origen: c.origen, simulada: c.simulada, estado: c.estado, contador: c.contador_planta, inicio_at: c.inicio_at, fin_at: c.fin_at || c.parada_at, m3: num(c.m3), m3_cargados: num(c.m3_cargados),
       ciclos: c.ciclos, receta_numero: c.receta_numero, receta_ok: !((c.bloqueo?.items || []) as any[]).some((i) => i.clave === "receta" && (!i.ok || i.aviso)) && !!c.bloqueo, agua_distinta: !!c.agua_distinta,
       autorizada: !!c.autorizacion, parada: c.resolucion?.modo && !["cancelada", "sin_despacho"].includes(c.resolucion.modo) ? c.resolucion.modo : c.estado === "parada" ? "sin resolver" : null,
-      sin_despacho: c.resolucion?.modo === "sin_despacho",
+      sin_despacho: c.resolucion?.modo === "sin_despacho", created_at: c.created_at,
       completa_carga_id: c.completa_carga_id, materiales: materialesDe(c.id), plantista: c.arrancada_por, patente_planta: c.patente_planta, observacion_planta: c.observacion_planta, revisada: c.estado_auditoria === "revisada",
     })
     const aDesp = (d: any) => ({
@@ -299,9 +299,9 @@ function Auditoria({ plants }: { plants: Planta[] }) {
             tiempos={{ despachado: abierta.despacho?.despachado_at || null, inicio: c.inicio_at, fin: abierta.cargas[abierta.cargas.length - 1].fin_at, salida: abierta.salida_gps }}
             banderas={banderas(abierta, ahora, puesto?.tolerancias.pesaje)} onCerrar={() => setAbierta(null)}
             pie={<div className="flex flex-wrap items-center gap-1">
-              {puesto?.sistema === "indumix" && c.origen === "indumix" && !c.simulada && c.estado === "leida" && puede("carga", accionParaUnir({ fin_at: c.fin_at, inicio_at: c.inicio_at }, ahora)) && (
+              {puesto?.sistema === "indumix" && c.origen === "indumix" && !c.simulada && c.estado === "leida" && puede("carga", accionParaUnir({ fin_at: c.fin_at, inicio_at: c.inicio_at, created_at: c.created_at }, ahora)) && (
                 abierta.despacho || c.sin_despacho
-                  ? <Btn onClick={() => void deshacer(c.id).then(() => { setAbierta(null); leer() })}>{c.sin_despacho ? "Deshacer «No es de un despacho»" : "Deshacer unión"}</Btn>
+                  ? <Btn onClick={() => void deshacer(c.id, null, "auditoria").then(() => { setAbierta(null); leer() })}>{c.sin_despacho ? "Deshacer «No es de un despacho»" : "Deshacer unión"}</Btn>
                   : <Btn tono="pri" onClick={() => setUnir({ id: c.id, contador_planta: c.contador })}>Unir con un despacho</Btn>
               )}
               {puede("carga", "editar") && !c.revisada ? <Btn onClick={() => revisar(c.id)}>Marcar revisada</Btn> : c.revisada ? <div className="text-xs text-emerald-800">Revisada.</div> : null}

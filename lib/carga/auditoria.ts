@@ -45,6 +45,8 @@ export type CargaAuditoria = {
   revisada: boolean
   /** "No es de un despacho" (prueba o descarte), marcada en /carga (spec 2026-12-17, 9.6.b) */
   sin_despacho?: boolean
+  /** cuándo se creó (para saber si es de hoy cuando no tiene hora) */
+  created_at?: string | null
 }
 
 export type DespachoAuditoria = {

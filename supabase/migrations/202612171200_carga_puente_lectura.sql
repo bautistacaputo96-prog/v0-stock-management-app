@@ -23,7 +23,9 @@
 --     RLS pendiente (202611241900) no necesita cambios.
 --
 -- Deshacer (si hiciera falta):
---   UPDATE public.puestos_carga SET etapa = 'lectura' WHERE sistema = 'simulador';   -- o la etapa que tenía
+--   El simulador hoy (17/12) está en 'arranque' (C · Cargar desde el sistema). Para volverlo a como estaba:
+--   UPDATE public.puestos_carga SET etapa = 'arranque' WHERE sistema = 'simulador';
+--   (antes de correr la migración, conviene anotar la etapa real: SELECT nombre, etapa FROM public.puestos_carga;)
 --   UPDATE public.puestos_carga SET activo = false WHERE sistema = 'indumix';
 --   (las columnas vivo/vivo_at pueden quedar: nadie más las usa)
 SET lock_timeout = '2s';

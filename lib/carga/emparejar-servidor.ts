@@ -12,7 +12,7 @@
  */
 import { desvio, emparejar, emparejarPorHora, type Candidato } from "@/lib/carga/auditoria"
 import { UNION, camposDeDespacho, proximaVencida, SIN_DESPACHO } from "@/lib/carga/asignar"
-import { diaAR, reporteDesdeIndumix, textoPlanta, type CuerpoReporte, type EventoPuente } from "@/lib/carga/indumix"
+import { EVENTOS_DE_CARGA, diaAR, horaCorregida, reporteDesdeIndumix, textoPlanta, type CuerpoReporte, type EventoPuente } from "@/lib/carga/indumix"
 import { horaEstimada, segundosPlc } from "@/lib/carga/reloj"
 import { SALIDAS, grupoDeSalida, normalizarPatente, type ReportePlanta, type Salida } from "@/lib/carga/tipos"
 
@@ -27,6 +27,12 @@ const MIN = 60_000
 const HORA = 60 * MIN
 /** Quien "crea" lo que sube el puente (no hay una persona) */
 export const USUARIO_PUENTE = "Puente Indumix"
+/** Lo que sube scripts/puente-falso.mjs (instancia "falso…"): queda marcado para poder borrarlo con `--limpiar` */
+export const USUARIO_FALSO = "Puente falso"
+export const NOTA_FALSO = "Puente falso (scripts/puente-falso.mjs): prueba, se borra con --limpiar"
+export const PREFIJO_FALSO = "falso-"
+/** Tope de cargas nuevas por hora y puesto (M5): más que eso no es una planta de verdad */
+export const TOPE_CARGAS_HORA = 30
 const NO_VIVAS = ["cancelada", "anulada"]
 const esChoqueDespacho = (e: { code?: string; message?: string } | null | undefined) => !!e && e.code === "23505" && /cargas_despacho_principal_key/.test(e.message || "")
 const esDuplicado = (e: { code?: string } | null | undefined) => !!e && e.code === "23505"
@@ -94,8 +100,9 @@ export async function registrarCargaIndumix(sb: SB, puesto: PuestoMin, e: Entrad
     const { data: ds } = await sb.from("dispatches").select("id, remito, remito_tipo, created_at, mixer_id, formula_id, scheduled_dispatch_id, quantity_m3, mixers(license_plate)").eq("plant_id", puesto.plant_id).gte("created_at", desde).eq("is_test_dispatch", false)
     const ids = ((ds || []) as Fila[]).map((d) => d.id)
     const { data: conCarga } = ids.length ? await sb.from("cargas").select("dispatch_id, simulada, estado").in("dispatch_id", ids) : { data: [] }
-    // En la planta real no cuentan las cargas simuladas ni las canceladas (9.5.1); con el simulador, como antes
-    const usados = new Set(((conCarga || []) as Fila[]).filter((x) => !real || (!x.simulada && !NO_VIVAS.includes(x.estado))).map((x) => x.dispatch_id))
+    // En la planta real no cuentan las canceladas; una simulada viva sí ocupa el despacho (lo frena el índice de la
+    // base, como en la lista a mano). Con el simulador, como antes (cuenta cualquiera)
+    const usados = new Set(((conCarga || []) as Fila[]).filter((x) => !real || !NO_VIVAS.includes(x.estado)).map((x) => x.dispatch_id))
     const libres = ((ds || []) as Fila[]).filter((d) => !usados.has(d.id))
     enDesp = emparejar({ observacion: rep.observacion, patente: rep.camion, fin: finMs }, libres.map((d) => ({ id: d.id, remito: d.remito, tipo: d.remito_tipo, patente: d.mixers?.license_plate || null, at: new Date(d.created_at).getTime() })))
     desp = enDesp ? libres.find((d) => d.id === enDesp!.id) : null
@@ -167,11 +174,29 @@ export async function registrarCargaIndumix(sb: SB, puesto: PuestoMin, e: Entrad
 
 // ───────────────────────────── 9.2 · Cargas desde el estado (contador) ─────────────────────────────
 
-/** La carga del puesto con ese contador, creada en las últimas 12 h (o null). */
-export async function cargaPorContador(sb: SB, puestoId: string, contador: number, ahora: number): Promise<Fila | null> {
+/** Cuándo se registró el último reinicio del contador del puesto (o null). */
+export async function ultimoReinicio(sb: SB, puestoId: string): Promise<string | null> {
+  const { data } = await sb.from("cargas_eventos").select("created_at").eq("puesto_id", puestoId).eq("tipo", "contador_reinicio").order("created_at", { ascending: false }).limit(1)
+  return data?.[0]?.created_at || null
+}
+
+/**
+ * La carga del puesto con ese contador (H2): creada en las últimas `ventanaH` horas (12) y DESPUÉS del último
+ * `contador_reinicio` del puesto; con `cerca` (la hora del evento), además a menos de 3 h de la hora de la carga
+ * (inicio, fin o creación). Así un número que se repite después de un reinicio, o al día siguiente, es otra carga.
+ */
+export async function cargaPorContador(sb: SB, puestoId: string, contador: number, ahora: number, o: { cerca?: string | null; ventanaH?: number } = {}): Promise<Fila | null> {
+  const desde = new Date(ahora - (o.ventanaH ?? 12) * HORA).toISOString()
+  const reinicio = await ultimoReinicio(sb, puestoId)
   const { data } = await sb.from("cargas").select("*").eq("puesto_id", puestoId).eq("contador_planta", contador)
-    .gte("created_at", new Date(ahora - 12 * HORA).toISOString()).order("created_at", { ascending: false }).limit(1)
-  return data?.[0] || null
+    .gte("created_at", reinicio && reinicio > desde ? reinicio : desde).order("created_at", { ascending: false }).limit(20)
+  let filas = (data || []) as Fila[]
+  if (reinicio) filas = filas.filter((c) => c.created_at > reinicio)
+  if (o.cerca) {
+    const t = Date.parse(o.cerca)
+    filas = filas.filter((c) => Math.abs(Date.parse(c.inicio_at || c.fin_at || c.created_at) - t) < 3 * HORA)
+  }
+  return filas[0] || null
 }
 
 /** "Próxima carga" vencidas (2 h) → canceladas «venció». Devuelve la vigente (la más nueva) o null. */
@@ -208,13 +233,13 @@ const sinNulos = (o: Record<string, unknown>) => Object.fromEntries(Object.entri
  * Un evento de carga del puente (9.2). `at` = hora del evento ya corregida (D12), o null (visto_tarde).
  * Devuelve qué hizo, para la respuesta y las pruebas.
  */
-export async function procesarEventoCarga(sb: SB, puesto: PuestoMin, ev: EventoPuente, at: string | null, ahora: number): Promise<{ carga_id: string | null; accion: string; union?: string | null }> {
+export async function procesarEventoCarga(sb: SB, puesto: PuestoMin, ev: EventoPuente, at: string | null, ahora: number, o: { falso?: boolean } = {}): Promise<{ carga_id: string | null; accion: string; union?: string | null }> {
   const n = ev.contador!
-  const recibido = new Date(ahora).toISOString()
   const datos = datosDeEvento(ev)
+  const marca = o.falso ? { nota: NOTA_FALSO } : {}
 
   if (ev.tipo === "fin_sospechado") {
-    const c = await cargaPorContador(sb, puesto.id, n, ahora)
+    const c = await cargaPorContador(sb, puesto.id, n, ahora, { cerca: at })
     if (!c) return { carga_id: null, accion: "sin_carga" }
     if (at && (!c.fin_at || c.hora_estimada)) await sb.from("cargas").update({ fin_at: at, hora_estimada: ev.fin_estimado === true, dia_planta: c.dia_planta || diaAR(at) }).eq("id", c.id)
     const r = await emparejarAuto(sb, puesto, { ...c, fin_at: at || c.fin_at }, ahora, { conAlerta: true })
@@ -222,7 +247,8 @@ export async function procesarEventoCarga(sb: SB, puesto: PuestoMin, ev: EventoP
   }
 
   const horas = ev.tipo === "carga_nueva" ? { inicio_at: at } : ev.tipo === "carga_terminada" ? { fin_at: at } : {}
-  const ya = await cargaPorContador(sb, puesto.id, n, ahora)
+  // visto_tarde (sin hora): la misma carga solo por número; las otras, además con la hora cerca (H2)
+  const ya = await cargaPorContador(sb, puesto.id, n, ahora, { cerca: ev.tipo === "visto_tarde" ? null : at })
   if (ya) {
     const cambios: Record<string, unknown> = {}
     if (ev.tipo === "carga_nueva" && at && !ya.inicio_at) cambios.inicio_at = at
@@ -231,15 +257,16 @@ export async function procesarEventoCarga(sb: SB, puesto: PuestoMin, ev: EventoP
     return { carga_id: ya.id, accion: "ya_estaba" }
   }
 
-  const dia = diaAR(at || recibido)
-  const comun = { contador_planta: n, estado: "leida", ...sinNulos(datos), ...horas, dia_planta: dia, hora_estimada: false }
+  // Sin hora (visto_tarde) no se sabe de qué día es: sin dia_planta (H3)
+  const comun = { contador_planta: n, estado: "leida", ...sinNulos(datos), ...horas, dia_planta: at ? diaAR(at) : null, hora_estimada: false, ...marca }
 
-  // 9.2.1: la "Próxima carga" elegida en /carga se convierte en esta carga
-  const prox = await proximaVigente(sb, puesto.id, ahora)
+  // 9.2.1: la "Próxima carga" elegida en /carga se convierte en esta carga. Una vista tarde (sin hora) no la consume:
+  // no se sabe si es la que eligió el plantista (H3)
+  const prox = ev.tipo === "visto_tarde" ? null : await proximaVigente(sb, puesto.id, ahora)
   if (prox) {
     const { data: act } = await sb.from("cargas").update({ ...comun, union_remito: UNION.planta }).eq("id", prox.id).eq("estado", "pendiente").select("id")
     if (act?.length) {
-      await registrarEventoSb(sb, { carga_id: prox.id, puesto_id: puesto.id, tipo: "union", at: at || recibido, detalle: { modo: "proxima", contador: n, a: prox.dispatch_id, remito: prox.remito, visto_tarde: ev.tipo === "visto_tarde" || undefined }, usuario: USUARIO_PUENTE })
+      await registrarEventoSb(sb, { carga_id: prox.id, puesto_id: puesto.id, tipo: "union", at: at || new Date(ahora).toISOString(), detalle: { modo: "proxima", contador: n, a: prox.dispatch_id, remito: prox.remito }, usuario: USUARIO_PUENTE })
       await cerrarAlertas(sb, prox.id, "Elegida en la planta («Próxima carga»)")
       return { carga_id: prox.id, accion: "proxima", union: UNION.planta }
     }
@@ -247,7 +274,7 @@ export async function procesarEventoCarga(sb: SB, puesto: PuestoMin, ev: EventoP
 
   // 9.2.2: carga nueva sin despacho
   const { data: ins, error } = await sb.from("cargas").insert({
-    ...comun, puesto_id: puesto.id, plant_id: puesto.plant_id, origen: "indumix", created_by: USUARIO_PUENTE,
+    ...comun, puesto_id: puesto.id, plant_id: puesto.plant_id, origen: "indumix", created_by: o.falso ? USUARIO_FALSO : USUARIO_PUENTE,
   }).select("*").single()
   if (error) throw error
   const r = await emparejarAuto(sb, puesto, ins, ahora, { conAlerta: ev.tipo === "carga_terminada" })
@@ -262,15 +289,17 @@ async function cerrarAlertas(sb: SB, cargaId: string, motivo: string, por: strin
 
 // ───────────────────────────── 9.4 · Emparejador automático (respaldo) ─────────────────────────────
 
-/** Despachos candidatos de la planta (no de prueba, sin carga viva REAL) en la ventana. */
+/**
+ * Despachos candidatos de la planta (no de prueba, sin carga viva) en la ventana. Una carga simulada viva también
+ * ocupa el despacho (M2): el índice de la base no deja unir otra, igual que en la lista a mano.
+ */
 async function candidatos(sb: SB, puesto: PuestoMin, desde: number, hasta: number, cargaId: string | null) {
   const { data: ds } = await sb.from("dispatches").select("id, remito, remito_tipo, created_at, mixer_id, formula_id, scheduled_dispatch_id, quantity_m3, mixers(license_plate)")
     .eq("plant_id", puesto.plant_id).eq("is_test_dispatch", false).gte("created_at", new Date(desde).toISOString()).lte("created_at", new Date(hasta).toISOString())
   const lista = (ds || []) as Fila[]
   const ids = lista.map((d) => d.id)
   const { data: cs } = ids.length ? await sb.from("cargas").select("id, dispatch_id, simulada, estado, completa_carga_id").in("dispatch_id", ids) : { data: [] }
-  // Una carga simulada no ocupa el despacho para la planta real (9.5.1)
-  const vivas = new Set(((cs || []) as Fila[]).filter((c) => c.id !== cargaId && !c.simulada && !NO_VIVAS.includes(c.estado)).map((c) => c.dispatch_id))
+  const vivas = new Set(((cs || []) as Fila[]).filter((c) => c.id !== cargaId && !c.completa_carga_id && !NO_VIVAS.includes(c.estado)).map((c) => c.dispatch_id))
   return lista.filter((d) => !vivas.has(d.id))
 }
 
@@ -281,6 +310,8 @@ async function candidatos(sb: SB, puesto: PuestoMin, desde: number, hasta: numbe
  */
 export async function emparejarAuto(sb: SB, puesto: PuestoMin, carga: Fila, ahora: number, o: { conAlerta: boolean }): Promise<{ union: string | null; posibles: string[]; choque?: boolean }> {
   if (!carga || carga.dispatch_id || carga.simulada || carga.resolucion?.modo === "sin_despacho") return { union: null, posibles: [] }
+  // H4: si una persona ya unió o deshizo la unión de esta carga, el automático no la toca más
+  if (await tocadaPorPersona(sb, carga.id)) return { union: null, posibles: [] }
   const fin = carga.fin_at ? new Date(carga.fin_at).getTime() : null
   const base = new Date(carga.created_at || ahora).getTime()
   const desde = fin != null ? fin - 2 * HORA : base - 12 * HORA
@@ -311,10 +342,77 @@ export async function emparejarAuto(sb: SB, puesto: PuestoMin, carga: Fila, ahor
     const posibles = porHora.posibles.slice(0, 5).map((pid) => { const d = libres.find((x) => x.id === pid)!; return { id: pid, remito: `${d.remito_tipo || ""} ${d.remito || ""}`.trim(), patente: d.mixers?.license_plate || null, hora: hhmmAR(d.created_at), m3: num(d.quantity_m3) } })
     const detalle = { m3: num(carga.m3), hora: carga.fin_at ? hhmmAR(carga.fin_at) : null, receta: carga.receta_numero ?? null, posibles, ...(choque ? { nota: "El despacho que correspondía ya tenía otra carga." } : {}) }
     const { data: ab } = await sb.from("alertas_carga").select("id").eq("carga_id", carga.id).eq("tipo", "carga_desde_indumix").in("estado", ["abierta", "esperando_planta"]).limit(1)
-    if (ab?.length) await sb.from("alertas_carga").update({ detalle, updated_at: new Date().toISOString() }).eq("id", ab[0].id)
+    const { data: ab2 } = ab?.length ? await sb.from("alertas_carga").select("detalle").eq("id", ab[0].id).maybeSingle() : { data: null }
+    // Solo si cambió (M1 lo vuelve a correr en cada estado)
+    if (ab?.length) { if (JSON.stringify(ab2?.detalle ?? null) !== JSON.stringify(detalle)) await sb.from("alertas_carga").update({ detalle, updated_at: new Date().toISOString() }).eq("id", ab[0].id) }
     else await sb.from("alertas_carga").insert({ puesto_id: puesto.id, tipo: "carga_desde_indumix", carga_id: carga.id, receta_numero: carga.receta_numero ?? null, titulo: `Carga de Indumix sin despacho (N° ${carga.contador_planta ?? "?"})`, detalle })
   }
   return { union: null, posibles: porHora.posibles, choque }
+}
+
+/** ¿Alguna persona (no el puente) unió, deshizo o marcó esta carga? (H4) */
+export async function tocadaPorPersona(sb: SB, cargaId: string): Promise<boolean> {
+  const { data } = await sb.from("cargas_eventos").select("usuario").eq("carga_id", cargaId).eq("tipo", "union").limit(20)
+  return ((data || []) as Fila[]).some((e) => e.usuario && e.usuario !== USUARIO_PUENTE && e.usuario !== USUARIO_FALSO)
+}
+
+/**
+ * M1: vuelve a correr el automático sobre las cargas de la planta real sin despacho de las últimas 2 h que ya tienen
+ * hora de fin (un despacho que se grabó después de la carga). Respeta H4 (no toca lo que tocó una persona).
+ */
+export async function reintentarAuto(sb: SB, puesto: PuestoMin, ahora: number): Promise<number> {
+  const { data } = await sb.from("cargas").select("*").eq("puesto_id", puesto.id).eq("origen", "indumix").eq("estado", "leida").is("dispatch_id", null)
+    .not("fin_at", "is", null).gte("created_at", new Date(ahora - 2 * HORA).toISOString()).limit(10)
+  let n = 0
+  for (const c of (data || []) as Fila[]) {
+    if (c.simulada || c.resolucion?.modo === "sin_despacho") continue
+    const r = await emparejarAuto(sb, puesto, c, ahora, { conAlerta: true })
+    if (r.union) n++
+  }
+  return n
+}
+
+/**
+ * Los eventos de un estado del puente, en orden (M4 y M5). Cada uno: se graba PRIMERO con su `pedido` (el mismo id
+ * dos veces no se procesa dos veces) y después, si es de carga, se procesa (9.2); si el proceso falla, se borra el
+ * evento para que el puente lo reintente. Más de TOPE_CARGAS_HORA cargas nuevas por hora: se anota y no se crea nada.
+ * Lo del puente falso (instancia "falso…") queda con el pedido "falso-…" y la carga marcada (H5).
+ */
+export async function procesarEventosEstado(sb: SB, puesto: PuestoMin, eventos: EventoPuente[], o: { deriva: number; ahora: number; instancia: string }): Promise<Record<string, "ok" | "duplicado" | "rechazado">> {
+  const falso = o.instancia.startsWith("falso")
+  const usuario = falso ? USUARIO_FALSO : USUARIO_PUENTE
+  const resultado: Record<string, "ok" | "duplicado" | "rechazado"> = {}
+  if (eventos.length) await proximaVigente(sb, puesto.id, o.ahora) // vence las "Próxima carga" de más de 2 h
+  for (const ev of eventos) {
+    const pedido = `${falso ? PREFIJO_FALSO : "pte:"}${ev.id}`
+    if (await yaProcesadoSb(sb, pedido)) { resultado[ev.id] = "duplicado"; continue }
+    const at = ev.at_pc ? horaCorregida(ev.at_pc, o.deriva, o.ahora) : null
+    if (ev.at_pc && !at) { resultado[ev.id] = "rechazado"; continue }
+    const deCarga = EVENTOS_DE_CARGA.includes(ev.tipo)
+    const detalle: Record<string, unknown> = { ...ev.datos, contador: ev.contador, fin_estimado: ev.fin_estimado || undefined, instancia: o.instancia }
+    if (deCarga && ev.tipo !== "fin_sospechado") {
+      const { data: ult } = await sb.from("cargas_eventos").select("id").eq("puesto_id", puesto.id).in("tipo", ["carga_nueva", "carga_terminada", "visto_tarde"])
+        .gte("created_at", new Date(o.ahora - HORA).toISOString()).limit(TOPE_CARGAS_HORA + 1)
+      if ((ult || []).length >= TOPE_CARGAS_HORA) {
+        await registrarEventoSb(sb, { carga_id: null, puesto_id: puesto.id, tipo: "tope_cargas", at: at || new Date(o.ahora).toISOString(), detalle: { ...detalle, tipo_original: ev.tipo }, usuario, pedido })
+        resultado[ev.id] = "rechazado"
+        continue
+      }
+    }
+    const nuevo = await registrarEventoSb(sb, { carga_id: null, puesto_id: puesto.id, tipo: ev.tipo, at: at || new Date(o.ahora).toISOString(), detalle, usuario, pedido })
+    if (!nuevo) { resultado[ev.id] = "duplicado"; continue }
+    if (deCarga) {
+      try {
+        const r = await procesarEventoCarga(sb, puesto, ev, at, o.ahora, { falso })
+        await sb.from("cargas_eventos").update({ carga_id: r.carga_id, detalle: { ...detalle, accion: r.accion, union: r.union ?? undefined } }).eq("pedido", pedido)
+      } catch (e) {
+        await sb.from("cargas_eventos").delete().eq("pedido", pedido)
+        throw e
+      }
+    }
+    resultado[ev.id] = "ok"
+  }
+  return resultado
 }
 
 // ───────────────────────────── 9.3 · Reporte ─────────────────────────────
@@ -351,7 +449,15 @@ export async function procesarReporte(sb: SB, puesto: PuestoMin, cuerpo: CuerpoR
     inicio_plc: rep.inicio_plc, fin_plc: rep.fin_plc, m3_cargados: rep.m3, ciclos: rep.ciclos, receta_numero: rep.receta,
     patente_planta: rep.camion?.slice(0, 20) ?? null, cliente_planta: rep.cliente?.slice(0, 20) ?? null, observacion_planta: rep.observacion?.slice(0, 30) ?? null,
   }
+  // H2: la del mismo número (12 h, después del último reinicio), si no tiene otro HoraFin; si no (reporte atrasado o de
+  // antes de un reinicio), la del mismo número con el mismo HoraIni y HoraFin de los últimos 7 días
   let carga = await cargaPorContador(sb, puesto.id, rep.numero, o.ahora)
+  if (carga && carga.fin_plc && carga.fin_plc !== rep.fin_plc) carga = null
+  if (!carga && rep.fin_plc) {
+    const { data: viejas } = await sb.from("cargas").select("*").eq("puesto_id", puesto.id).eq("contador_planta", rep.numero).eq("fin_plc", rep.fin_plc)
+      .gte("created_at", new Date(o.ahora - 7 * 24 * HORA).toISOString()).order("created_at", { ascending: false }).limit(5)
+    carga = ((viejas || []) as Fila[]).find((c) => !c.inicio_plc || c.inicio_plc === rep.inicio_plc) || null
+  }
   if (carga) {
     const cambios: Record<string, unknown> = { ...sinNulos(datos) }
     if (fin && (!carga.fin_at || carga.hora_estimada)) { cambios.fin_at = fin; cambios.hora_estimada = estimada }
@@ -362,7 +468,7 @@ export async function procesarReporte(sb: SB, puesto: PuestoMin, cuerpo: CuerpoR
   } else {
     const { data: ins, error } = await sb.from("cargas").insert({
       ...sinNulos(datos), contador_planta: rep.numero, puesto_id: puesto.id, plant_id: puesto.plant_id, estado: "leida", origen: "indumix", m3: rep.m3,
-      inicio_at: inicio, fin_at: fin, hora_estimada: !inicio || estimada || !fin, dia_planta: diaAR(fin || inicio || o.ahora), created_by: USUARIO_PUENTE,
+      inicio_at: inicio, fin_at: fin, hora_estimada: !inicio || estimada || !fin, dia_planta: fin || inicio ? diaAR((fin || inicio)!) : null, created_by: USUARIO_PUENTE,
     }).select("*").single()
     if (error) throw error
     carga = ins

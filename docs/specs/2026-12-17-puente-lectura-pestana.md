@@ -376,7 +376,8 @@ el despacho que tenga.** Si no está (el puente no la vio), se **crea** igual qu
 ### 9.4 Emparejador automático (respaldo)
 
 Corre **solo** sobre cargas sin despacho y sin la marca "no es de un despacho", al tener hora de fin. Candidatos: los
-despachos de **la misma planta**, no de prueba, sin carga viva (ver 9.5), creados entre `fin − 60 min` y `fin + 120 min`.
+despachos de **la misma planta**, no de prueba, sin carga viva (ver 9.5), creados entre `fin − 120 min` y `fin + 60 min` (la carga termina entre 60 min antes y 2 h después del despacho;
+corregido en la revisión del 17/12).
 1. **Remito en Observación** (si no es rótulo): como hoy.
 2. **Patente en Camión** (si no es rótulo) + hora: como hoy.
 3. **Planta + hora + m³** (nuevo, `emparejarPorHora()` puro en `lib/carga/auditoria.ts`):
@@ -392,7 +393,9 @@ hacia atrás (−60 min). Se revisa con la primera semana.
 
 ### 9.5 Ajustes al emparejador actual
 
-1. Los despachos "ya usados" **no cuentan cargas simuladas** (`simulada = false` en la consulta).
+1. Los despachos "ya usados" **no cuentan cargas simuladas** (`simulada = false` en la consulta). **Cambiado en la revisión del 17/12
+   (M2):** una carga simulada viva sí ocupa el despacho (el índice `cargas_despacho_principal_key` no deja unir otra),
+   igual que en la lista a mano; el choque de 9.5.2 queda para las carreras.
 2. Si el insert choca con `cargas_despacho_principal_key` (el despacho tiene una carga simulada viva), **se graba la carga
    sin despacho** y se avisa en la alerta. Hoy ese choque se devuelve como `duplicado` y **la carga real se perdería**.
 3. `fin_at` puede ser nulo (hora desconocida): no se reemplaza por "ahora".
@@ -686,11 +689,17 @@ el simulador (salvo su etapa, en la migración).
    sin el código.
 4. Con el puente falso: la planta en vivo cambia cada ~3 s en otro equipo (celular); la señal pasa a ámbar y a rojo al
    cortarlo.
-5. **Próxima carga**: se elige un despacho de prueba en 2 toques; la carga que manda el puente falso aparece en "Cargas de
-   hoy" con ese remito, «elegido en la planta».
-6. **¿Qué camión es?**: una carga del puente falso sin próxima elegida y con dos despachos posibles muestra el cartel; un
-   toque la une; «Deshacer» la vuelve atrás; «No es de un despacho» la saca de "Sin remito".
-7. Una carga con un solo despacho posible se une sola «por hora y m³» y se puede «Cambiar».
+   **No hay "despacho de prueba"** (revisión del 17/12, H5): la lista para unir no muestra despachos de prueba. Se prueba
+   **fuera de horario** con despachos reales del día, sabiendo que la carga del puente falso queda unida a uno de verdad
+   hasta que se borra con `scripts/puente-falso.mjs --limpiar` (todo lo del puente falso queda marcado: `created_by`
+   «Puente falso», la nota y los eventos con pedido `falso-…`). Por defecto el puente falso manda 0,7 m³, que no coincide
+   con ningún despacho, para que el automático no lo una solo.
+5. **Próxima carga**: se elige un despacho real del día en 2 toques; la carga que manda el puente falso aparece en "Cargas
+   de hoy" con ese remito, «elegido en la planta». Después, «Cambiar» o «Deshacer» y `--limpiar`.
+6. **¿Qué camión es?**: una carga del puente falso sin próxima elegida muestra el cartel; un toque la une; «Deshacer» la
+   vuelve atrás (si fue un «Cambiar», al despacho de antes); «No es de un despacho» la saca de "Sin remito".
+7. Con `--m3` igual al de un único despacho del día, la carga se une sola «por hora y m³» y se puede «Cambiar» (y después
+   `--limpiar`).
 8. La Entrega del despacho, Fórmulas y `/api/carga/enviar` se comportan igual que en `main` (con el simulador apagado,
    Despachar no manda órdenes a ninguna cola).
 
@@ -703,7 +712,9 @@ Antes: Bautista corre la migración y se publica con el puesto en A y `lee_repor
 - **P2.** Durante 30 min, en la red **solo** hay pedidos a `ILRReadValues.exe` (DevTools › Network de la pestaña del
   puente). Con `lee_reportes` apagada, **ningún** `writeVal.exe`.
 - **P3.** El plantista elige «Próxima carga» en `/carga` (en la misma PC), carga en Indumix como siempre, y en `/carga`
-  desde el celular se ve el contador subir y la carga con su N° y su remito en menos de 10 s.
+  desde el celular se ve el contador subir y la carga con su N° y su remito en menos de 10 s. **Probar la «Próxima carga»
+  con la planta recién después de P5** (revisión del 17/12, M10): hasta confirmar si el contador sube al arrancar o al
+  terminar, la «Próxima carga» se puede consumir en la carga equivocada.
 - **P4.** Una carga sin elegir antes: aparece «¿Qué camión es?» y el plantista la resuelve en 1–2 toques.
 - **P5.** Diagnóstico de una carga enviado al sistema: queda resuelto `CONTADOR_SUBE_AL`, la variable de «TIEMPO DE
   CARGA», «EN CICLO», el reloj, los nombres de `Reporte_WEB`, el orden de los lugares y si REPORTE escribe

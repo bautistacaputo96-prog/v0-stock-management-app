@@ -1084,4 +1084,4 @@ Spec: [`../specs/2026-12-17-puente-lectura-pestana.md`](../specs/2026-12-17-puen
 
 **Pendiente:** pregunta 19.1 (el interruptor de funciones nuevas para el plantista: sin cambios hasta que responda Bautista); confirmar en la planta P1–P10 (origen de la pestaña, CSP, contador, nombres de `Reporte_WEB`, Worker en segundo plano); leer las recetas de Indumix.
 
-**Pruebas:** `npm run test:carga` (76: las 40 de antes + 36 del puente en `lib/__tests__/carga-puente.test.mjs`).
+**Pruebas:** `npm run test:carga` (85: las 40 de antes + 45 del puente en `lib/__tests__/carga-puente.test.mjs`, con los arreglos de la revisión del 17/12).

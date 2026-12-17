@@ -86,10 +86,13 @@ export function renglonDespacho(d: Pick<DespachoLista, "created_at" | "remito" |
   return [hhmmAR(d.created_at), `${d.remito_tipo || "R"} ${d.remito || "s/n"}`, d.patente || "sin camión", d.obra || "—", `${m3txt(d.m3)} m³`].join(" · ")
 }
 
-/** Las cargas que esperan "¿Qué camión es?": de hoy, de la planta real, sin despacho y sin la marca. La más vieja primero. */
+/**
+ * Las cargas que esperan "¿Qué camión es?": de hoy, de la planta real, con hora (las vistas tarde, sin hora, no: H3),
+ * sin despacho y sin la marca. La más vieja primero.
+ */
 export function cargasSinDespacho<T extends { origen: string; simulada: boolean; estado: string; dispatch_id: string | null; resolucion?: { modo?: string } | null; contador_planta: number | null; created_at: string; fin_at?: string | null; inicio_at?: string | null }>(cargas: T[], ahora: number): T[] {
   return cargas
-    .filter((c) => c.origen === "indumix" && !c.simulada && c.estado === "leida" && !c.dispatch_id && c.resolucion?.modo !== "sin_despacho" && esDeHoy(c, ahora))
+    .filter((c) => c.origen === "indumix" && !c.simulada && c.estado === "leida" && !c.dispatch_id && c.resolucion?.modo !== "sin_despacho" && !!(c.inicio_at || c.fin_at) && esDeHoy(c, ahora))
     .sort((a, b) => (a.inicio_at || a.fin_at || a.created_at).localeCompare(b.inicio_at || b.fin_at || b.created_at))
 }
 
@@ -100,3 +103,8 @@ export function camposDeDespacho(d: { id: string; remito: string | null; remito_
 
 /** Al desunir: todo a nulo. */
 export const SIN_DESPACHO = { dispatch_id: null, remito: null, remito_tipo: null, mixer_id: null, formula_id: null, pedido_id: null }
+
+/** «Deshacer» de una unión (M7): si antes tenía otro despacho («Cambiar»), vuelve a ese; si no, la deja sin despacho. */
+export function deshacerUnion(anterior: string | null | undefined): { accion: "unir"; dispatch_id: string } | { accion: "desunir" } {
+  return anterior ? { accion: "unir", dispatch_id: anterior } : { accion: "desunir" }
+}

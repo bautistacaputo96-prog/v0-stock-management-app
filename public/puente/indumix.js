@@ -161,6 +161,10 @@
         if (c - desde === 1) {
           if (subeAl === "fin") { ev.push({ tipo: "carga_terminada", contador: c, at: ahora, datos: seleccion(v) }); m.abierta = null }
           else { ev.push({ tipo: "carga_nueva", contador: c, at: ahora, datos: seleccion(v) }); m.abierta = nuevaAbierta(c, ahora, naPrevio, tiempoPrevio) }
+        } else if (c - desde > 10) {
+          // Un salto grande no es "el puente estuvo cerrado un rato": un solo aviso, sin inventar cargas
+          ev.push({ tipo: "contador_salto", contador: c, at: ahora, datos: { de: desde, a: c } })
+          m.abierta = null
         } else {
           // El puente estuvo cerrado: un evento por número, sin horas (el reporte las completa)
           for (var n = desde + 1; n <= c; n++) ev.push({ tipo: "visto_tarde", contador: n, at: null, datos: n === c ? seleccion(v) : {} })
@@ -219,9 +223,11 @@
 
   // ── Cola sin internet (11) ──
 
-  var DESCARTABLES = ["proceso", "pb_inicio", "pb_parada", "puente_arranco"]
+  var DESCARTABLES = ["proceso", "pb_inicio", "pb_parada", "puente_arranco", "contador_salto"]
+  // Si con eso no alcanza, en este orden: las vistas tarde (sin hora), los fines y al final las demás. Los reportes, nunca.
+  var ORDEN_DESCARTE = [DESCARTABLES, ["visto_tarde"], ["fin_sospechado"], null]
 
-  /** Agrega a la cola (sin repetir id). Con el tope (300 o 1 MB) descarta primero los proceso/pb_* más viejos; las cargas y los reportes, nunca. */
+  /** Agrega a la cola (sin repetir id) sin pasar el tope (300 o 1 MB): descarta primero los proceso/pb_* más viejos, después las vistas tarde y los fines; los reportes, nunca. */
   function encolar(cola, item, lim) {
     var max = (lim && lim.max) || COLA_MAX, maxBytes = (lim && lim.bytes) || COLA_MAX_BYTES
     var c = cola.slice()
@@ -230,7 +236,8 @@
     var descartados = 0
     while (c.length > max || JSON.stringify(c).length > maxBytes) {
       var j = -1
-      for (var x = 0; x < c.length; x++) if (c[x].clase === "evento" && DESCARTABLES.indexOf(c[x].tipo) >= 0) { j = x; break }
+      for (var o = 0; o < ORDEN_DESCARTE.length && j < 0; o++)
+        for (var x = 0; x < c.length; x++) if (c[x].clase === "evento" && (ORDEN_DESCARTE[o] === null || ORDEN_DESCARTE[o].indexOf(c[x].tipo) >= 0)) { j = x; break }
       if (j < 0) break
       c.splice(j, 1)
       descartados++
@@ -402,7 +409,7 @@
 
   function tratarCorte(status, retry) {
     var d = decidir(status, null)
-    if (d === "frena") S.frenado = true
+    if (d === "frena") { S.frenado = true; S.reintentoFrenado = Date.now() + 5 * 60000 }
     else if (d === "pausa") { S.pausado = true; S.esperaHasta = Date.now() + 60000 }
     else if (d === "espera") S.esperaHasta = Date.now() + Math.max(2, retry || 5) * 1000
     else if (d === "reintenta") {
@@ -413,8 +420,8 @@
     return d
   }
 
-  function bajarConfig() {
-    if (!S.codigo || S.frenado) return Promise.resolve()
+  function bajarConfig(forzar) {
+    if (!S.codigo || (S.frenado && !forzar)) return Promise.resolve()
     return alSistema("/api/carga/puente/config", "GET", null).then(function (r) {
       if (r.status === 200 && r.json && Array.isArray(r.json.variables_estado)) {
         var j = r.json
@@ -423,6 +430,7 @@
         j.intervalo_ms = Math.max(2000, Math.min(5000, Number(j.intervalo_ms) || 3000))
         var cambioIntervalo = !S.config || S.config.intervalo_ms !== j.intervalo_ms
         S.config = j
+        S.frenado = null
         S.pausado = false
         S.sinInternetDesde = null
         if (cambioIntervalo) arrancarMetronomo()
@@ -451,6 +459,8 @@
 
   // ── Un tic del metrónomo ──
   function tic() {
+    // Con el código rechazado igual se vuelve a probar cada ~5 min (un rechazo pudo ser un problema pasajero del sistema)
+    if (S.frenado && !S.ocupado && S.codigo && Date.now() >= (S.reintentoFrenado || 0)) { S.reintentoFrenado = Date.now() + 5 * 60000; void bajarConfig(true) }
     if (S.ocupado || S.otro || !S.codigo || S.frenado) { pintar(); return }
     if (!S.config) { if (Date.now() >= S.esperaHasta) void bajarConfig(); return }
     S.ocupado = true
@@ -549,7 +559,9 @@
     var escrituras = 0
     var original = null
     var vars = [NE_REPORTE].concat(cfg.variables_reporte)
-    var pedir = function (url, op) { escrituras++; if (escrituras > 11) throw new Error("tope de escrituras"); return fetch(url, op) }
+    // Tope de 11 escrituras por pasada CONTANDO la que restaura: los lugares usan como mucho 10 y la última es la restauración
+    var pedir = function (url, op) { if (escrituras >= 10) throw new Error("tope de escrituras"); escrituras++; return fetch(url, op) }
+    var pedirRestaurar = function (url, op) { if (escrituras >= 11) throw new Error("tope de escrituras"); escrituras++; return fetch(url, op) }
     var leerLugar = function (n, intento) {
       return Promise.resolve(escribirNeReporte(n, pedir, ORIGEN)).then(function () { return espera(700) })
         .then(function () { return leerIndumix(vars) }).then(function (a) { return leerIndumix(vars).then(function (b) { return [a, b] }) })
@@ -564,6 +576,8 @@
     }
     return leerIndumix([NE_REPORTE]).then(function (v) {
       original = entero(v[NE_REPORTE])
+      // Si no se sabe qué lugar tenía (no es un entero de 1 a 10), no se escribe NADA: no se podría dejar como estaba
+      if (original == null || original < 1 || original > 10) throw new Error("neReporte original desconocido")
       var n = 1
       var seguir = function () {
         if (n > lugares) return Promise.resolve()
@@ -588,7 +602,7 @@
       S.ultimaPasada = Date.now() + 4 * 60000 // alguien está usando REPORTE: se vuelve a probar en 5 min
     }).then(function () {
       // Siempre se vuelve a dejar el valor que tenía
-      if (original != null && original >= 1 && original <= 10 && escrituras > 0) return Promise.resolve(escribirNeReporte(original, function (u, o) { return fetch(u, o) }, ORIGEN)).catch(function () { /* nada */ })
+      if (original != null && original >= 1 && original <= 10 && escrituras > 0) return Promise.resolve().then(function () { return escribirNeReporte(original, pedirRestaurar, ORIGEN) }).catch(function () { /* nada */ })
     })
   }
 

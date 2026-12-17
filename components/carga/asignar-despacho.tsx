@@ -14,6 +14,7 @@ import { Buscador, coincide } from "@/components/despacho/buscador"
 import { cn } from "@/lib/utils"
 import { Btn, Tag, hhmm, m3t } from "./comun"
 import type { CargaFila } from "./usar-datos-carga"
+import { deshacerUnion } from "@/lib/carga/asignar"
 
 export type DespachoParaUnir = {
   id: string; created_at: string; remito: string | null; remito_tipo: string | null; patente: string | null; obra: string | null; cliente: string | null
@@ -112,17 +113,20 @@ export function ProximaCarga({ puestoId, proxima, puedeCargar, onCambio }: { pue
 /** Unir una carga con un despacho, con «Deshacer» durante 10 s. */
 export function usarUnir(onCambio: () => void) {
   const { toast } = useToast()
-  const deshacer = useCallback(async (cargaId: string) => {
-    const r = await post(`/api/carga/${cargaId}`, { accion: "desunir" })
+  const deshacer = useCallback(async (cargaId: string, anterior: string | null = null, desde: "planta" | "auditoria" = "planta") => {
+    // M7: el «Deshacer» de un «Cambiar» vuelve al despacho de antes
+    const d = deshacerUnion(anterior)
+    const r = await post(`/api/carga/${cargaId}`, d.accion === "unir" ? { accion: "unir", dispatch_id: d.dispatch_id, desde } : { accion: "desunir" })
     toast({ title: r.ok ? "Unión deshecha" : "No se pudo deshacer", description: r.ok ? undefined : r.error })
     onCambio()
   }, [toast, onCambio])
-  const unir = useCallback(async (k: { id: string; contador_planta: number | null }, d: DespachoParaUnir, desde: "planta" | "auditoria" = "planta") => {
+  const unir = useCallback(async (k: { id: string; contador_planta: number | null; dispatch_id?: string | null }, d: DespachoParaUnir, desde: "planta" | "auditoria" = "planta") => {
+    const anterior = k.dispatch_id ?? null
     const r = await post(`/api/carga/${k.id}`, { accion: "unir", dispatch_id: d.id, desde })
     if (!r.ok) { toast({ title: "No se pudo unir", description: r.error }); return false }
     toast({
       title: `Carga N° ${k.contador_planta ?? "—"} unida a ${d.remito_tipo || "R"} ${d.remito || ""}`, description: `${d.patente || ""} · ${d.obra || ""}`,
-      action: <ToastAction altText="Deshacer" onClick={() => void deshacer(k.id)}>Deshacer</ToastAction>, duration: 10000,
+      action: <ToastAction altText="Deshacer" onClick={() => void deshacer(k.id, anterior, desde)}>Deshacer</ToastAction>, duration: 10000,
     })
     onCambio()
     return true
@@ -180,7 +184,7 @@ export function QueCamion({ puestoId, cargas, puedeCargar, onCambio }: { puestoI
 }
 
 /** "Cambiar" (Cargas de hoy) y "Unir con un despacho" (auditoría): la misma lista en un diálogo. */
-export function UnirDialog({ puestoId, carga, desde, onCerrar, onCambio }: { puestoId: string; carga: { id: string; contador_planta: number | null }; desde: "planta" | "auditoria"; onCerrar: () => void; onCambio: () => void }) {
+export function UnirDialog({ puestoId, carga, desde, onCerrar, onCambio }: { puestoId: string; carga: { id: string; contador_planta: number | null; dispatch_id?: string | null }; desde: "planta" | "auditoria"; onCerrar: () => void; onCambio: () => void }) {
   const { unir } = usarUnir(onCambio)
   const [ocupado, setOcupado] = useState(false)
   return (

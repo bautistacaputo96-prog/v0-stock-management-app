@@ -212,7 +212,7 @@ function valoresValidos(x: unknown, permitidas: Set<string> | null, largo: numbe
 
 export const TIPOS_EVENTO = [
   "carga_nueva", "carga_terminada", "visto_tarde", "fin_sospechado", "contador_reinicio", "proceso", "pb_inicio", "pb_parada",
-  "reloj_reinicio", "puente_arranco",
+  "reloj_reinicio", "puente_arranco", "contador_salto",
 ] as const
 export type TipoEvento = (typeof TIPOS_EVENTO)[number]
 export const EVENTOS_DE_CARGA: TipoEvento[] = ["carga_nueva", "carga_terminada", "visto_tarde", "fin_sospechado"]

@@ -3,9 +3,13 @@
 // puente de la PC de la planta. Sirve para probar las pantallas de /carga sin la planta (spec 2026-12-17, D18 y 17.1).
 //
 // OJO: escribe de verdad en la base que use el sistema al que apunta (el puesto "Canning · Indumix": su estado en vivo,
-// cargas con origen 'indumix' creadas por "Puente Indumix", eventos y alertas). No toca Indumix, el despacho ni el stock.
-// Usalo contra un preview, sabiendo qué base usa ese preview, y borrá después lo que haya creado si hace falta.
-// Sin --si no manda nada: solo muestra qué mandaría.
+// cargas con origen 'indumix', eventos y alertas). No toca Indumix, el despacho ni el stock.
+// - Probalo FUERA DE HORARIO de planta: pisa el estado en vivo del puesto real mientras corre.
+// - Todo lo que crea queda MARCADO: las cargas con created_by "Puente falso" y la nota "Puente falso (…)", los eventos
+//   con pedido "falso-…" (el servidor lo reconoce por la instancia "falso…"). Después se borra con --limpiar.
+// - Por defecto cada carga es de 0,7 m³, que no coincide con ningún despacho real: el emparejador automático no la une
+//   sola a un despacho de verdad. La «Próxima carga» la elegís vos en /carga.
+// Sin --si no manda (ni borra) nada: solo muestra qué haría.
 //
 // Uso:
 //   PUENTE_CODIGO='rbp1.<puesto>.<secreto>' node scripts/puente-falso.mjs --base https://<preview> --si
@@ -14,15 +18,19 @@
 //   --cada S           segundos entre envíos (por defecto 3)
 //   --reposo S         segundos libre entre cargas (por defecto 40)
 //   --ciclo S          segundos por ciclo (por defecto 20; la planta real tarda ~110)
-//   --m3 N             m³ de cada carga (por defecto 8, en ciclos de 2)
+//   --m3 N             m³ de cada carga (por defecto 0,7: no coincide con despachos reales)
 //   --cargas N         cuántas cargas hace y termina (por defecto 3)
 //   --cortar S         deja de mandar a los S segundos (para ver la señal ámbar y roja)
 //   --indumix-caido    manda "Indumix no responde"
 //   --contador-al fin  el contador sube al terminar (por defecto, al arrancar)
-//   --si               mandar de verdad
+//   --si               mandar (o borrar) de verdad
+//   --limpiar          lista lo que creó el puente falso (cargas, eventos y alertas) y, con --si, lo borra. Usa la
+//                      base directo: PGCONN = POSTGRES_URL_NON_POOLING de .env.rebucret (sin imprimirla), como
+//                      scripts/probar-seguridad-rls.mjs. No necesita el código del puesto.
 // Si el preview está protegido: PUENTE_BYPASS=<token de "Protection Bypass" de Vercel> (va en x-vercel-protection-bypass).
 // El código del puesto va por variable de entorno (no queda en el historial de la consola) o con --codigo.
 import { randomBytes } from "node:crypto"
+import pg from "pg"
 
 const arg = (k, def = null) => { const i = process.argv.indexOf(k); return i > 0 && process.argv[i + 1] && !process.argv[i + 1].startsWith("--") ? process.argv[i + 1] : def }
 const flag = (k) => process.argv.includes(k)
@@ -32,13 +40,52 @@ const CODIGO = arg("--codigo", process.env.PUENTE_CODIGO || "")
 const CADA = Number(arg("--cada", 3)) * 1000
 const REPOSO = Number(arg("--reposo", 40)) * 1000
 const CICLO = Number(arg("--ciclo", 20)) * 1000
-const M3 = Number(arg("--m3", 8))
+const M3 = Number(arg("--m3", 0.7))
 const CARGAS = Number(arg("--cargas", 3))
 const CORTAR = arg("--cortar") ? Number(arg("--cortar")) * 1000 : null
 const CAIDO = flag("--indumix-caido")
 const SUBE_AL = arg("--contador-al", "inicio") === "fin" ? "fin" : "inicio"
 const SI = flag("--si")
 const ORIGEN = "http://192.168.0.10"
+// Las mismas marcas que lib/carga/emparejar-servidor.ts (USUARIO_FALSO, NOTA_FALSO, PREFIJO_FALSO)
+const USUARIO_FALSO = "Puente falso"
+const NOTA_FALSO = "Puente falso (scripts/puente-falso.mjs): prueba, se borra con --limpiar"
+const PREFIJO_FALSO = "falso-"
+
+if (flag("--limpiar")) {
+  await limpiar()
+  process.exit(0)
+}
+
+/** Lista (y con --si borra) SOLO lo que creó el puente falso. Todo en una transacción. */
+async function limpiar() {
+  if (!process.env.PGCONN) { console.error("Falta PGCONN (POSTGRES_URL_NON_POOLING de .env.rebucret)."); process.exit(1) }
+  const cli = new pg.Client({ connectionString: process.env.PGCONN.replace(/[?&]sslmode=[^&]*/, ""), ssl: { rejectUnauthorized: false } })
+  await cli.connect()
+  try {
+    await cli.query("BEGIN")
+    const cargas = (await cli.query("SELECT id, contador_planta, created_at, dispatch_id FROM public.cargas WHERE created_by = $1 OR nota = $2 ORDER BY created_at", [USUARIO_FALSO, NOTA_FALSO])).rows
+    const ids = cargas.map((c) => c.id)
+    const eventos = (await cli.query("SELECT count(*)::int AS n FROM public.cargas_eventos WHERE pedido LIKE $1 OR carga_id = ANY($2::uuid[])", [PREFIJO_FALSO + "%", ids])).rows[0].n
+    const alertas = (await cli.query("SELECT count(*)::int AS n FROM public.alertas_carga WHERE carga_id = ANY($1::uuid[])", [ids])).rows[0].n
+    console.log(`Cargas del puente falso: ${cargas.length}`)
+    for (const c of cargas) console.log(`  N° ${c.contador_planta ?? "—"} · ${new Date(c.created_at).toLocaleString("es-AR")}${c.dispatch_id ? " · unida a un despacho (se borra solo la carga)" : ""}`)
+    console.log(`Eventos: ${eventos} · Alertas: ${alertas}`)
+    if (!SI) { await cli.query("ROLLBACK"); console.log("Sin --si no se borró nada."); return }
+    await cli.query("DELETE FROM public.alertas_carga WHERE carga_id = ANY($1::uuid[])", [ids])
+    await cli.query("DELETE FROM public.cargas_eventos WHERE pedido LIKE $1 OR carga_id = ANY($2::uuid[])", [PREFIJO_FALSO + "%", ids])
+    await cli.query("DELETE FROM public.cargas WHERE id = ANY($1::uuid[])", [ids]) // materiales y agua extra se van en cascada
+    await cli.query("COMMIT")
+    console.log("Borrado.")
+  } catch (e) {
+    await cli.query("ROLLBACK").catch(() => {})
+    throw e
+  } finally {
+    await cli.end()
+  }
+}
+
+console.log("Puente falso: probalo FUERA DE HORARIO de planta (pisa el estado en vivo del puesto real). Al terminar: --limpiar.")
 
 if (!/^rbp1\.[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/.test(CODIGO)) {
   console.error("Falta el código del puesto (PUENTE_CODIGO o --codigo). Se genera en /carga › Recetas de la planta › Puente de la planta.")

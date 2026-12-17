@@ -85,10 +85,14 @@ export async function exigirPuente(req: Request, sb: SB, lista: string[] = orige
   if (!origen) return { ok: false, respuesta: json({ error: "Origen no permitido." }, 403) }
   const t = leerToken(req.headers.get("authorization"))
   if (!t) return { ok: false, respuesta: json({ error: "Código del puesto rechazado." }, 401, origen) }
-  const { data: fila } = await sb.from("integraciones").select("valor").eq("clave", claveIntegracion(t.puestoId)).maybeSingle()
+  // Si la base no contesta, 503 (el puente reintenta): un 401 lo frena hasta que le peguen otro código
+  const noDisponible = () => ({ ok: false as const, respuesta: json({ error: "El sistema no pudo leer la base: se reintenta." }, 503, origen, { "Retry-After": "30" }) })
+  const { data: fila, error: e1 } = await sb.from("integraciones").select("valor").eq("clave", claveIntegracion(t.puestoId)).maybeSingle()
+  if (e1) return noDisponible()
   const guardado = leerGuardado(fila?.valor)
   if (!verificarSecreto(t.secreto, guardado)) return { ok: false, respuesta: json({ error: "Código del puesto rechazado." }, 401, origen) }
-  const { data: p } = await sb.from("puestos_carga").select("id, plant_id, nombre, sistema, etapa, activo, tolerancias").eq("id", t.puestoId).maybeSingle()
+  const { data: p, error: e2 } = await sb.from("puestos_carga").select("id, plant_id, nombre, sistema, etapa, activo, tolerancias").eq("id", t.puestoId).maybeSingle()
+  if (e2) return noDisponible()
   if (!p || p.sistema !== "indumix") return { ok: false, respuesta: json({ error: "Código del puesto rechazado." }, 401, origen) }
   if (p.activo === false || p.etapa === "apagado") return { ok: false, respuesta: json({ error: "El puesto está apagado en el sistema." }, 409, origen) }
   return { ok: true, origen, puesto: p as PuestoPuente, credencial: guardado! }
