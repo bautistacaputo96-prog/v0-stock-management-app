@@ -3,6 +3,7 @@ import { respuestaError, sbServicio } from "@/lib/auth/servidor"
 import { emparejarPorHora } from "@/lib/carga/auditoria"
 import { desdeListaDia, despachosParaUnir, esDeHoy, type DespachoLista } from "@/lib/carga/asignar"
 import { cargarPuestoPorId } from "@/lib/carga/datos"
+import { programadosDeHoy } from "@/lib/carga/emparejar-servidor"
 import { error, exigirCarga } from "@/lib/carga/servidor"
 
 export const dynamic = "force-dynamic"
@@ -14,6 +15,8 @@ const num = (x: unknown) => (x == null || x === "" || !Number.isFinite(Number(x)
  * Lista de despachos para unir una carga (spec 2026-12-17, 9.6), con carga.ver. Solo lee.
  * GET ?puesto_id=&carga_id= · los despachos de la planta del día (de una carga de otro día: ±3 h de su hora), no de
  * prueba, sin carga viva, más nuevos arriba; los «posibles» del emparejador (planta + hora + m³) primero.
+ * Además (17/12), para hoy y la planta real, «Programado para hoy»: los viajes planificados sin despachar (o los pedidos
+ * con m³ pendientes sin viajes), porque en Canning el remito se carga DESPUÉS de cargar el camión.
  */
 export async function GET(req: Request) {
   try {
@@ -52,7 +55,8 @@ export async function GET(req: Request) {
     const posibles = carga && fin != null
       ? emparejarPorHora({ fin, m3: num(carga.m3) }, lista.filter((d) => !conCarga.has(d.id)).map((d) => ({ id: d.id, at: new Date(d.created_at).getTime(), m3: d.m3, formula_id: (filas.find((x) => x.id === d.id) || {}).formula_id }))).posibles
       : []
-    return NextResponse.json({ despachos: despachosParaUnir(lista, { plantId: puesto.plant_id, conCarga, posibles, desde, hasta }) })
+    const programados = hoy && puesto.sistema === "indumix" ? await programadosDeHoy(sb, puesto, ahora, carga?.id ?? null) : []
+    return NextResponse.json({ programados, despachos: despachosParaUnir(lista, { plantId: puesto.plant_id, conCarga, posibles, desde, hasta }) })
   } catch (e) {
     return respuestaError(e)
   }

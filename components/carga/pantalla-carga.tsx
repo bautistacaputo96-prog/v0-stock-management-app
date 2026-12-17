@@ -36,7 +36,7 @@ import { AlertasCarga, ResolverDialog } from "./alertas-carga"
 import { RecetasPlanta } from "./recetas-planta"
 import { usarDatosCarga, preferidoGuardado, CLAVE_PUESTO, ESTADOS_COLA, ESTADOS_PLANTA, type AlertaFila, type CargaFila } from "./usar-datos-carga"
 import { ProximaCarga, QueCamion, UnirDialog } from "./asignar-despacho"
-import { cargasSinDespacho, proximaVencida } from "@/lib/carga/asignar"
+import { cargasSinDespacho, proximaVencida, textoProgramado } from "@/lib/carga/asignar"
 import { pesosDesdeVivo } from "@/lib/carga/indumix"
 import { usarPuenteSimulado } from "./usar-puente-simulado"
 import { Buscador, coincide } from "@/components/despacho/buscador"
@@ -568,8 +568,10 @@ function PlantaReal({ ctx, cargas, vivo, puedeCargar, ahora, ancho, medio, onCam
           {!deHoy.length && <div className="py-6 text-center text-xs text-slate-500">Todavía no hay cargas leídas de Indumix hoy.</div>}
           {deHoy.map((k) => {
             const sd = k.resolucion?.modo === "sin_despacho"
+            // Lo programado elegido que espera el remito (17/12)
+            const prog = !k.dispatch_id && !sd && !!k.pedido_id
             return (
-              <div key={k.id} className={cn("d3c-card cursor-pointer rounded-md border border-r-[3px] border-slate-200 bg-slate-50 px-2 py-1 text-xs leading-tight", k.dispatch_id ? "border-r-violet-700" : sd ? "border-r-slate-400" : "border-r-amber-500")} onClick={() => onReporte(k)}>
+              <div key={k.id} className={cn("d3c-card cursor-pointer rounded-md border border-r-[3px] border-slate-200 bg-slate-50 px-2 py-1 text-xs leading-tight", k.dispatch_id ? "border-r-violet-700" : sd ? "border-r-slate-400" : prog ? "border-r-blue-600" : "border-r-amber-500")} onClick={() => onReporte(k)}>
                 <div className="flex items-center gap-1 text-[11px] text-slate-500">
                   <span className="tabular-nums">{hhmm(k.fin_at || k.inicio_at)}</span><span>· N° {k.contador_planta ?? "—"}</span><span>· receta {k.receta_numero ?? "—"}</span>
                   <span className="flex-1" /><span className="tabular-nums text-foreground">{m3t(k.m3 || null)} m³</span>
@@ -579,9 +581,15 @@ function PlantaReal({ ctx, cargas, vivo, puedeCargar, ahora, ancho, medio, onCam
                     <span className="min-w-0 flex-1 truncate">{k.remito_tipo || "R"} {k.remito} · {k.mixers?.license_plate || "—"}{k.despacho?.obra ? ` · ${k.despacho.obra}` : ""}</span>
                     {puedeCargar && <button className="shrink-0 text-[11px] text-blue-800 underline" onClick={(ev) => { ev.stopPropagation(); setCambiar(k) }}>Cambiar</button>}
                   </div>
+                ) : prog ? (
+                  <div className="mt-0.5 flex items-center gap-1">
+                    <span className="min-w-0 flex-1 truncate">{textoProgramado({ obra: k.programado?.obra || null, n: k.programado?.viaje_n ?? null, m3: k.m3 || null, patente: k.mixers?.license_plate || null })}</span>
+                    {puedeCargar && <button className="shrink-0 text-[11px] text-blue-800 underline" onClick={(ev) => { ev.stopPropagation(); setCambiar(k) }}>Cambiar</button>}
+                  </div>
                 ) : sd ? <div className="mt-0.5"><Tag tono="slate">No es de un despacho</Tag>{k.resolucion?.motivo ? <span className="ml-1 text-[11px] text-slate-500">{k.resolucion.motivo}</span> : null}</div>
                   : <div className="mt-0.5"><Tag tono="warn">Sin despacho</Tag></div>}
                 {k.dispatch_id && union(k) && <div className="text-[11px] text-slate-500">{union(k)}{k.hora_estimada ? " · hora estimada" : ""}</div>}
+                {prog && <div className="text-[11px] text-slate-500">Programado elegido en la planta · espera el remito</div>}
               </div>
             )
           })}

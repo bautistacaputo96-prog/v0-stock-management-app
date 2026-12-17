@@ -70,7 +70,7 @@ export type FilaAuditoria = {
   cargas: CargaAuditoria[]
   extras: { litros: number; at: string; despues_de_terminar: boolean; usuario: string | null }[]
   salida_gps: string | null
-  union: "por id" | "por remito (Observación)" | "por camión y hora" | "por hora y m³" | "elegido en la planta" | "a mano" | "sin despacho" | null
+  union: "por id" | "por remito (Observación)" | "por camión y hora" | "por hora y m³" | "elegido en la planta" | "por el programado" | "a mano" | "sin despacho" | null
 }
 
 export type Bandera = "sinRemito" | "sinCarga" | "difVol" | "desv" | "receta" | "aguaDist" | "aguaExtra" | "indumix" | "parada" | "simulada" | "noDespacho"

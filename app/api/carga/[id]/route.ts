@@ -7,7 +7,7 @@ import { contextoServidor, error, exigirCarga, horaPuente, registrarEvento, yaPr
 import { SALIDAS, grupoDeSalida, type Salida } from "@/lib/carga/tipos"
 import { puedeCon, type Accion } from "@/lib/permisos"
 import { UNION, accionParaUnir } from "@/lib/carga/asignar"
-import { desunirCarga, marcarSinDespacho, unirCarga } from "@/lib/carga/emparejar-servidor"
+import { asignarProgramado, desunirCarga, marcarSinDespacho, unirCarga } from "@/lib/carga/emparejar-servidor"
 
 export const dynamic = "force-dynamic"
 
@@ -33,6 +33,8 @@ export const dynamic = "force-dynamic"
  * - unir / desunir / sin_despacho   planta real (spec 2026-12-17, 9.6.b y c): a qué despacho corresponde una carga
  *                          leída de Indumix. carga.cargar para las de hoy, carga.editar para las de días anteriores.
  *                          Escribe solo en la carga (y su alerta): nunca en Indumix, el despacho ni el stock.
+ * - programado             (17/12) lo programado de hoy que todavía no tiene remito: {viaje_id} o {pedido_id}. La
+ *                          carga se une sola al remito de ese pedido cuando se carga. Mismos permisos que unir.
  *
  * MODO SIMULADO: nunca se toca el despacho real ni el stock (lib/carga/cierre.ts). Queda escrito qué se haría.
  */
@@ -45,7 +47,7 @@ const PERMISO: Record<string, Accion> = {
   muestra: "cargar",
   revisar: "editar",
   // la de días anteriores pide además carga.editar (se controla con la carga cargada)
-  unir: "cargar", desunir: "cargar", sin_despacho: "cargar",
+  unir: "cargar", desunir: "cargar", sin_despacho: "cargar", programado: "cargar",
 }
 /** Los botones de la planta (suspender, reanudar, bocina) piden cargar; el resto de los eventos los sube el puente. */
 const permisoDe = (accion: string, tipo: unknown): Accion =>
@@ -72,19 +74,21 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     let carga = c as any
     const puesto = await cargarPuestoPorId(sb, carga.puesto_id)
     if (!puesto) return error("El puesto de carga no existe.", 404)
-    if (["unir", "desunir", "sin_despacho"].includes(accion)) {
+    if (["unir", "desunir", "sin_despacho", "programado"].includes(accion)) {
       if (accionParaUnir(carga, Date.now()) === "editar" && !puedeCon(r.sesion.usuario, "carga", "editar"))
         return error("Las cargas de días anteriores las une quien tiene Carga · editar.", 403)
       const ahora = Date.now()
       const x = accion === "unir"
         ? await unirCarga(sb, { puesto, carga, dispatchId: String(body?.dispatch_id || ""), usuario: r.usuario, union: body?.desde === "auditoria" ? UNION.mano : UNION.planta, ahora })
         : accion === "desunir" ? await desunirCarga(sb, { puesto, carga, usuario: r.usuario, ahora })
+        : accion === "programado" ? await asignarProgramado(sb, { puesto, carga, viajeId: body?.viaje_id ? String(body.viaje_id) : null, pedidoId: body?.pedido_id ? String(body.pedido_id) : null, usuario: r.usuario, ahora })
         : await marcarSinDespacho(sb, { puesto, carga, motivo: String(body?.motivo || ""), usuario: r.usuario, ahora })
       if (!x.ok) return error(x.error, x.status)
       await registrarActividad({
         usuario: r.usuario, action: "editar", entity: "carga", entityId: carga.id, reference: carga.contador_planta ? `Carga N° ${carga.contador_planta}` : null,
         details: accion === "unir" ? { "Unió la carga al despacho": String(body?.dispatch_id || ""), Antes: carga.dispatch_id || "sin despacho" }
-          : accion === "desunir" ? { "Deshizo la unión de la carga": carga.remito || (carga.resolucion?.modo === "sin_despacho" ? "No es de un despacho" : "—") }
+          : accion === "desunir" ? { "Deshizo la unión de la carga": carga.remito || (carga.resolucion?.modo === "sin_despacho" ? "No es de un despacho" : carga.pedido_id ? "Programado (sin remito)" : "—") }
+          : accion === "programado" ? { "Eligió lo programado (sin remito todavía)": body?.viaje_id ? `Viaje ${String(body.viaje_id)}` : `Pedido ${String(body?.pedido_id || "")}` }
           : { "No es de un despacho": String(body?.motivo || "") || "sin motivo" },
       })
       return NextResponse.json({ ok: true })
