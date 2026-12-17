@@ -14,7 +14,8 @@
  */
 import { desvio, emparejar, emparejarPorHora, type Candidato } from "@/lib/carga/auditoria"
 import { PEDIDO_ANTES_MS, UNION, avisoProgramado, camposDeDespacho, esDeHoy, m3Pendiente, programadoElegible, programadosParaElegir, proximaVencida, rangoDiaAR, SIN_DESPACHO, unirPorPedido, type ProgramadoLista } from "@/lib/carga/asignar"
-import { EVENTOS_DE_CARGA, EVENTOS_QUE_CREAN, diaAR, horaCorregida, reporteDesdeIndumix, textoPlanta, type CuerpoReporte, type EventoPuente } from "@/lib/carga/indumix"
+import { CAMPOS_RECETA, EVENTOS_DE_CARGA, EVENTOS_QUE_CREAN, diaAR, horaCorregida, reporteDesdeIndumix, textoCambioReceta, textoPlanta, type CambioReceta, type CuerpoReporte, type EventoPuente } from "@/lib/carga/indumix"
+import { notificar, type ResultadoNotificar } from "@/lib/avisos-servidor"
 import { horaEstimada, segundosPlc } from "@/lib/carga/reloj"
 import { SALIDAS, grupoDeSalida, normalizarPatente, type ReportePlanta, type Salida } from "@/lib/carga/tipos"
 
@@ -35,6 +36,8 @@ export const NOTA_FALSO = "Puente falso (scripts/puente-falso.mjs): prueba, se b
 export const PREFIJO_FALSO = "falso-"
 /** Tope de cargas nuevas por hora y puesto (M5): más que eso no es una planta de verdad */
 export const TOPE_CARGAS_HORA = 30
+/** A quién le llega el aviso en el sistema (campanita) cuando alguien cambia una receta en Indumix (17/12). */
+export const AVISO_RECETA_EDITADA = ["Juan Oreguy", "Felipe Calvo"]
 const NO_VIVAS = ["cancelada", "anulada"]
 const esChoqueDespacho = (e: { code?: string; message?: string } | null | undefined) => !!e && e.code === "23505" && /cargas_despacho_principal_key/.test(e.message || "")
 const esDuplicado = (e: { code?: string } | null | undefined) => !!e && e.code === "23505"
@@ -522,6 +525,7 @@ export async function procesarEventosEstado(sb: SB, puesto: PuestoMin, eventos: 
     }
     const nuevo = await registrarEventoSb(sb, { carga_id: null, puesto_id: puesto.id, tipo: ev.tipo, at: at || new Date(o.ahora).toISOString(), detalle, usuario, pedido })
     if (!nuevo) { resultado[ev.id] = "duplicado"; continue }
+    if (ev.tipo === "receta_editada" && !falso) await avisarRecetaEditada(sb, puesto, ev, at || new Date(o.ahora).toISOString())
     if (deCarga) {
       try {
         const r = await procesarEventoCarga(sb, puesto, ev, at, o.ahora, { falso })
@@ -534,6 +538,41 @@ export async function procesarEventosEstado(sb: SB, puesto: PuestoMin, eventos: 
     resultado[ev.id] = "ok"
   }
   return resultado
+}
+
+/**
+ * Aviso en el sistema (campanita) por una receta cambiada en Indumix: a AVISO_RECETA_EDITADA. Nunca frena el puente:
+ * si falla (o falta la tabla de avisos), se anota en el log y sigue.
+ */
+export async function avisarRecetaEditada(sb: SB, puesto: PuestoMin, ev: EventoPuente, at: string): Promise<ResultadoNotificar | null> {
+  try {
+    const d = ev.datos || {}
+    const cambios = (Array.isArray(d.cambios) ? d.cambios : []) as CambioReceta[]
+    // Lo que dice Indumix de cada salida («CP 40»), del mapa vigente del puesto; si no se puede leer, sin eso
+    const nombres: Record<string, string> = {}
+    try {
+      const { data } = await sb.from("puesto_salidas").select("salida, nombre_planta").eq("puesto_id", puesto.id).is("vigente_hasta", null)
+      for (const s of (data || []) as { salida: string; nombre_planta: string | null }[]) if (s.nombre_planta) nombres[s.salida] = s.nombre_planta
+    } catch { /* sin nombres de la planta */ }
+    const nombrePlanta = (campo: string) => {
+      const sal = (CAMPOS_RECETA as Record<string, { salida: string | null } | undefined>)[campo]?.salida
+      return sal ? nombres[sal] || null : null
+    }
+    const receta = d.receta ?? "?"
+    const nombre = typeof d.nombre === "string" && d.nombre.trim() ? ` «${d.nombre.trim()}»` : ""
+    const partes = cambios.map((c) => textoCambioReceta(c, nombrePlanta(c.campo)))
+    partes.push(hhmmAR(at), "en la PC de la planta")
+    return await notificar(sb, AVISO_RECETA_EDITADA, {
+      tipo: "receta_editada",
+      titulo: `Cambio en la receta ${receta}${nombre} de Indumix`,
+      texto: partes.join(" · "),
+      link: "/carga?pestana=recetas",
+      datos: { puesto_id: puesto.id, receta: d.receta ?? null, estado: d.estado ?? null, evento: ev.id, at },
+    })
+  } catch (e) {
+    console.warn("[carga] no se pudo avisar la receta editada:", (e as Error)?.message || e)
+    return null
+  }
 }
 
 // ───────────────────────────── 9.3 · Reporte ─────────────────────────────
