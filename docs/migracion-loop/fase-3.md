@@ -179,7 +179,7 @@ Los remitos del día de la planta, el último arriba. Incluye los manuales y los
 - Si se suelta fuera de un camión, no pasa nada.
 
 ### 4.4 Camión que no figura libre
-Si el camión elegido figura en viaje, en obra o volviendo, se pregunta: "AF431GU figura **en obra** (GPS, hace 1 h 07). ¿Despachar igual?".
+Si el camión elegido figura en viaje, en obra o volviendo, se pregunta: "AA202BB figura **en obra** (GPS, hace 1 h 07). ¿Despachar igual?".
 - Se puede, porque el estado puede estar mal: por ejemplo, volvió sin señal.
 - Al despachar queda en ruta, como siempre.
 - En **Taller** no deja: primero hay que tocar "Disponible".
@@ -194,7 +194,7 @@ Encabezado del pedido:
 | Campo | Cómo viene | Regla |
 |---|---|---|
 | **Viaje** | El elegido ("Viaje 3/4 · 8 m³ · cargar 08:50") | Se puede cambiar por otro pendiente. Al despachar se vuelve a buscar por número, como en la fase 2 ("El viaje 3 ya no está pendiente · se despacha como viaje 4") |
-| **Camión*** | El tocado o el sugerido | Lista de los 5, con el estado al lado ("AF431GU · en obra") |
+| **Camión*** | El tocado o el sugerido | Lista de los 5, con el estado al lado ("AA202BB · en obra") |
 | **Chofer*** | El último de ese camión hoy | Obligatorio si hay choferes cargados (como hoy). Si se cambia el camión, se propone el chofer del nuevo, salvo que se haya elegido a mano |
 | **m³ este camión*** | Los del viaje, o lo que falta si es menos | > 0 y ≤ falta + 0,5 (como hoy) |
 | **Remito*** | Tipeado del talonario, con el siguiente de la serie que se usó por última vez en la planta (**ver 13.1**) | La base frena el repetido **en la misma planta**. Avisa si salta mucho o tiene dígitos de más (13.1) |
@@ -696,7 +696,7 @@ Es una tabla de 5 columnas, con los mismos permisos que `viajes`.
 ### 14.11 Camión que espera en la planta con el remito hecho (Bautista, 20/10/2026) — manda sobre 3.2, 13.7 y lo anterior
 Que un camión espere 15 minutos o más en la planta con el remito hecho es normal (mezclando, sacando muestras, obra cerca). Por eso:
 - **Con GPS, si el GPS todavía no lo vio salir de la planta**, la tarjeta dice **"Esperando en planta con remito · X min"** (desde la hora del remito). **No pregunta "¿Volvió?" ni queda disponible solo.**
-- Queda **"Volvió a planta · disponible (GPS)"** solo cuando el GPS lo ve salir y volver, o **a mano** desde ⋮ › "Volvió a planta", con la confirmación: **"El camión AE402HE tiene el remito 886 y todavía no salió. ¿Marcarlo disponible igual?"** (botones "No, sigue esperando" y "Sí, está disponible").
+- Queda **"Volvió a planta · disponible (GPS)"** solo cuando el GPS lo ve salir y volver, o **a mano** desde ⋮ › "Volvió a planta", con la confirmación: **"El camión AA101AA tiene el remito 886 y todavía no salió. ¿Marcarlo disponible igual?"** (botones "No, sigue esperando" y "Sí, está disponible").
 - **Palabras (Bautista, 20/10):** en la pantalla, las confirmaciones, las tarjetas y Actividad no se usa "liberar"; se dice **"Volvió a planta · disponible"** (y "(GPS)" cuando lo marca el GPS).
 - **Sin señal de GPS**, "¿Volvió?" aparece recién cuando pasó la **vuelta estimada** (salida + ida + descarga + vuelta) **más 30 min** de margen. Nunca por un tiempo fijo desde la salida.
 

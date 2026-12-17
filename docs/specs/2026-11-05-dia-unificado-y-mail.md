@@ -102,7 +102,7 @@ se edita y el estado (compacta, inputs de ancho fijo):
 
 | Pedido | Viajes | Camiones | Comienza | Termina | Llega a obra | Método | Estado | |
 |---|---|---|---|---|---|---|---|---|
-| Santa Rita › Canning | 5 | 2 CRN449, LES431 | 07:00 | 12:05 | `[07:45]` sale 07:15 | `[Bomba][Directo]` | chip | Viajes (5) · 👍 |
+| Santa Rita › Canning | 5 | 2 ABC101, ABC202 | 07:00 | 12:05 | `[07:45]` sale 07:15 | `[Bomba][Directo]` | chip | Viajes (5) · 👍 |
 
 - **Pedido**: la obra y, debajo en gris, la planta.
 - **Llega a obra** = `scheduled_arrival_time` (llegada del primer camión). Input `time` de 96 px; debajo, chico,
@@ -213,7 +213,7 @@ Datos fijos (los del test de la spec del 04/11 con **3 camiones**): Canning (car
 38 por 8 m³, jornada 07:00–18:00, 1 boca); Hudson (carga 10, espera 22, directo 43, bomba 45, 1 boca); ida 30 min;
 traslado 50; 8 m³ por camión. Pedidos del **jueves 05/11**: Santa Rita (Canning, 40 m³, directo, llega 07:45 = sale
 07:15), Greenville (Hudson, 40 m³, bomba, llega 08:20 = sale 07:50), Pampero (Canning, 60 m³, bomba, llega 13:00 =
-sale 12:30). Camiones: **AE402HE, AF431GU y AG083GT** (pregunta 7 sobre las horas).
+sale 12:30). Camiones: **AA101AA, AA202BB y AA303CC** (pregunta 7 sobre las horas).
 
 1. La vista Día con el interruptor muestra **un solo bloque** con 3 filas en orden de primera carga: Santa Rita
    (Canning · llega 07:45, sale 07:15 · Directo), Greenville (Hudson · 08:20, sale 07:50 · Bomba), Pampero (Canning ·
@@ -320,11 +320,11 @@ planta más cercana con `plants.gps_lat/gps_lng`, `estadoGps` de `lib/gps-vivo.t
 
 | Caso | Planta | Texto en el mail |
 |---|---|---|
-| El reparto de hoy dice que duerme en la otra planta de donde termina (traslado de noche decidido) | la del reparto | "AG083GT: pasa a Canning esta noche (reparto)." |
-| GPS en planta (radio de `RADIO_PLANTA_KM`) | esa | "AF431GU: en Hudson." |
-| GPS fuera de planta (en obra, yendo, volviendo, parado) y tuvo despacho hoy | la del último despacho de hoy | "AE402HE: todavía en obra (Santa Rita), se toma Canning (su último viaje)." |
-| GPS fuera de planta, sin despacho hoy | la más cercana | "AF431GU: a 18 km de Hudson, se toma Hudson (la más cercana)." |
-| Sin señal (más de 3 h) o sin vínculo con el GPS | reparto de hoy → último despacho → a confirmar | "AG083GT: sin señal del GPS desde las 11:20, se toma Hudson (reparto de hoy)." / "LES431: sin GPS, a confirmar." |
+| El reparto de hoy dice que duerme en la otra planta de donde termina (traslado de noche decidido) | la del reparto | "AA303CC: pasa a Canning esta noche (reparto)." |
+| GPS en planta (radio de `RADIO_PLANTA_KM`) | esa | "AA202BB: en Hudson." |
+| GPS fuera de planta (en obra, yendo, volviendo, parado) y tuvo despacho hoy | la del último despacho de hoy | "AA101AA: todavía en obra (Santa Rita), se toma Canning (su último viaje)." |
+| GPS fuera de planta, sin despacho hoy | la más cercana | "AA202BB: a 18 km de Hudson, se toma Hudson (la más cercana)." |
+| Sin señal (más de 3 h) o sin vínculo con el GPS | reparto de hoy → último despacho → a confirmar | "AA303CC: sin señal del GPS desde las 11:20, se toma Hudson (reparto de hoy)." / "ABC202: sin GPS, a confirmar." |
 | No se pudo leer Wialon | igual que "sin señal", para todos | Una sola línea: "No se pudo leer el GPS: se toma dónde duermen según el reparto de hoy." |
 
 En los textos, "todavía en obra" / "yendo a obra" / "volviendo" / "parado fuera de planta" según `estadoGps`.
@@ -348,7 +348,7 @@ edita algo que no lo cambia.
 `cambiosEntre(anterior, actual)` (pura) arma la lista para la actualización, con `armado_mail.contenido_enviado`:
 "Pampero: llega 13:00 → 14:00", "Santa Rita: directo → bomba", "Greenville: 40 → 32 m³", "Nuevo: Lote 5 (Hudson,
 11:00)", "Greenville: cancelado" / "Greenville: pasó a otro día", "Cambió el reparto (guardado por Fernando 22:31)",
-"AE402HE ahora arranca en Hudson (GPS 22:40)". Máximo 8 líneas; si son más, "y 3 cambios más".
+"AA101AA ahora arranca en Hudson (GPS 22:40)". Máximo 8 líneas; si son más, "y 3 cambios más".
 
 ### 4.5 El mail (textos)
 
@@ -370,9 +370,9 @@ edita algo que no lo cambia.
    de las 18:00"; verde o ámbar) · **Conf.** (Sí / No).
 4. **Avisos** (si hay): los del bloque (rojo / ámbar), igual que en la pantalla.
 5. **Arrancan** "(GPS de las 17:00)": una línea por camión (tabla 4.3). Si conviene pasar camiones esta noche
-   (`dondeDuermen` de hoy con los pedidos de mañana): "Conviene pasar esta noche: AE402HE a Canning (mañana Canning
+   (`dondeDuermen` de hoy con los pedidos de mañana): "Conviene pasar esta noche: AA101AA a Canning (mañana Canning
    arranca con 3)."
-6. **Traslados:** `lineaTraslados()` ("10:56 · AG083GT pasa a Canning · Traslados: 1 · 41 km") y, si el traslado no
+6. **Traslados:** `lineaTraslados()` ("10:56 · AA303CC pasa a Canning · Traslados: 1 · 41 km") y, si el traslado no
    está cargado, "Traslado a confirmar."
 7. **A la noche:** `textoNoche()` del día armado ("A la noche quedan 2 en Canning y 1 en Hudson.").
 8. **Diagrama** como tabla HTML (4.6).
@@ -394,7 +394,7 @@ usa la pantalla: **no se escriben de nuevo para el mail.**
   `#ccfbf1`, Hudson `#ede9fe`, traslado `#e5e7eb`) y el nombre de la obra (o "→ Canning") si ocupa 4 celdas o más; si
   no, vacía con `title`.
 - Encabezado con la hora cada 4 celdas (`colspan=4`). Leyenda debajo.
-- Debajo, para el celular, la misma información en texto, una línea por camión: "AE402HE · Hudson: Greenville
+- Debajo, para el celular, la misma información en texto, una línea por camión: "AA101AA · Hudson: Greenville
   07:40–09:55, Greenville 10:30–12:37 · → Canning 12:37–13:27 · Canning: Pampero 13:31–15:40".
 
 ### 4.7 En la pantalla (bloque, con el interruptor)
@@ -443,8 +443,8 @@ Debajo de los avisos, una línea (`programacion.ver`):
 
 ### 4.9 Criterios de aceptación del mail
 
-Mismos datos fijos de 3.7; el mail del jueves 05/11 sale el miércoles 04/11. GPS de prueba a las 17:00: AF431GU en
-Hudson; AE402HE en la obra Santa Rita (su último despacho de hoy salió de Canning); AG083GT sin señal desde las 11:20 y
+Mismos datos fijos de 3.7; el mail del jueves 05/11 sale el miércoles 04/11. GPS de prueba a las 17:00: AA202BB en
+Hudson; AA101AA en la obra Santa Rita (su último despacho de hoy salió de Canning); AA303CC sin señal desde las 11:20 y
 el reparto de hoy lo hace dormir en Hudson.
 
 1. **Hora:** el 04/11 entre 17:00 y 17:05 sale un mail a Fernando con copia a Juan, asunto `Armado del jueves 05/11 · Rebucret`.
@@ -453,9 +453,9 @@ el reparto de hoy lo hace dormir en Hudson.
    Llega a obra (07:45 / 08:20 / 13:00, sale 07:15 / 07:50 / 12:30), Estado y Conf., **con los mismos valores y textos
    que la tabla de la pantalla** en ese momento; traslados y noche iguales al bloque; el diagrama es una tabla HTML
    (sin `<img>`) y se ve en Gmail web, Gmail del celular y Outlook.
-3. **Arrancan:** "AF431GU: en Hudson.", "AE402HE: todavía en obra (Santa Rita), se toma Canning (su último viaje).",
-   "AG083GT: sin señal del GPS desde las 11:20, se toma Hudson (reparto de hoy)." `amanecer_camiones` del 05/11 tiene
-   esas 3 filas; en la pantalla del 05/11 el editor dice "durmió en: Canning (GPS 17:00)" para AE402HE y el motor lo
+3. **Arrancan:** "AA202BB: en Hudson.", "AA101AA: todavía en obra (Santa Rita), se toma Canning (su último viaje).",
+   "AA303CC: sin señal del GPS desde las 11:20, se toma Hudson (reparto de hoy)." `amanecer_camiones` del 05/11 tiene
+   esas 3 filas; en la pantalla del 05/11 el editor dice "durmió en: Canning (GPS 17:00)" para AA101AA y el motor lo
    hace arrancar en Canning.
 4. **Link:** "Modificar en Programación › Día" abre `/programacion?vista=dia&fecha=2026-11-05` en la vista Día del
    jueves 05/11.
@@ -512,7 +512,7 @@ viernes). En la parte "programación de mañana" va, por pedido, cómo queda el 
     { "nombre": "Santa Rita", "planta": "Canning", "viajes": 5, "camiones": 1,
       "comienza": "07:00", "termina": "11:38", "atraso_min": 105, "a_tiempo": false }
   ],
-  "traslados": ["10:56 AG083GT → Canning"],
+  "traslados": ["10:56 AA303CC → Canning"],
   "noche": "Duermen: 3 en Canning"
 }
 ```
@@ -577,7 +577,7 @@ viernes). En la parte "programación de mañana" va, por pedido, cómo queda el 
 | `lat`, `lng` | numeric, null | última posición |
 | `km_planta` | numeric(6,1), null | a la planta más cercana |
 | `posicion_at` | timestamptz, null | hora de la posición del GPS |
-| `texto` | text NOT NULL | la línea del mail ("AE402HE: todavía en obra…") |
+| `texto` | text NOT NULL | la línea del mail ("AA101AA: todavía en obra…") |
 | `tomado_at` | timestamptz NOT NULL DEFAULT now() | |
 
 **Tabla `armado_mail`** (estado del mail de cada fecha). Una fila por fecha.
