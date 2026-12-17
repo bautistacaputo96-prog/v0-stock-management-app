@@ -33,6 +33,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { CambiarClaveDialog, salirDelSistema } from "@/components/elegir-clave"
 import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet"
 import { HighContrastToggle } from "@/components/high-contrast-toggle"
+import { CampanitaAvisos } from "@/components/campanita-avisos"
 
 const mainNavItems = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
@@ -484,6 +485,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
           <div className="flex items-center gap-2 md:gap-3">
             <HighContrastToggle />
+            {usuario && <CampanitaAvisos />}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <button

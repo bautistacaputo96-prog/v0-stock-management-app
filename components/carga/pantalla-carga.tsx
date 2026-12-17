@@ -65,6 +65,8 @@ function Pantalla({ plants, puedeCargar, puedeEditar, puedeResolver, puedeMuestr
   const aviso = useCallback((title: string, description?: string) => toast({ title, description }), [toast])
   const [planta, setPlanta] = useState(() => plants.find((p) => p.name === "Canning")?.id || plants[0]?.id || "")
   const [tab, setTab] = useState<Tab>("carga")
+  // /carga?pestana=recetas (el aviso de la campanita por una receta cambiada en Indumix) abre Recetas de la planta
+  useEffect(() => { try { if (new URLSearchParams(window.location.search).get("pestana") === "recetas") setTab("recetas") } catch { /* sin URL */ } }, [])
   const [equipo, setEquipo] = useState<"planta" | "otro">("otro")
   useEffect(() => { if (leerLS(CLAVE_EQUIPO) === "planta" && puedeCargar) setEquipo("planta") }, [puedeCargar])
   // Qué puesto se ve (spec 2026-12-17, 14.1): la planta real si existe; el simulador, si se elige (se recuerda en el equipo)
