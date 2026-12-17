@@ -20,7 +20,7 @@ export type EscenarioPractica = "inventado" | "real"
 export const TEXTO_PRACTICA = "Es una práctica: no se guarda"
 export const ESCENARIOS_PRACTICA: Record<EscenarioPractica, { nombre: string; cartel: string }> = {
   inventado: { nombre: "Día inventado (para aprender)", cartel: "PRÁCTICA — día inventado. Nada de lo que toques se guarda." },
-  real: { nombre: "Un día real con las dos plantas", cartel: "PRÁCTICA — un día real (nombres y patentes cambiados)" },
+  real: { nombre: "Un día real de Canning", cartel: "PRÁCTICA — un día real (clientes y patentes cambiados)" },
 }
 /** El cartel de arriba; el del día real lleva la etiqueta del archivo */
 export function cartelPractica(e: EscenarioPractica, etiqueta?: string | null): string {
@@ -50,8 +50,9 @@ type PedidoPractica = {
 type Escenario = { traslado_min: number; plantas: Record<PlantaClave, TiemposPlanta>; camiones: CamionPractica[]; pedidos: PedidoPractica[] }
 
 const SIN_GUARDADO = { disponible: false, reparto: null, origen: null, actualizadoPor: null, actualizado: null }
-/** «Obra 1» → "practica-o-1"; el día inventado usa el número del pedido */
-const idObra = (p: PedidoPractica, i: number) => `practica-o-${/^Obra (\d{1,2})$/.exec(p.obra)?.[1] ?? i + 1}`
+/** «Santa Rita» → "practica-o-santa-rita": la misma obra (aunque tenga dos pedidos) comparte id y último ingreso */
+const idObra = (p: PedidoPractica, _i: number) =>
+  `practica-o-${p.obra.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}`
 
 function armarDatos(e: Escenario, fecha: string, plants: Plant[]): DatosDia {
   const pl = plantasPractica(plants)
@@ -243,7 +244,8 @@ export function validarDiaReal(x: unknown): { ok: true; dia: DiaReal } | { ok: f
       const d = `pedidos[${i}]`
       const o = objeto(p, CLAVES.pedido, d)
       texto(o.id, /^p\d{1,2}$/, `${d}.id`, "tiene que ser p y un número (p1)")
-      texto(o.obra, /^Obra \d{1,2}$/, `${d}.obra`, "tiene que ser «Obra N»")
+      // El nombre de la obra va tal cual (17/12, Bautista: «con nombres de obras»); sin datos del cliente ni números largos
+      texto(o.obra, /^[A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñü0-9 ·.-]{1,39}$/, `${d}.obra`, "tiene que ser el nombre de la obra, sin otros datos")
       texto(o.cliente, /^Cliente [A-Z]{1,2}$/, `${d}.cliente`, "tiene que ser «Cliente X»")
       planta(o.planta, `${d}.planta`)
       hora(o.hora, `${d}.hora`)

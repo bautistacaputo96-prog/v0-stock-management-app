@@ -139,7 +139,9 @@ Norte. Con Obra Norte en 12 m³ y 10 min de ida: Hudson termina el pavimento 09:
 (09:09 y 10:05) para los dos pedidos de las 10:30, AA901AA y AA902AA pasan a Hudson para la tarde, y el cartel propone
 mover Galpón del Oeste a las 11:15 («ningún pedido se perjudica»).
 
-### 5.2 Escenario 2: un día real con las dos plantas
+### 5.2 Escenario 2: un día real de Canning
+
+> 17/12, Bautista: el día real de dos plantas no se entendía; se reemplazó por un día real **solo de Canning** con **los nombres de las obras** (Bautista aprobó publicarlos; clientes y patentes siguen cambiados). `obra` acepta el nombre de la obra (letras, números, espacios, «·», «.», «-»; hasta 40).
 
 Lo prepara el coordinador, ya anonimizado, en **`lib/practica/dia-real.json`** (D7; si lo dejó en
 `lib/__fixtures__/practica-dia-real.json`, el obrero lo mueve). Si al programar todavía no está, el obrero arma uno
@@ -180,7 +182,7 @@ Forma (todas las claves; **ninguna otra**):
 | `nota`, `etiqueta` | texto ≤ 200 caracteres, sin `$`, sin `@`, sin 6 o más dígitos seguidos, sin fecha `dd/mm` |
 | `id` | camión `^c\d{1,2}$`, pedido `^p\d{1,2}$`, únicos; las referencias de `real` existen |
 | `patente` | `^AA9\d\dAA$` (serie ficticia 9xx, la misma del escenario 1) |
-| `obra` / `cliente` | `^Obra \d{1,2}$` / `^Cliente [A-Z]{1,2}$` |
+| `obra` / `cliente` | nombre de la obra (`^[A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚÑáéíóúñü0-9 ·.-]{1,39}$`) / `^Cliente [A-Z]{1,2}$` |
 | `formula` | null o `^H[\w\s\-/.,]{1,14}$` |
 | `planta`, `amanece`, `de`, `a`, `duerme` | `canning` o `hudson` (`amanece` y `duerme` también null) |
 | `metodo` | `bomba` o `directo` |
