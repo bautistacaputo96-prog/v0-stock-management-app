@@ -33,7 +33,7 @@ const colorDe = (n: string | null | undefined) => {
 }
 
 export function PlantaVivo({
-  estado, salidas, materiales, conectado, patente, m3Total, previa, ancho = 900, onCambiarTolva, humedadAcopio,
+  estado, salidas, materiales, conectado, patente, m3Total, previa, ancho = 900, onCambiarTolva, humedadAcopio, sinPesos = false,
 }: {
   estado: EstadoPlanta | null
   salidas: SalidaMapa[]
@@ -48,6 +48,8 @@ export function PlantaVivo({
   onCambiarTolva?: (() => void) | null
   /** humedad del acopio de la Arena Fina (para avisar si difiere de la de Indumix más de 1,5 puntos) */
   humedadAcopio?: number | null
+  /** Planta real sin pesos en vivo (17/12): el objetivo sale de la receta; real, niveles y balanzas se muestran «—» */
+  sinPesos?: boolean
 }) {
   const mat = (s: Salida) => {
     const id = salidas.find((x) => x.salida === s)?.material_id
@@ -79,11 +81,14 @@ export function PlantaVivo({
         <div className="min-h-[13px] truncate text-[10.5px] leading-tight" title={m || ""}>{grande ? nombreCorto(m) : nombreMinimo(m)}</div>
         {s === "arido_1" && onCambiarTolva && <button className="mt-px h-[17px] rounded border bg-card px-1 text-[10px]" onClick={onCambiarTolva}>Cambiar</button>}
         <div className={cn("relative mt-0.5 overflow-hidden border-[1.5px] border-b-0 border-slate-400 bg-white", forma)} style={{ height: info.grupo === "cemento" ? th + 12 : th }}>
-          <div className="absolute inset-x-0 bottom-0" style={{ height: `${lvl}%`, background: colorDe(m) }} />
-          <span className="absolute right-0.5 top-px text-[9px] text-slate-700">{nf(lvl)}%</span>
+          {sinPesos
+            ? <div className="absolute inset-0" style={{ background: colorDe(m), opacity: usada ? 0.55 : 0.3 }} />
+            : <div className="absolute inset-x-0 bottom-0" style={{ height: `${lvl}%`, background: colorDe(m) }} />}
+          {!sinPesos && <span className="absolute right-0.5 top-px text-[9px] text-slate-700">{nf(lvl)}%</span>}
+          {e?.pesando && <span className="absolute inset-x-0 bottom-0 h-1/3 animate-pulse bg-blue-500/50" />}
         </div>
         {info.grupo === "arido" && <div className={cn("h-[9px]", e?.pesando ? "bg-blue-500" : "bg-slate-300")} style={{ clipPath: "polygon(0 0,100% 0,64% 100%,36% 100%)" }} />}
-        <div className="mt-px flex justify-between text-[10px] leading-tight text-slate-500"><span>R</span><b className="font-medium text-xs font-medium tabular-nums text-foreground">{usada ? nf(real) : 0}</b></div>
+        <div className="mt-px flex justify-between text-[10px] leading-tight text-slate-500"><span>R</span><b className="font-medium text-xs font-medium tabular-nums text-foreground">{usada ? (sinPesos ? "—" : nf(real)) : 0}</b></div>
         <div className="flex justify-between text-[10px] leading-tight text-slate-500"><span>O</span><span className="tabular-nums">{usada ? nf(obj, grande ? 1 : 0) : 0}</span></div>
       </div>
     )
@@ -97,8 +102,8 @@ export function PlantaVivo({
         <div className="flex justify-between gap-1 text-slate-500"><span>{tit}</span>
           <span className={cn("rounded-sm px-1 text-[9.5px] tracking-wide", est === "vacia" ? "bg-emerald-50 text-emerald-800" : est === "pesando" ? "bg-blue-50 text-blue-800" : est === "llena" ? "bg-amber-50 text-amber-800" : "bg-green-50 text-green-800")}>{est === "vacia" ? "VACÍA" : est.toUpperCase()}</span>
         </div>
-        <div className="text-sm font-medium tabular-nums">{nf(b?.valor ?? 0)} <span className="text-[11px] font-normal text-slate-500">{b?.unidad || (id === "aditivo" ? "g" : "kg")}</span></div>
-        <div className="h-[3px] overflow-hidden rounded-full bg-slate-200"><i className={cn("block h-full", est === "descargando" ? "bg-green-600" : "bg-blue-500")} style={{ width: `${pct}%` }} /></div>
+        <div className="text-sm font-medium tabular-nums">{sinPesos ? "—" : nf(b?.valor ?? 0)} <span className="text-[11px] font-normal text-slate-500">{b?.unidad || (id === "aditivo" ? "g" : "kg")}</span></div>
+        <div className="h-[3px] overflow-hidden rounded-full bg-slate-200"><i className={cn("block h-full", est === "descargando" ? "bg-green-600" : "bg-blue-500", sinPesos && est !== "vacia" && "animate-pulse")} style={{ width: `${sinPesos ? (est === "vacia" ? 0 : 100) : pct}%` }} /></div>
       </div>
     )
   }
@@ -121,7 +126,7 @@ export function PlantaVivo({
         {bal("aridos", "Bal. áridos")}{bal("cemento", "Bal. cemento")}{bal("aditivo", "Bal. aditivo")}
         <div className={cn("min-w-[92px] flex-1 rounded-[5px] border px-1.5 py-0.5 text-[10.5px]", enCurso && estado?.salidas.find((x) => x.salida === "agua")?.pesando && "border-blue-500")}>
           <div className="flex justify-between gap-1 text-slate-500"><span>Agua</span><span>obj {nf(aguaObj)} L</span></div>
-          <div className="text-sm font-medium tabular-nums">{nf(enCurso ? agua?.real ?? 0 : 0)} <span className="text-[11px] font-normal text-slate-500">L</span>{agua?.extra ? <span className="ml-1 text-[10.5px] font-medium text-blue-800">+{nf(agua.extra)} extra</span> : null}</div>
+          <div className="text-sm font-medium tabular-nums">{sinPesos && enCurso ? "—" : nf(enCurso ? agua?.real ?? 0 : 0)} <span className="text-[11px] font-normal text-slate-500">L</span>{agua?.extra ? <span className="ml-1 text-[10.5px] font-medium text-blue-800">+{nf(agua.extra)} extra</span> : null}</div>
           <div className="h-[3px] overflow-hidden rounded-full bg-slate-200"><i className="block h-full bg-blue-500" style={{ width: `${aguaObj ? Math.min(100, ((agua?.real || 0) / aguaObj) * 100) : 0}%` }} /></div>
         </div>
       </div>
@@ -136,6 +141,7 @@ export function PlantaVivo({
           <div className="text-xs font-medium tracking-wider">{patente || ""}</div>
         </div>
       </div>
+      {sinPesos && <div className="mt-1 text-[11px] text-slate-700">O = objetivo del ciclo según la receta de Indumix · R (lo pesado) y niveles todavía no se leen{estado?.en_ciclo ? ` · ciclo ${estado.ciclo} de ${estado.ciclos}` : ""}</div>}
       {!conectado && (
         <div className="absolute inset-0 z-[5] flex items-center justify-center rounded-md bg-slate-900/85 p-2.5 text-center text-xs font-medium text-white">
           <div>Sin conexión con la planta: no se ven los pesos<small className="mt-1 block text-xs font-normal text-slate-300">La planta sigue con lo que hace Indumix. Al volver se muestra el estado real; no arranca nada solo.</small></div>

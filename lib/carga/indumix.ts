@@ -9,7 +9,7 @@
  * El script que corre en la PC de la planta es `public/puente/indumix.js` (no importa este archivo: tiene sus propias
  * funciones, y estas listas le llegan por `GET /api/carga/puente/config`).
  */
-import { SALIDAS, type Salida } from "@/lib/carga/tipos"
+import { INFO_SALIDA, SALIDAS, type EstadoPlanta, type Grupo, type RecetaPlanta, type Salida } from "@/lib/carga/tipos"
 
 /** Versión del script publicado (`public/puente/indumix.js`). Tiene que coincidir con la del archivo (lo controla una prueba). */
 export const VERSION_SCRIPT = 2
@@ -632,6 +632,54 @@ export function pesosDesdeVivo(vivo: Pick<Vivo, "valores"> | null | undefined): 
     if (real != null || objetivo != null) out.push({ salida: s, real: real ?? 0, objetivo: objetivo ?? 0 })
   }
   return out.length ? out : null
+}
+
+/**
+ * Qué está haciendo la planta según el texto de «Proceso» de Indumix (libre, p. ej. «Cargando Agua ANTICIPADA»):
+ * solo para resaltar en el dibujo, nunca para decidir nada.
+ */
+export function grupoDeProceso(proceso: string | null | undefined): Grupo | "descarga" | null {
+  const t = String(proceso || "").toLowerCase()
+  if (!t || t.startsWith("fin") || t.startsWith("suspen")) return null
+  if (t.includes("descarg") || t.includes("mezcl") || t.includes("cinta")) return "descarga"
+  if (t.includes("agua")) return "agua"
+  if (t.includes("arid") || t.includes("árid")) return "arido"
+  if (t.includes("cement")) return "cemento"
+  if (t.includes("aditiv")) return "aditivo"
+  return null
+}
+
+/**
+ * El dibujo de la planta (como la pantalla de Indumix) armado con lo que se lee HOY, sin pesos en vivo: el objetivo de
+ * cada salida = receta de Indumix por m³ × m³ por ciclo; los ciclos ya hechos = m³ en el trompo; el «Proceso» marca
+ * qué se está pesando. Los pesos reales, los niveles y las balanzas quedan en 0 (el dibujo los muestra «—»).
+ */
+export function estadoDibujoDesdeVivo(v: Vivo | null | undefined, receta: RecetaPlanta | null | undefined, conectado: boolean): EstadoPlanta | null {
+  if (!v) return null
+  const cargando = v.actividad === "cargando"
+  const suspendida = cargando && String(v.proceso || "").trim().toUpperCase().startsWith("SUSPEN")
+  const m3c = v.m3_ciclo ?? 0, m3 = v.m3 ?? 0
+  const ciclo = v.ciclo ?? 0, ciclos = v.ciclos ?? 0
+  const g = cargando && !suspendida ? grupoDeProceso(v.proceso) : null
+  const salidas = SALIDAS.map((s) => {
+    const porM3 = receta?.salidas.find((x) => x.salida === s)?.valor ?? 0
+    const objetivo = cargando ? porM3 * m3c : 0
+    return { salida: s, real: 0, objetivo, acumulado: 0, total: cargando ? porM3 * m3 : 0, nivel_pct: 0, pesando: g === INFO_SALIDA[s].grupo && objetivo > 0 }
+  })
+  const est = (grupo: Grupo) => (g === grupo ? "pesando" : g === "descarga" ? "descargando" : "vacia") as "pesando" | "descargando" | "vacia"
+  return {
+    en_linea: conectado, en_ciclo: cargando, suspendida, parada: false, ciclo, ciclos, m3_ciclo: m3c,
+    tiempo_ciclo_s: 0, tiempo_total_s: 0, contador_carga: v.contador ?? 0, seleccion: null, salidas,
+    balanzas: [
+      { id: "aridos", valor: 0, unidad: "kg", estado: est("arido"), max: 0 },
+      { id: "cemento", valor: 0, unidad: "kg", estado: est("cemento"), max: 0 },
+      { id: "aditivo", valor: 0, unidad: "g", estado: est("aditivo"), max: 0 },
+    ],
+    agua: { real: 0, objetivo: cargando ? (receta?.salidas.find((x) => x.salida === "agua")?.valor ?? 0) * m3c : 0, extra: 0 },
+    agua_extra_abierta: false, agua_extra_pulso: 0, agua_extras: [],
+    m3_en_trompo: cargando ? Math.max(0, Math.min(m3, (Math.max(1, ciclo) - 1) * m3c + (g === "descarga" ? m3c : 0))) : 0,
+    cinta_en_marcha: g === "descarga", bocina: false, alarmas: [], reloj_plc: "",
+  } as EstadoPlanta
 }
 
 // ───────────────────────────── Marcador (5.1 y 5.3) ─────────────────────────────

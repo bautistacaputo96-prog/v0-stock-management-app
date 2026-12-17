@@ -37,7 +37,7 @@ import { RecetasPlanta } from "./recetas-planta"
 import { usarDatosCarga, preferidoGuardado, CLAVE_PUESTO, ESTADOS_COLA, ESTADOS_PLANTA, type AlertaFila, type CargaFila } from "./usar-datos-carga"
 import { PorCargarLista, ProximaCarga, QueCamion, Subtitulo, UnirDialog } from "./asignar-despacho"
 import { cargasSinDespacho, proximaVencida, textoProgramado } from "@/lib/carga/asignar"
-import { pesosDesdeVivo } from "@/lib/carga/indumix"
+import { estadoDibujoDesdeVivo, pesosDesdeVivo } from "@/lib/carga/indumix"
 import { usarPuenteSimulado } from "./usar-puente-simulado"
 import { Buscador, coincide } from "@/components/despacho/buscador"
 import { agregarMuestraDespacho, asentamientoValido } from "@/lib/muestra"
@@ -563,6 +563,7 @@ function PlantaReal({ ctx, cargas, alertas, vivo, puedeCargar, ahora, ancho, med
   const estadoReal = !v || !vivo?.vivo_at || !senalOk ? "sin_senal" : v.actividad === "desconocido" ? "desconocido" : v.actividad === "cargando" ? (suspendidaReal ? "suspendida" : "cargando") : "libre"
   const enCargaReal = estadoReal === "cargando" || estadoReal === "suspendida"
   const pesos = pesosDesdeVivo(v as any)
+  const dibujo = estadoDibujoDesdeVivo(v as any, v?.receta != null ? ctx.recetas.find((r) => r.numero === v.receta) || null : null, senalOk)
   const union = (k: CargaFila) => k.resolucion?.modo === "sin_despacho" ? null : k.union_remito
   // Cola del día estilo Loop (17/12): «Por cargar» (lo programado), «Cargando» (la carga en curso) y «Cargadas»
   const enCurso = enCargaReal && abierta ? abierta : null
@@ -627,7 +628,8 @@ function PlantaReal({ ctx, cargas, alertas, vivo, puedeCargar, ahora, ancho, med
         <div className="flex min-h-[31px] items-center gap-1.5 border-b px-2.5 py-1"><h2 className="text-[13px] font-medium">Planta en vivo</h2><span className="text-[11px] text-slate-700">· leída de Indumix</span></div>
         <div className="min-h-0 flex-1 space-y-1.5 overflow-auto p-1.5">
           <QueCamion puestoId={ctx.puesto.id} cargas={sinDesp} puedeCargar={puedeCargar} onCambio={onCambio} />
-          {/* Sin pesos en vivo (17/12): tarjeta grande con lo que sí se lee; el dibujo queda plegado hasta que haya pesos */}
+          {/* El dibujo de la planta (como Indumix) arriba; sin pesos en vivo el objetivo sale de la receta. Debajo, el detalle. */}
+          <PlantaVivo estado={dibujo} salidas={ctx.salidas} materiales={ctx.materiales} conectado={senalOk} patente={abierta?.mixers?.license_plate || v?.camion || null} m3Total={v?.m3 ?? null} ancho={ancho} sinPesos={!pesos} />
           <EstadoPlantaReal estado={estadoReal} numero={enCargaReal ? v?.carga_abierta ?? v?.contador ?? null : v?.contador ?? null}
             receta={v?.receta ?? null} recetaNombre={v?.receta != null ? ctx.recetas.find((r) => r.numero === v.receta)?.nombre || null : null}
             m3={v?.m3 ?? null} m3Ciclo={v?.m3_ciclo ?? null} ciclo={v?.ciclo ?? null} ciclos={v?.ciclos ?? null} proceso={v?.proceso ?? null}
@@ -635,14 +637,6 @@ function PlantaReal({ ctx, cargas, alertas, vivo, puedeCargar, ahora, ancho, med
             desde={enCargaReal ? abierta?.inicio_at ?? null : null} terminoUltima={!enCargaReal && ultima && ultima.contador_planta === v?.contador ? ultima.fin_at : null}
             unida={abierta?.dispatch_id ? `${abierta.remito_tipo || "R"} ${abierta.remito} · ${abierta.mixers?.license_plate || "—"}${abierta.despacho?.obra ? ` · ${abierta.despacho.obra}` : ""}` : null}
             senalSeg={vivo?.vivo_at ? Math.max(0, Math.round((ahora - new Date(vivo.vivo_at).getTime()) / 1000)) : null} porSubir={Number(v?.por_subir) || 0} ahora={ahora} />
-          {pesos ? (
-            <PlantaVivo estado={null} salidas={ctx.salidas} materiales={ctx.materiales} conectado={senalOk} patente={abierta?.mixers?.license_plate || v?.camion || null} m3Total={v?.m3 ?? null} ancho={ancho} />
-          ) : (
-            <details className="rounded-md border border-slate-300 px-2 py-1">
-              <summary className="cursor-pointer text-xs font-medium text-slate-900">Ver planta (tolvas, roscas, aditivo y agua) · los pesos en vivo todavía no se leen</summary>
-              <div className="mt-1"><PlantaVivo estado={null} salidas={ctx.salidas} materiales={ctx.materiales} conectado={senalOk} patente={abierta?.mixers?.license_plate || v?.camion || null} m3Total={v?.m3 ?? null} ancho={ancho} /></div>
-            </details>
-          )}
         </div>
       </section>
       {cambiar && <UnirDialog puestoId={ctx.puesto.id} carga={cambiar} desde="planta" onCerrar={() => setCambiar(null)} onCambio={onCambio} />}
