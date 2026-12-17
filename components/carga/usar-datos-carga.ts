@@ -137,9 +137,14 @@ export function usarDatosCarga(plantId: string, cadaMs: number, preferido: "real
     const esperan = filas.filter((x) => !x.dispatch_id && x.pedido_id)
     const pedIds = [...new Set(esperan.map((x) => x.pedido_id as string))]
     const viaIds = [...new Set(esperan.map((x) => x.viaje_id).filter(Boolean) as string[])]
-    const [ps, vs] = await Promise.all([
-      pedIds.length ? sb.from("scheduled_dispatches").select("id, clients(name), construction_sites(name)").in("id", pedIds) : Promise.resolve({ data: [] }),
-      viaIds.length ? sb.from("viajes").select("id, n").in("id", viaIds) : Promise.resolve({ data: [] }),
+    // Si esas lecturas fallan, la pantalla sigue (solo falta el nombre de la obra)
+    const sinFallar = (q: PromiseLike<{ data: unknown }>) => Promise.resolve(q).then((r: any) => ({ data: r?.data || [] }), () => ({ data: [] }))
+    const [ds, gps, ex, ps, vs] = await Promise.all([
+      ids.length ? sb.from("dispatches").select("id, created_at, dispatch_date, quantity_m3, clients(name), construction_sites(name), dispatch_materials(quantity, materials(tipo))").in("id", ids) : Promise.resolve({ data: [] }),
+      ids.length ? sb.from("viajes_gps").select("dispatch_id, salida_planta").in("dispatch_id", ids) : Promise.resolve({ data: [] }),
+      filas.length ? sb.from("cargas_agua_extra").select("*").in("carga_id", filas.map((x) => x.id)).order("at") : Promise.resolve({ data: [] }),
+      pedIds.length ? sinFallar(sb.from("scheduled_dispatches").select("id, clients(name), construction_sites(name)").in("id", pedIds)) : Promise.resolve({ data: [] }),
+      viaIds.length ? sinFallar(sb.from("viajes").select("id, n").in("id", viaIds)) : Promise.resolve({ data: [] }),
     ])
     const porP = new Map(((ps.data || []) as any[]).map((p) => [p.id, p]))
     const porV = new Map(((vs.data || []) as any[]).map((v) => [v.id, v]))
@@ -147,11 +152,6 @@ export function usarDatosCarga(plantId: string, cadaMs: number, preferido: "real
       const p = porP.get(f.pedido_id as string)
       f.programado = { obra: p?.construction_sites?.name || "", cliente: p?.clients?.name || "", viaje_n: f.viaje_id ? porV.get(f.viaje_id)?.n ?? null : null }
     }
-    const [ds, gps, ex] = await Promise.all([
-      ids.length ? sb.from("dispatches").select("id, created_at, dispatch_date, quantity_m3, clients(name), construction_sites(name), dispatch_materials(quantity, materials(tipo))").in("id", ids) : Promise.resolve({ data: [] }),
-      ids.length ? sb.from("viajes_gps").select("dispatch_id, salida_planta").in("dispatch_id", ids) : Promise.resolve({ data: [] }),
-      filas.length ? sb.from("cargas_agua_extra").select("*").in("carga_id", filas.map((x) => x.id)).order("at") : Promise.resolve({ data: [] }),
-    ])
     const porD = new Map(((ds.data || []) as any[]).map((d) => [d.id, d]))
     const salida = new Map(((gps.data || []) as any[]).map((g) => [g.dispatch_id, g.salida_planta]))
     for (const f of filas) {

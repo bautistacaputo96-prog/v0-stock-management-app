@@ -218,6 +218,7 @@ export function QueCamion({ puestoId, cargas, puedeCargar, onCambio }: { puestoI
     <div className="rounded-md border-2 border-amber-400 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-950">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-[13px] font-medium">{titulo} — ¿Qué camión es?</span>
+        {k.pedido_id && !k.dispatch_id && <Tag tono="blue" title="Se eligió lo programado, pero el remito no se pudo unir solo">programado, espera remito{k.programado?.obra ? ` · ${k.programado.obra}` : ""}</Tag>}
         <span className="flex-1" />
         {cargas.length > 1 && <>
           <span className="text-[11px]">{Math.min(i, cargas.length - 1) + 1} de {cargas.length}</span>

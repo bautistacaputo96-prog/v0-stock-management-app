@@ -45,6 +45,8 @@ export type CargaAuditoria = {
   revisada: boolean
   /** "No es de un despacho" (prueba o descarte), marcada en /carga (spec 2026-12-17, 9.6.b) */
   sin_despacho?: boolean
+  /** Lo programado elegido en /carga, esperando el remito del pedido (17/12) */
+  programado?: boolean
   /** cuándo se creó (para saber si es de hoy cuando no tiene hora) */
   created_at?: string | null
 }
@@ -70,15 +72,15 @@ export type FilaAuditoria = {
   cargas: CargaAuditoria[]
   extras: { litros: number; at: string; despues_de_terminar: boolean; usuario: string | null }[]
   salida_gps: string | null
-  union: "por id" | "por remito (Observación)" | "por camión y hora" | "por hora y m³" | "elegido en la planta" | "por el programado" | "a mano" | "sin despacho" | null
+  union: "por id" | "por remito (Observación)" | "por camión y hora" | "por hora y m³" | "elegido en la planta" | "por el programado" | "programado, espera remito" | "a mano" | "sin despacho" | null
 }
 
-export type Bandera = "sinRemito" | "sinCarga" | "difVol" | "desv" | "receta" | "aguaDist" | "aguaExtra" | "indumix" | "parada" | "simulada" | "noDespacho"
+export type Bandera = "sinRemito" | "sinCarga" | "difVol" | "desv" | "receta" | "aguaDist" | "aguaExtra" | "indumix" | "parada" | "simulada" | "noDespacho" | "esperaRemito"
 
 export const NOMBRE_BANDERA: Record<Bandera, string> = {
   sinRemito: "Sin remito", sinCarga: "Sin carga", difVol: "Dif. volumen", desv: "Desviación", receta: "Receta distinta",
   aguaDist: "Agua distinta", aguaExtra: "Agua extra", indumix: "Desde Indumix", parada: "Parada", simulada: "Simulada",
-  noDespacho: "No es de un despacho",
+  noDespacho: "No es de un despacho", esperaRemito: "Programado, espera remito",
 }
 
 /** Lo pesado fuera de la tolerancia de pesaje contra el teórico corregido (cemento 1 %, áridos 2 %, agua y aditivos 3 %). */
@@ -100,6 +102,8 @@ export function banderas(f: FilaAuditoria, ahora: number, tol?: Record<Grupo, nu
   const cs = f.cargas
   const principal = cs[0] || null
   if (!f.despacho && principal?.sin_despacho) b.push("noDespacho")
+  // Lo programado elegido en la planta que espera el remito del pedido: su propia etiqueta, no «Sin remito»
+  else if (!f.despacho && principal?.programado) b.push("esperaRemito")
   else if (!f.despacho && principal && principal.origen !== "prueba") {
     const fin = principal.fin_at ? new Date(principal.fin_at).getTime() : null
     if (fin == null || ahora - fin > 30 * MIN) b.push("sinRemito")

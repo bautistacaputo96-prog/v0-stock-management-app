@@ -6,6 +6,8 @@
  * durante o después). Nunca se escribe nada en Indumix.
  */
 import { diaAR } from "@/lib/carga/indumix"
+import { mismaPatente } from "@/lib/carga/auditoria"
+import { normalizarPatente } from "@/lib/carga/tipos"
 import type { Accion } from "@/lib/permisos"
 
 const MIN = 60_000
@@ -26,6 +28,8 @@ export const UNION = {
   sinDespacho: "sin despacho",
   /** Lo programado que eligió el plantista, unido solo al remito del mismo pedido cuando se cargó (17/12) */
   programado: "por el programado",
+  /** Lo programado elegido mientras el remito todavía no está */
+  esperaRemito: "programado, espera remito",
 } as const
 
 /**
@@ -95,11 +99,12 @@ export function renglonDespacho(d: Pick<DespachoLista, "created_at" | "remito" |
 
 /**
  * Las cargas que esperan "¿Qué camión es?": de hoy, de la planta real, con hora (las vistas tarde, sin hora, no: H3),
- * sin despacho, sin lo programado elegido (esas esperan su remito) y sin la marca. La más vieja primero.
+ * sin despacho, sin lo programado elegido (esas esperan su remito, salvo que tengan la alerta abierta: `abiertas`) y sin
+ * la marca. La más vieja primero.
  */
-export function cargasSinDespacho<T extends { origen: string; simulada: boolean; estado: string; dispatch_id: string | null; pedido_id?: string | null; resolucion?: { modo?: string } | null; contador_planta: number | null; created_at: string; fin_at?: string | null; inicio_at?: string | null }>(cargas: T[], ahora: number): T[] {
+export function cargasSinDespacho<T extends { id: string; origen: string; simulada: boolean; estado: string; dispatch_id: string | null; pedido_id?: string | null; resolucion?: { modo?: string } | null; contador_planta: number | null; created_at: string; fin_at?: string | null; inicio_at?: string | null }>(cargas: T[], ahora: number, abiertas: Set<string> = new Set()): T[] {
   return cargas
-    .filter((c) => c.origen === "indumix" && !c.simulada && c.estado === "leida" && !c.dispatch_id && !c.pedido_id && c.resolucion?.modo !== "sin_despacho" && !!(c.inicio_at || c.fin_at) && esDeHoy(c, ahora))
+    .filter((c) => c.origen === "indumix" && !c.simulada && c.estado === "leida" && !c.dispatch_id && (!c.pedido_id || abiertas.has(c.id)) && c.resolucion?.modo !== "sin_despacho" && !!(c.inicio_at || c.fin_at) && esDeHoy(c, ahora))
     .sort((a, b) => (a.inicio_at || a.fin_at || a.created_at).localeCompare(b.inicio_at || b.fin_at || b.created_at))
 }
 
@@ -135,8 +140,8 @@ export type ProgramadoLista = {
   mixer_id: string | null
 }
 
-export type ViajeFila = { id: string; pedido_id: string; plant_id: string | null; n: number; m3: number | null; hora_carga: string; mixer_id: string | null; estado: string; dispatch_id: string | null; patente: string | null; obra: string | null; cliente: string | null }
-export type PedidoFila = { id: string; plant_id: string; status: string | null; quantity_m3: number | null; dispatched_m3: number | null; scheduled_arrival_time: string | null; obra: string | null; cliente: string | null }
+export type ViajeFila = { id: string; pedido_id: string; plant_id: string | null; n: number; m3: number | null; hora_carga: string; mixer_id: string | null; estado: string; dispatch_id: string | null; patente: string | null; obra: string | null; cliente: string | null; suspendido?: boolean }
+export type PedidoFila = { id: string; plant_id: string; status: string | null; quantity_m3: number | null; dispatched_m3: number | null; scheduled_arrival_time: string | null; obra: string | null; cliente: string | null; suspendido_at?: string | null }
 
 const PEDIDO_CERRADO = ["cancelled", "completed", "delivered"]
 /** m³ que faltan despachar de un pedido (nunca negativo). */
@@ -145,16 +150,16 @@ export const m3Pendiente = (p: { quantity_m3: number | null; dispatched_m3: numb
 /**
  * «Programado para hoy»: los viajes planificados de la planta sin despachar (ni cancelados) que no tienen ya una carga
  * viva (`ocupados`), por hora de carga; después los pedidos de la planta con m³ pendientes que no tienen ningún viaje
- * planificado, por hora de llegada.
+ * planificado, por hora de llegada. Nada de un pedido suspendido.
  */
 export function programadosParaElegir(o: { viajes: ViajeFila[]; pedidos: PedidoFila[]; plantId: string; ocupados: Set<string> }): ProgramadoLista[] {
-  const viajes = o.viajes.filter((v) => v.plant_id === o.plantId && v.estado === "planificado" && !v.dispatch_id)
+  const viajes = o.viajes.filter((v) => v.plant_id === o.plantId && v.estado === "planificado" && !v.dispatch_id && !v.suspendido)
   const conViajes = new Set(viajes.map((v) => v.pedido_id))
   const deViajes: ProgramadoLista[] = viajes.filter((v) => !o.ocupados.has(v.id))
     .sort((a, b) => a.hora_carga.localeCompare(b.hora_carga) || a.n - b.n)
     .map((v) => ({ tipo: "viaje", viaje_id: v.id, pedido_id: v.pedido_id, n: v.n, hora: v.hora_carga, obra: v.obra, cliente: v.cliente, m3: v.m3 == null ? null : Number(v.m3), patente: v.patente, mixer_id: v.mixer_id }))
   const dePedidos: ProgramadoLista[] = o.pedidos
-    .filter((p) => p.plant_id === o.plantId && !PEDIDO_CERRADO.includes(String(p.status || "")) && !conViajes.has(p.id) && m3Pendiente(p) > 0.05)
+    .filter((p) => p.plant_id === o.plantId && !PEDIDO_CERRADO.includes(String(p.status || "")) && !p.suspendido_at && !conViajes.has(p.id) && m3Pendiente(p) > 0.05)
     .sort((a, b) => String(a.scheduled_arrival_time || "").localeCompare(String(b.scheduled_arrival_time || "")))
     .map((p) => ({ tipo: "pedido", viaje_id: null, pedido_id: p.id, n: null, hora: p.scheduled_arrival_time, obra: p.obra, cliente: p.cliente, m3: m3Pendiente(p), patente: null, mixer_id: null }))
   return [...deViajes, ...dePedidos]
@@ -165,37 +170,111 @@ export function textoProgramado(p: { obra: string | null; n: number | null; m3: 
   return [p.obra || "Obra sin nombre", p.n != null ? `viaje ${p.n}` : null, `${m3txt(p.m3)} m³`, p.patente].filter(Boolean).join(" · ")
 }
 
+/** ¿Se puede elegir? El pedido abierto, no suspendido, y el viaje (o el pedido) de hoy en Argentina. */
+export function programadoElegible(o: { hora: string | null | undefined; status?: string | null; suspendido_at?: string | null }, ahora: number): string | null {
+  if (PEDIDO_CERRADO.includes(String(o.status || ""))) return "Ese pedido ya está completo o cancelado."
+  if (o.suspendido_at) return "Ese pedido está suspendido."
+  const { desde, hasta } = rangoDiaAR(ahora)
+  const t = o.hora ? Date.parse(o.hora) : NaN
+  if (!Number.isFinite(t) || t < desde || t >= hasta) return "Eso no está programado para hoy."
+  return null
+}
+
 /**
  * Remito cargado ANTES de la carga: hasta 1 h antes de que arranque (si existía al elegir, se elegía el despacho).
- * Remito cargado DESPUÉS: hasta 4 h después de que termina (hoy en Canning se cargan juntos al mediodía).
+ * Remito cargado DESPUÉS: hasta que termina el día (en Canning se cargan todos juntos al mediodía: el 17/12, los de
+ * 07:50 a 11:30 se cargaron de 11:52 a 12:01). Si 4 h después del fin no hay ningún remito posible, la carga vuelve a
+ * «¿Qué camión es?» (se sigue buscando hasta el fin del día).
  */
 export const PEDIDO_ANTES_MS = HORA
-export const PEDIDO_DESPUES_MS = 4 * HORA
+export const PEDIDO_AVISO_MS = 4 * HORA
+/** Las 00:00 del día siguiente (Argentina) al de `t`. */
+export const finDiaAR = (t: number) => Date.parse(`${diaAR(t)}T00:00:00-03:00`) + 24 * HORA
 
-type CargaPedido = { id: string; pedido_id: string | null; mixer_id: string | null; inicio_at?: string | null; fin_at?: string | null; created_at: string }
-type DespachoPedido = { id: string; scheduled_dispatch_id: string | null; mixer_id: string | null; created_at: string }
+type CargaPedido = { id: string; pedido_id: string | null; mixer_id: string | null; patente_planta?: string | null; m3?: number | null; inicio_at?: string | null; fin_at?: string | null; created_at: string }
+type DespachoPedido = { id: string; scheduled_dispatch_id: string | null; mixer_id: string | null; patente?: string | null; m3?: number | null; created_at: string }
+/** Otra carga sin despacho: si su camión es el del remito, el remito es de ella (no se lo lleva la programada). */
+export type OtraCarga = { id: string; mixer_id?: string | null; patente_planta?: string | null }
+export type ResultadoPedido = {
+  unidas: { carga_id: string; dispatch_id: string }[]
+  /** más de un remito posible de camiones distintos, sin forma de decidir: no se une */
+  dudosas: { carga_id: string; posibles: string[] }[]
+  /** sin ningún remito posible todavía */
+  sinRemito: string[]
+}
+
+/** ¿El camión de la carga es el del remito? Por el camión (programado o elegido) o, si no, por la patente escrita en Indumix. */
+function mismoCamion(x: { mixer_id?: string | null; patente_planta?: string | null }, d: DespachoPedido): "si" | "no" | "?" {
+  if (x.mixer_id && d.mixer_id) return x.mixer_id === d.mixer_id ? "si" : "no"
+  if (x.patente_planta && d.patente) return mismaPatente(x.patente_planta, d.patente) ? "si" : "no"
+  return "?"
+}
 
 /**
- * Une cada carga que tiene lo programado elegido (pedido, sin despacho) con un remito del MISMO pedido: creado entre 1 h
- * antes de que arranque y 4 h después de que termina, del mismo camión si los dos lo tienen. Con varias cargas del
- * pedido, en orden de hora: la primera carga con el primer despacho. Los despachos tienen que venir ya sin carga viva.
+ * Une cada carga que tiene lo programado elegido (pedido, sin despacho) con un remito del MISMO pedido, creado entre
+ * 1 h antes de que arranque y el fin de su día. Los despachos tienen que venir ya sin carga viva.
+ * - Camión: el de la carga (o la patente escrita en Indumix) contra el del remito; si alguno coincide, solo esos.
+ * - Un remito cuyo camión es el de OTRA carga sin despacho (`otras` o las otras programadas) es de ella.
+ * - Desempate por m³ (±0,1).
+ * - Si quedan remitos de camiones distintos, no se une (va a «¿Qué camión es?» con los posibles). Del mismo camión (o
+ *   sin camión), en orden de hora: la primera carga con el primer remito.
  */
-export function unirPorPedido(cargas: CargaPedido[], despachos: DespachoPedido[]): { carga_id: string; dispatch_id: string }[] {
+export function unirPorPedido(cargas: CargaPedido[], despachos: DespachoPedido[], otras: OtraCarga[] = []): ResultadoPedido {
   const t = (x: string | null | undefined) => (x ? Date.parse(x) : NaN)
   const ord = [...cargas].filter((c) => c.pedido_id)
     .sort((a, b) => (t(a.inicio_at || a.fin_at || a.created_at) - t(b.inicio_at || b.fin_at || b.created_at)) || a.id.localeCompare(b.id))
   const ds = [...despachos].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))
   const usados = new Set<string>()
-  const out: { carga_id: string; dispatch_id: string }[] = []
-  for (const c of ord) {
+  const unidas: ResultadoPedido["unidas"] = []
+  const hechas = new Set<string>()
+  const duenos: OtraCarga[] = [...ord, ...otras.filter((x) => !ord.some((c) => c.id === x.id))]
+  const candidatos = (c: CargaPedido) => {
     const ini = t(c.inicio_at || c.fin_at || c.created_at)
     const fin = t(c.fin_at || c.inicio_at || c.created_at)
-    const d = ds.find((x) => !usados.has(x.id) && x.scheduled_dispatch_id === c.pedido_id
-      && t(x.created_at) >= ini - PEDIDO_ANTES_MS && t(x.created_at) <= fin + PEDIDO_DESPUES_MS
-      && (!c.mixer_id || !x.mixer_id || c.mixer_id === x.mixer_id))
-    if (!d) continue
-    usados.add(d.id)
-    out.push({ carga_id: c.id, dispatch_id: d.id })
+    let cand = ds.filter((d) => !usados.has(d.id) && d.scheduled_dispatch_id === c.pedido_id && t(d.created_at) >= ini - PEDIDO_ANTES_MS && t(d.created_at) < finDiaAR(fin))
+      .filter((d) => mismoCamion(c, d) !== "no")
+      .filter((d) => mismoCamion(c, d) === "si" || !duenos.some((x) => x.id !== c.id && !hechas.has(x.id) && mismoCamion(x, d) === "si"))
+    const si = cand.filter((d) => mismoCamion(c, d) === "si")
+    if (si.length) cand = si
+    if (c.m3 != null && Number.isFinite(Number(c.m3))) {
+      const m = cand.filter((d) => d.m3 != null && Math.abs(Number(d.m3) - Number(c.m3)) <= 0.1 + 1e-9)
+      if (m.length) cand = m
+    }
+    return cand
   }
-  return out
+  const camiones = (cand: DespachoPedido[]) => new Set(cand.map((d) => d.mixer_id || normalizarPatente(d.patente) || null).filter(Boolean)).size
+  // Varias vueltas: lo que se une en una puede destrabar otra (un remito usado deja de ser posible)
+  for (let cambio = true; cambio;) {
+    cambio = false
+    for (const c of ord) {
+      if (hechas.has(c.id)) continue
+      const cand = candidatos(c)
+      if (!cand.length || camiones(cand) >= 2) continue
+      usados.add(cand[0].id)
+      hechas.add(c.id)
+      unidas.push({ carga_id: c.id, dispatch_id: cand[0].id })
+      cambio = true
+    }
+  }
+  const dudosas: ResultadoPedido["dudosas"] = []
+  const sinRemito: string[] = []
+  for (const c of ord) {
+    if (hechas.has(c.id)) continue
+    const cand = candidatos(c)
+    if (!cand.length) sinRemito.push(c.id)
+    else dudosas.push({ carga_id: c.id, posibles: cand.map((d) => d.id) })
+  }
+  return { unidas, dudosas, sinRemito }
+}
+
+/**
+ * ¿La carga programada que no se unió vuelve a «¿Qué camión es?» (alerta abierta)? Con remitos dudosos, sí; si terminó
+ * su día, sí; si pasaron 4 h desde el fin sin ningún remito posible, sí. Devuelve el motivo o null (sigue esperando).
+ */
+export function avisoProgramado(c: { fin_at?: string | null; inicio_at?: string | null; created_at: string }, ahora: number, r: { dudosa: boolean; sinRemito: boolean }): string | null {
+  const fin = Date.parse(c.fin_at || c.inicio_at || c.created_at)
+  if (r.dudosa) return "Hay más de un remito posible del pedido, de camiones distintos."
+  if (ahora >= finDiaAR(fin)) return "Terminó el día y no apareció el remito del pedido."
+  if (r.sinRemito && ahora - fin > PEDIDO_AVISO_MS) return "Pasaron 4 h desde el fin y no hay ningún remito del pedido."
+  return null
 }

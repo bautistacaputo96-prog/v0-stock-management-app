@@ -29,7 +29,7 @@ export async function GET(req: Request) {
     const ahora = Date.now()
     let carga: any = null
     if (q.get("carga_id")) {
-      const { data } = await sb.from("cargas").select("id, puesto_id, fin_at, inicio_at, created_at, m3, dispatch_id").eq("id", q.get("carga_id")).maybeSingle()
+      const { data } = await sb.from("cargas").select("id, puesto_id, fin_at, inicio_at, created_at, m3, dispatch_id, pedido_id").eq("id", q.get("carga_id")).maybeSingle()
       if (!data || data.puesto_id !== puesto.id) return error("La carga no existe.", 404)
       carga = data
     }
@@ -52,7 +52,13 @@ export async function GET(req: Request) {
       obra: d.construction_sites?.name || null, cliente: d.clients?.name || null, formula: d.formulas?.code || null, m3: num(d.quantity_m3), is_test_dispatch: d.is_test_dispatch,
     }))
     const fin = carga ? new Date(carga.fin_at || carga.inicio_at || carga.created_at).getTime() : null
-    const posibles = carga && fin != null
+    // Una programada que espera el remito: los posibles son los remitos de su pedido que dejó la alerta
+    let dePedido: string[] | null = null
+    if (carga?.pedido_id && !carga.dispatch_id) {
+      const { data: al } = await sb.from("alertas_carga").select("detalle").eq("carga_id", carga.id).eq("tipo", "carga_desde_indumix").in("estado", ["abierta", "esperando_planta"]).limit(1)
+      dePedido = (((al || [])[0] as any)?.detalle?.posibles || []).map((x: any) => String(x?.id || "")).filter(Boolean)
+    }
+    const posibles = dePedido ? dePedido.filter((id) => !conCarga.has(id)) : carga && fin != null
       ? emparejarPorHora({ fin, m3: num(carga.m3) }, lista.filter((d) => !conCarga.has(d.id)).map((d) => ({ id: d.id, at: new Date(d.created_at).getTime(), m3: d.m3, formula_id: (filas.find((x) => x.id === d.id) || {}).formula_id }))).posibles
       : []
     const programados = hoy && puesto.sistema === "indumix" ? await programadosDeHoy(sb, puesto, ahora, carga?.id ?? null) : []

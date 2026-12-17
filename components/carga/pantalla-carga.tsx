@@ -386,7 +386,7 @@ function Pantalla({ plants, puedeCargar, puedeEditar, puedeResolver, puedeMuestr
 
       {puesto && ctx && tab === "carga" && real && (
         <div ref={grilla} className="grid gap-2" style={{ gridTemplateColumns: "280px minmax(0,1fr)", height: alto }}>
-          <PlantaReal ctx={ctx} cargas={D.cargas} vivo={D.vivo} puedeCargar={puedeCargar} ahora={ahora} ancho={anchoMedio} medio={medio}
+          <PlantaReal ctx={ctx} cargas={D.cargas} alertas={D.alertas} vivo={D.vivo} puedeCargar={puedeCargar} ahora={ahora} ancho={anchoMedio} medio={medio}
             onCambio={D.leer} onReporte={verReporte} />
         </div>
       )}
@@ -542,14 +542,16 @@ function Pantalla({ plants, puedeCargar, puedeEditar, puedeResolver, puedeMuestr
  * medio «¿Qué camión es?» y la planta en vivo leída de puestos_carga.vivo (cada 2 s). Sin CARGAR, PARAR, Suspender,
  * Bocina ni Extra agua (D15).
  */
-function PlantaReal({ ctx, cargas, vivo, puedeCargar, ahora, ancho, medio, onCambio, onReporte }: {
-  ctx: Contexto; cargas: CargaFila[]; vivo: { vivo: Record<string, any> | null; vivo_at: string | null } | null; puedeCargar: boolean; ahora: number; ancho: number
+function PlantaReal({ ctx, cargas, alertas, vivo, puedeCargar, ahora, ancho, medio, onCambio, onReporte }: {
+  ctx: Contexto; cargas: CargaFila[]; alertas: AlertaFila[]; vivo: { vivo: Record<string, any> | null; vivo_at: string | null } | null; puedeCargar: boolean; ahora: number; ancho: number
   medio: React.RefObject<HTMLElement | null>; onCambio: () => void; onReporte: (k: CargaFila) => void
 }) {
   const [cambiar, setCambiar] = useState<CargaFila | null>(null)
   const proxima = cargas.filter((c) => c.estado === "pendiente" && c.origen === "indumix" && !proximaVencida(c.created_at, ahora)).sort((a, b) => b.created_at.localeCompare(a.created_at))[0] || null
   const deHoy = cargas.filter((c) => c.origen === "indumix" && c.estado === "leida").sort((a, b) => (b.contador_planta ?? 0) - (a.contador_planta ?? 0))
-  const sinDesp = cargasSinDespacho(cargas, ahora)
+  // Una programada que espera el remito vuelve al cartel si su alerta se abrió (remitos dudosos o sin remito)
+  const abiertas = new Set(alertas.filter((a) => a.tipo === "carga_desde_indumix" && a.carga_id && ["abierta", "esperando_planta"].includes(a.estado)).map((a) => a.carga_id as string))
+  const sinDesp = cargasSinDespacho(cargas, ahora, abiertas)
   const v = vivo?.vivo || null
   const senalOk = !!vivo?.vivo_at && ahora - new Date(vivo.vivo_at).getTime() <= 60_000 && v?.indumix_ok !== false
   const abierta = v?.carga_abierta != null ? cargas.find((c) => c.contador_planta === v.carga_abierta) || null : null
@@ -896,6 +898,7 @@ function ReporteCarga({ k, filas, extras, ahora, onCerrar }: { k: CargaFila; fil
       id: k.id, origen: k.origen, simulada: k.simulada, estado: k.estado, contador: k.contador_planta, inicio_at: k.inicio_at, fin_at: k.fin_at, m3: k.m3, m3_cargados: k.m3_cargados, ciclos: k.ciclos,
       receta_numero: k.receta_numero, receta_ok: !(k.bloqueo?.items || []).some((i) => i.clave === "receta" && (!i.ok || i.aviso)), agua_distinta: k.agua_distinta, autorizada: !!k.autorizacion,
       parada: k.resolucion?.modo && !["cancelada", "sin_despacho"].includes(k.resolucion.modo) ? k.resolucion.modo : null, completa_carga_id: k.completa_carga_id, sin_despacho: k.resolucion?.modo === "sin_despacho",
+      programado: !k.dispatch_id && !!k.pedido_id,
       materiales: filas.map((f) => ({ ...f, material_id: null, grupo: INFO_SALIDA[f.salida].grupo, unidad: f.unidad || "" })) as any, plantista: k.arrancada_por, patente_planta: k.patente_planta, observacion_planta: k.observacion_planta, revisada: k.estado_auditoria === "revisada",
     }],
     extras, salida_gps: k.salida_gps || null, union: (k.union_remito as any) || null,
