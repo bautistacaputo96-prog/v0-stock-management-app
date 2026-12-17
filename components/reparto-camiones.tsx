@@ -27,7 +27,7 @@ import { leerDatosDia, armarVistaDia, ID_ALQUILADO, type DatosDia, type AjustesP
 import { datosInventado, datosDiaReal, validarDiaReal, TEXTO_PRACTICA, type DiaReal, type EscenarioPractica } from "@/lib/reparto-practica"
 import {
   contarTraslados, textoNoche, trasladoDe, mismoReparto, guardarReparto, guardarTraslado, validarReparto, lineaTraslados,
-  horaArgentina, estadoPedido, tiemposViaje, textoCamionDia, textoCamionCorto, origenesPorCamion, opcionesHora, minutosDeHora,
+  horaArgentina, estadoPedido, tiemposViaje, textoCamionCorto, origenesPorCamion, opcionesHora, minutosDeHora,
   volverASugerencia as volverASugerenciaFn, esFicticio, TEXTO_ESCENARIO, REGLAS_REPARTO, PERFIL_POR_DEFECTO,
   type Reparto, type PerfilId, type Prioridad, type Opciones,
 } from "@/lib/reparto"
@@ -43,7 +43,7 @@ import { textoEstadoMail, MAIL_ARMADO_A, MAIL_ARMADO_CC, type EstadoMail } from 
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { format } from "date-fns"
 import { es } from "date-fns/locale"
-import { AlertTriangle, ArrowLeftRight, ChevronDown, ChevronRight, CircleHelp, ListOrdered, Loader2, Mail, MapPin, Moon, MoreHorizontal, Plus, Send, Truck, X } from "lucide-react"
+import { AlertTriangle, ArrowLeftRight, ChevronDown, ChevronRight, CircleHelp, ListOrdered, Loader2, Mail, MapPin, Moon, MoreHorizontal, Plus, RotateCcw, Send, Truck, X } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 type Plant = { id: string; name: string }
@@ -312,6 +312,8 @@ function estiloPlanta(rep: RepartoDia, plantId: string) {
 }
 
 const CELDA_CAMBIADA = "border-amber-400 bg-amber-50 dark:bg-amber-950/40"
+/** Camiones del día (Ambas): Camión · Arranca · En el día · Termina · Cambiar; en el celular, Camión + Cambiar y abajo el resto */
+const GRILLA_CAMIONES = "grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-0.5 items-center sm:grid-cols-[9.5rem_10rem_minmax(0,1fr)_8rem_4.5rem]"
 const hhm = (m: number) => aHora(((Math.round(m) % 1440) + 1440) % 1440)
 /** Frase de cada perfil de tiempos (la del boceto) */
 const FRASE_PERFIL: Record<PerfilId, (tol: number) => string> = {
@@ -355,8 +357,10 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
   const [mailTrabajando, setMailTrabajando] = useState<"ver" | "enviar" | null>(null)
   // La última opción del cartel que se usó (con «Deshacer»)
   const [aplicada, setAplicada] = useState<Aplicada | null>(null)
+  // Camiones del día (Ambas): el camión con los controles abiertos («Cambiar»); uno por vez
+  const [camionAbierto, setCamionAbierto] = useState<string | null>(null)
   useEffect(() => { if (rep.activo && !rep.practica) cargarEmpresasBombeo(createClient()).then(setEmpresas) }, [rep.activo, rep.practica])
-  useEffect(() => { setAplicada(null) }, [rep.fechaDia])
+  useEffect(() => { setAplicada(null); setCamionAbierto(null) }, [rep.fechaDia])
 
   const v = rep.vista
   // Opciones de hora (6.4): se evalúa el día entero y se ofrecen los pedidos de la vista. Se arma con la configuración de
@@ -445,6 +449,13 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
     return [{ camionId: id, de, a, sale: ini, llega: ini + rep.traslado.minutos, aMano: origenes[id] === "a_mano" }]
   })
   const opcionesTraslados = res.traslados
+  // Camiones del día (Ambas): hora de salida de un traslado, como en textoCamionDia (la del traslado del armado si
+  // coincide; si no, llegada − traslado)
+  const salidaTramo = (camionId: string, t: { plantId: string; desde: number | null }) => {
+    if (t.desde == null) return null
+    const tr = opcionesTraslados.find((x) => x.camionId === camionId && x.a === t.plantId && Math.abs(x.llega - t.desde!) < 0.5)
+    return Math.max(0, tr ? tr.sale : t.desde - rep.traslado.minutos)
+  }
 
   async function guardarSoloReparto() {
     if (rep.practica) { toast({ title: TEXTO_PRACTICA }); return }
@@ -655,6 +666,64 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
     )
   }
 
+  /** Nombre de una planta con su color (el mismo que en los pedidos) */
+  const chipPlanta = (plantId: string) => (
+    <span className={cn("rounded border px-1.5 text-[11px] font-medium whitespace-nowrap", estiloPlanta(rep, plantId).bloque)}>{rep.nombres[plantId] || "la otra planta"}</span>
+  )
+  const PILDORA_CONFIRMAR = "rounded-full bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground whitespace-nowrap"
+  /**
+   * Camiones del día (Ambas): las celdas Arranca, En el día y Termina de un camión. En la compu son columnas de la
+   * grilla (sm:contents); en el celular, un renglón «arranca X · 11:21 → Y · termina Y». Se llama como función.
+   */
+  function celdasCamion({ id, r, taller, sinNoche }: { id: string; r: Reparto[string] | undefined; taller?: boolean; sinNoche?: boolean }) {
+    const fila = (txt: React.ReactNode) => <span className="order-2 col-span-2 pl-5 sm:pl-0 sm:col-span-3 text-muted-foreground">{txt}</span>
+    if (taller) return fila("en taller")
+    if (r && r.sale === false) return fila("no sale")
+    const ts = r?.tramos || []
+    const movido = arranques.find((x) => x.camionId === id)
+    const ult = ts.length ? ts[ts.length - 1].plantId : null
+    const fin = r?.duerme ?? null
+    const etiqueta = (t: string) => <span className="sm:hidden text-muted-foreground">{t}</span>
+    return (
+      <div className="order-2 col-span-2 pl-5 sm:pl-0 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 sm:contents">
+        {/* Arranca */}
+        <span className="inline-flex items-center gap-1 flex-wrap">
+          {etiqueta("arranca")}
+          {ts.length ? chipPlanta(ts[0].plantId) : <span className={PILDORA_CONFIRMAR}>a confirmar</span>}
+          {movido && ts.length > 0 && (
+            <span className="text-[11px] text-muted-foreground" title={`Durmió en ${rep.nombres[movido.de] || "la otra planta"}: sale a las ${hhm(movido.sale)} y llega a las ${hhm(movido.llega)}`}>(pasa a la mañana)</span>
+          )}
+        </span>
+        {/* En el día */}
+        <span className="inline-flex items-center gap-1 flex-wrap">
+          <span className="sm:hidden text-muted-foreground">·</span>
+          {ts.length > 1
+            ? ts.slice(1).map((t, k) => {
+                const h = salidaTramo(id, t)
+                return (
+                  <span key={k} className="inline-flex items-center gap-1 whitespace-nowrap">
+                    {k > 0 && <span className="text-muted-foreground">·</span>}
+                    {h != null && <span className="tabular-nums">{hhm(h)}</span>}
+                    <span className="text-muted-foreground">→</span>
+                    {chipPlanta(t.plantId)}
+                  </span>
+                )
+              })
+            : <span className="text-muted-foreground">{ts.length ? `todo el día en ${rep.nombres[ts[0].plantId] || "la otra planta"}` : "—"}</span>}
+        </span>
+        {/* Termina */}
+        <span className="inline-flex items-center gap-1 flex-wrap">
+          <span className="sm:hidden text-muted-foreground">· termina</span>
+          {fin ? chipPlanta(fin) : ult ? chipPlanta(ult) : null}
+          {fin && ult && fin !== ult && (
+            <span className="inline-flex text-muted-foreground" title={`Termina de trabajar en ${rep.nombres[ult] || "la otra planta"} y a la noche pasa a ${rep.nombres[fin] || "la otra planta"}`} aria-label={`A la noche pasa a ${rep.nombres[fin] || "la otra planta"}`}><Moon className="h-3 w-3" /></span>
+          )}
+          {!fin && !sinNoche && <span className={PILDORA_CONFIRMAR} title="Dónde duerme: a confirmar">a confirmar</span>}
+        </span>
+      </div>
+    )
+  }
+
   return (
     <Card>
       <CardContent className="p-3 sm:p-4 space-y-3">
@@ -763,56 +832,80 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
         ) : (
           <div className="space-y-1">
             <p className="text-xs text-muted-foreground">Camiones del día: dónde arranca cada uno, si pasa a la otra planta y dónde termina.</p>
-            <div className="rounded-md border divide-y">
+            {/* Una fila por camión: Camión · Arranca · En el día · Termina · Cambiar. En el celular, dos renglones. */}
+            <div className="rounded-md border divide-y text-xs">
+              <div className={cn(GRILLA_CAMIONES, "hidden sm:grid px-2.5 py-1 text-[11px] text-muted-foreground")}>
+                <span className="pl-5">Camión</span><span>Arranca</span><span>En el día</span><span>Termina</span><span />
+              </div>
               {(rep.datos?.mixers || []).map((m) => {
                 const taller = m.status === "maintenance" || m.status === "unavailable"
                 const r = vigente[m.id]
                 const sale = !taller && r?.sale !== false
                 const aMano = !taller && !!r && origenes[m.id] === "a_mano"
                 const editable = editaReparto && !taller
-                const txt = textoCamionDia({ camionId: m.id, patente: m.license_plate, r, nombres: rep.nombres, traslado: rep.traslado, traslados: opcionesTraslados, enTaller: taller })
+                const cambia = sale && editable && !!r
+                const abierto = cambia && camionAbierto === m.id
+                const volver = aMano && editable && !!v.sugerido[m.id]
                 return (
-                  <div key={m.id} className="px-2.5 py-1.5 space-y-1 text-xs">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <label className="flex items-center gap-1 shrink-0">
-                        <input type="checkbox" checked={sale} disabled={!editable} onChange={(ev) => { setAplicada(null); rep.setSale(m.id, ev.target.checked) }} aria-label={`${m.license_plate} sale`} />
-                        <span className="text-muted-foreground">Sale</span>
-                      </label>
-                      <span className={cn("min-w-0", !sale && "text-muted-foreground")}><strong>{m.license_plate}</strong>{txt.slice(m.license_plate.length)}</span>
-                      {!taller && r && <span className={cn("rounded-full px-1.5 py-0.5 text-[10px]", aMano ? "bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-100" : "bg-muted text-muted-foreground")}>{aMano ? "a mano" : "sugerido"}</span>}
-                      {aMano && editable && v.sugerido[m.id] && <Button size="sm" variant="link" className="h-auto px-0 text-xs" onClick={() => { setAplicada(null); rep.volverASugerencia(m.id) }}>Volver a la sugerencia</Button>}
+                  <div key={m.id} className={cn("px-2.5 py-1.5", !sale && "bg-muted/30 text-muted-foreground")}>
+                    <div className={GRILLA_CAMIONES}>
+                      <span className="order-0 flex items-center gap-1.5 min-w-0">
+                        <input type="checkbox" checked={sale} disabled={!editable} title="Sale" onChange={(ev) => { setAplicada(null); rep.setSale(m.id, ev.target.checked) }} aria-label={`${m.license_plate} sale`} />
+                        <strong className={cn("truncate", !sale && "font-medium")}>{m.license_plate}</strong>
+                        {aMano && <span className="rounded-full px-1.5 py-0.5 text-[10px] bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-100 whitespace-nowrap">a mano</span>}
+                        {volver && (
+                          <button type="button" className="text-muted-foreground hover:text-foreground" title="Volver a la sugerencia" aria-label={`${m.license_plate}: volver a la sugerencia`} onClick={() => { setAplicada(null); rep.volverASugerencia(m.id) }}><RotateCcw className="h-3 w-3" /></button>
+                        )}
+                      </span>
+                      <span className="order-1 sm:order-3 justify-self-end">
+                        {cambia && (
+                          <Button size="sm" variant={abierto ? "default" : "outline"} className="h-6 px-2 text-xs" aria-expanded={abierto}
+                            onClick={() => setCamionAbierto(abierto ? null : m.id)}>{abierto ? "Listo" : "Cambiar"}</Button>
+                        )}
+                      </span>
+                      {celdasCamion({ id: m.id, r, taller })}
                     </div>
-                    {sale && editable && r && (
-                      <div className="flex items-center gap-1.5 flex-wrap pl-5">
-                        <span className="text-muted-foreground">Arranca en</span>
-                        <PlantaBotones plantas={rep.plantas} valor={r.tramos[0]?.plantId ?? null} onElegir={(pl) => { if (!pl) return; setAplicada(null); rep.setArranca(m.id, pl) }} />
+                    {abierto && r && (
+                      <div className="mt-1.5 rounded-md border bg-muted/40 px-2.5 py-2 flex items-center gap-x-3 gap-y-1.5 flex-wrap">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="text-muted-foreground">Arranca en</span>
+                          <PlantaBotones plantas={rep.plantas} valor={r.tramos[0]?.plantId ?? null} onElegir={(pl) => { if (!pl) return; setAplicada(null); rep.setArranca(m.id, pl) }} />
+                        </span>
                         {r.tramos.slice(1).map((t, k) => (
-                          <span key={k} className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5">
+                          <span key={k} className="inline-flex items-center gap-1 rounded border bg-background px-1.5 py-0.5">
                             {r.tramos.slice(0, k + 1).some((x) => x.plantId === t.plantId) ? "vuelve a" : "pasa a"} {rep.nombres[t.plantId]} a las
-                            <Hora24 className="h-6 w-[60px] text-xs" value={t.desde != null ? hhm(t.desde - rep.traslado.minutos) : ""} onChange={(h) => { setAplicada(null); rep.setCambio(m.id, k + 1, h) }} />
+                            <Hora24 className="h-7 w-[5rem] shrink-0 px-2 text-center text-sm" value={t.desde != null ? hhm(t.desde - rep.traslado.minutos) : ""} onChange={(h) => { setAplicada(null); rep.setCambio(m.id, k + 1, h) }} />
                             <button type="button" className="text-muted-foreground hover:text-destructive" title="Quitar este traslado" aria-label="Quitar este traslado" onClick={() => { setAplicada(null); rep.quitarCambio(m.id, k + 1) }}><X className="h-3 w-3" /></button>
                           </span>
                         ))}
                         {r.tramos.length > 0 && r.tramos.length <= REGLAS_REPARTO.maxCambios && (
-                          <Button size="sm" variant="ghost" className="h-6 px-1.5 text-xs gap-0.5" onClick={() => { setAplicada(null); rep.agregarCambio(m.id) }}><Plus className="h-3 w-3" />traslado</Button>
+                          <Button size="sm" variant="ghost" className="h-6 px-1.5 text-xs gap-0.5" onClick={() => { setAplicada(null); rep.agregarCambio(m.id) }}><Plus className="h-3 w-3" />{r.tramos.length > 1 ? "otro traslado" : "traslado"}</Button>
                         )}
-                        <span className="text-muted-foreground ml-1">Termina en</span>
-                        <PlantaBotones plantas={rep.plantas} valor={r.duerme} conferir onElegir={(pl) => { setAplicada(null); rep.setDuerme(m.id, pl) }} />
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className="text-muted-foreground">Termina en</span>
+                          <PlantaBotones plantas={rep.plantas} valor={r.duerme} conferir onElegir={(pl) => { setAplicada(null); rep.setDuerme(m.id, pl) }} />
+                        </span>
+                        {volver && <Button size="sm" variant="link" className="h-auto px-0 text-xs" onClick={() => { setAplicada(null); rep.volverASugerencia(m.id) }}>Volver a la sugerencia</Button>}
                       </div>
                     )}
                     {avisosCamion(m.id).map((a, i) => (
-                      <p key={i} className="pl-5 text-amber-700 dark:text-amber-400 flex items-start gap-1"><AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" />{a.texto}</p>
+                      <p key={i} className="mt-0.5 pl-5 text-amber-700 dark:text-amber-400 flex items-start gap-1"><AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" />{a.texto}</p>
                     ))}
                   </div>
                 )
               })}
               {editaReparto && (
-                <div className="px-2.5 py-1.5 text-xs flex items-center gap-2 flex-wrap">
-                  <label className="flex items-center gap-1">
-                    <input type="checkbox" checked={conAlquilado} onChange={(ev) => { setAplicada(null); rep.setAlquilado(ev.target.checked ? null : false) }} aria-label="Alquilado sale" />
-                    <span className="text-muted-foreground">Sale</span>
-                  </label>
-                  <span><strong>Alquilado</strong>{conAlquilado ? textoCamionDia({ camionId: ID_ALQUILADO, patente: "", r: { sale: true, tramos: (res.tramos[ID_ALQUILADO] || []).map((t) => ({ plantId: t.plantId, desde: t.desde })), duerme: null }, nombres: rep.nombres, traslado: rep.traslado, traslados: opcionesTraslados }).replace(/^: /, ": ") : ": a confirmar (camión de 8 m³ para probar; no se guarda)"}</span>
+                <div className={cn("px-2.5 py-1.5", !conAlquilado && "text-muted-foreground")}>
+                  <div className={GRILLA_CAMIONES}>
+                    <label className="order-0 flex items-center gap-1.5">
+                      <input type="checkbox" checked={conAlquilado} title="Sale" onChange={(ev) => { setAplicada(null); rep.setAlquilado(ev.target.checked ? null : false) }} aria-label="Alquilado sale" />
+                      <strong className={cn(!conAlquilado && "font-medium")}>Alquilado</strong>
+                    </label>
+                    <span className="order-1 sm:order-3" />
+                    {conAlquilado
+                      ? celdasCamion({ id: ID_ALQUILADO, r: { sale: true, tramos: (res.tramos[ID_ALQUILADO] || []).map((t) => ({ plantId: t.plantId, desde: t.desde })), duerme: null }, sinNoche: true })
+                      : <span className="order-2 col-span-2 pl-5 sm:pl-0 sm:col-span-3">tildalo para probar con un camión más (no se guarda)</span>}
+                  </div>
                 </div>
               )}
             </div>
