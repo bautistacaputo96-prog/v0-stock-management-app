@@ -100,7 +100,14 @@ export type Reparto = Record<string, RepartoCamion>
  * corte = último ingreso de la obra (construction_sites.reception_hours_end, minutos del día; null = sin corte).
  * idaOtras = ida real (GPS) de la obra desde las otras plantas: con eso un camión vuelve directo a la otra planta.
  */
-export type PedidoReparto = { p: PedidoParaViajes; existentes: ViajeRow[]; obra: string; corte?: number | null; idaOtras?: Record<string, number> }
+export type PedidoReparto = {
+  p: PedidoParaViajes; existentes: ViajeRow[]; obra: string; corte?: number | null; idaOtras?: Record<string, number>
+  /**
+   * GPS de hoy (spec 2026-12-17-dia-camiones-gps-hoy, D12): el próximo viaje no descarga antes de esto (minutos del día;
+   * el fin de descarga más tardío de los hechos). Sin el campo, nada cambia.
+   */
+  libreDesde?: number
+}
 
 /** Un viaje del día en minutos (del armado o fijo: ya despachado) */
 export type ViajeDia = {
@@ -615,7 +622,8 @@ function armarCon(ent: EntradaDia, modo: { config: ConfigDia | null; reparto: Re
     const e = entradaPedido(p, pr.existentes, pl.prm)
     if (e.pendiente <= 0.01) continue
     const hora0 = (Date.parse(p.scheduled_arrival_time) - e.base) / MIN
-    const llegada = ent.llegadas && ent.llegadas[p.id] != null ? ent.llegadas[p.id] + (e.llegada - hora0) : e.llegada + (e.base - ent.base) / MIN
+    const llegada0 = ent.llegadas && ent.llegadas[p.id] != null ? ent.llegadas[p.id] + (e.llegada - hora0) : e.llegada + (e.base - ent.base) / MIN
+    const llegada = pr.libreDesde != null ? Math.max(llegada0, pr.libreDesde) : llegada0
     const m3s = repartirM3(e.pendiente, m3PorViajeDe(p))
     const hechos = pr.existentes.filter((v) => v.estado === "despachado").length
     const corte = ent.cortes && p.id in ent.cortes ? ent.cortes[p.id] : pr.corte ?? null

@@ -39,6 +39,8 @@ export type ViajeRow = {
   origen?: OrigenViajes
   actualizado_por?: string | null
   updated_at?: string | null
+  /** Hecho visto por el GPS de hoy (solo en memoria: nunca va a la base; spec 2026-12-17-dia-camiones-gps-hoy, D8) */
+  gpsHoy?: boolean
 }
 
 /** Quién armó los viajes: al guardar el pedido (automatico), "Guardar plan del día" o el gerenciador. */

@@ -127,14 +127,18 @@ export async function guardarCorteObra(sb: any, obra: { id: string; nombre: stri
   return { error: null }
 }
 
-/** «Tiempos: Recomendados · prioridad fuerte: obra A · prioridad: obra B» (la Actividad del guardado; no se guardan) */
-export function textoPlanActividad(perfil: PerfilId, prioridades: Record<string, Prioridad>, nombre: (pedidoId: string) => string): Record<string, string> {
+/**
+ * «Tiempos: Recomendados · prioridad fuerte: obra A · prioridad: obra B» (la Actividad del guardado; no se guardan) y, si se
+ * aplicaron, los tiempos de hoy del GPS: «Tiempos de hoy (GPS): obra A ~45 min en obra (lo normal 18)» (D15 del 17/12).
+ */
+export function textoPlanActividad(perfil: PerfilId, prioridades: Record<string, Prioridad>, nombre: (pedidoId: string) => string, tiemposHoy: string[] = []): Record<string, string> {
   const fuertes = Object.entries(prioridades).filter(([, x]) => x === "fuerte").map(([id]) => nombre(id))
   const normales = Object.entries(prioridades).filter(([, x]) => x === "normal").map(([id]) => nombre(id))
   return {
     Tiempos: REGLAS_REPARTO.perfiles[perfil]?.nombre || perfil,
     ...(fuertes.length ? { "Prioridad fuerte": lista(fuertes) } : {}),
     ...(normales.length ? { Prioridad: lista(normales) } : {}),
+    ...(tiemposHoy.length ? { "Tiempos de hoy (GPS)": tiemposHoy.join(" · ") } : {}),
   }
 }
 
@@ -171,6 +175,8 @@ export type PlanGuardar = {
   titulo: string
   /** "Se guarda el reparto de las dos plantas, los viajes de 3 pedidos y se confirman 2 (Santa Rita, Pampero)." */
   texto: string
+  /** Tiempos de hoy del GPS aplicados (van a la Actividad, D15 del 17/12) */
+  tiemposHoy: string[]
 }
 
 const lista = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} y ${xs[xs.length - 1]}` : xs[0] || "")
@@ -197,6 +203,9 @@ export function planGuardarYConfirmar(args: {
   manuales?: string[]
   /** El tilde del cartel: rearmar también los ajustados a mano (`resultado` tiene que venir rearmándolos) */
   rearmarManuales?: boolean
+  /** GPS de hoy (D15 del 17/12): viajes sin remito tomados como hechos (no se graban) y tiempos de hoy aplicados */
+  hechosGps?: number
+  tiemposHoy?: string[]
 }): PlanGuardar {
   const { pedidos, ajustes } = args
   const horas = pedidos.flatMap((p) => (ajustes[p.id]?.hora && args.puedeAjustar(p) ? [{ pedido: p, hora: ajustes[p.id].hora! }] : []))
@@ -231,11 +240,13 @@ export function planGuardarYConfirmar(args: {
   if (cortes.length) partes.push(`el último ingreso de ${cortes.length === 1 ? cortes[0].obra.nombre : `${cortes.length} obras`}`)
   if (viajes.length) partes.push(`los viajes de ${viajes.length} ${viajes.length === 1 ? "pedido" : "pedidos"}`)
   const conf = confirmar.length ? `se ${confirmar.length === 1 ? "confirma 1" : `confirman ${confirmar.length}`} (${lista(confirmar.map((p) => p.nombre))})` : ""
-  const texto = partes.length
+  const texto0 = partes.length
     ? `Se guarda ${lista(partes)}${conf ? ` y ${conf}` : ""}.`
     : conf ? `${conf.charAt(0).toUpperCase()}${conf.slice(1)}.` : "No hay nada para guardar ni confirmar."
+  const n = args.hechosGps || 0
+  const texto = n > 0 ? `${texto0} Se toman como hechos ${n} ${n === 1 ? "viaje" : "viajes"} que vio el GPS sin remito.` : texto0
   return {
-    horas, metodos, reparto, cortes, viajes, confirmar, titulo: `Guardar y confirmar el ${args.tituloDia}.`, texto,
+    horas, metodos, reparto, cortes, viajes, confirmar, titulo: `Guardar y confirmar el ${args.tituloDia}.`, texto, tiemposHoy: args.tiemposHoy || [],
     manuales: pedidos.filter((p) => manuales.has(p.id)).map((p) => ({ id: p.id, nombre: p.nombre })),
   }
 }

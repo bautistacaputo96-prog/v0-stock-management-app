@@ -6,10 +6,11 @@
  * la usan la pantalla, el mail y el resumen para el WhatsApp de Concretus, así los tres dicen lo mismo.
  */
 import { parametrosDePlanta } from "@/lib/planificador"
-import { cargarViajes, conTiemposGps, parametrosConGps, viajeMinDe, descargaDe, type PedidoParaViajes, type ViajeRow } from "@/lib/viajes"
+import { cargarViajes, conTiemposGps, parametrosConGps, viajeMinDe, descargaDe, m3PorViajeDe, m3Entregados, type PedidoParaViajes, type ViajeRow } from "@/lib/viajes"
 import { cargarTiemposGps, type TiemposGps } from "@/lib/gps-viajes"
+import { descargasDeHoy, tiempoDeHoy, textoTiempoHoyActividad, GPS_HOY, type GpsHoy, type ViajeHoy, type TiempoHoy, type DescargaHoy } from "@/lib/gps-hoy"
 import {
-  armarDia, dondeDuermen, repartoDe, avisosEdicion, avisosSuperposicion, viajesDia, trasladoDe, cargarReparto,
+  armarDia, dondeDuermen, repartoDe, REGLAS_REPARTO, avisosEdicion, avisosSuperposicion, viajesDia, trasladoDe, cargarReparto,
   cargarTraslado, nombreVisible, filasPedidos, resumenNumeros, mismoReparto, minutosDeHora, PREFIJO_ESCENARIO,
   type PerfilId, type Prioridad, type PlantaReparto, type CamionReparto, type Reparto, type PedidoReparto, type ContextoReparto, type RepartoGuardado,
   type FilaTraslado, type Aviso, type ViajeDia, type EntradaDia, type ResultadoDia, type Noche, type FilaPedido,
@@ -169,6 +170,90 @@ export function conHechos(p: PedidoDia, existentes: ViajeRow[], d: Pick<DatosDia
   return out
 }
 
+/**
+ * GPS de hoy (spec 2026-12-17-dia-camiones-gps-hoy, D8): horas de un viaje visto por el GPS, las reales o, las que
+ * faltan (viaje en curso), estimadas: yendo → llega max(salida + ida, ahora + lo que le falta); en obra → termina
+ * max(inicio de su descarga + descarga normal, ahora + 5); volviendo → llega a planta max(salida de obra + vuelta, ahora +
+ * lo que le falta). Milisegundos.
+ */
+export function horasViajeHoy(v: ViajeHoy, p: PedidoParaViajes, m3: number, prm: import("@/lib/planificador").Parametros, ahora: number, inicioDescarga?: number | null) {
+  const MIN = 60_000
+  const ida = viajeMinDe(p) * MIN
+  const vuelta = Math.round(viajeMinDe(p) * REGLAS_REPARTO.vueltaFactor) * MIN
+  const descarga = descargaDe(p, m3, prm) * MIN
+  const falta = (Number(v.faltanMin) || 0) * MIN
+  const salida = Date.parse(v.salida)
+  const llegada = v.llegadaObra ? Date.parse(v.llegadaObra) : Math.max(salida + ida, v.estado === "yendo" ? ahora + falta : -Infinity)
+  const fin = v.salidaObra ? Date.parse(v.salidaObra)
+    : v.estado === "en_obra" ? Math.max((inicioDescarga ?? llegada) + descarga, ahora + GPS_HOY.enObraRestanteMin * MIN)
+    : llegada + descarga
+  const vueltaT = v.llegadaPlanta ? Date.parse(v.llegadaPlanta)
+    : v.estado === "volviendo" ? Math.max(fin + vuelta, ahora + falta)
+    : fin + prm.lavadoMin * MIN + vuelta
+  return { carga: salida - prm.cargaMin * MIN, salida, llegada: Math.max(llegada, salida), fin: Math.max(fin, llegada, salida), vuelta: Math.max(vueltaT, fin, llegada, salida) }
+}
+
+/**
+ * Los viajes del GPS de hoy de un pedido, como hechos en memoria (D8). Cada viaje es como mucho una fila `despachado`:
+ * - con un remito que la pantalla ya leyó: lo hace `conHechos` (con las horas del GPS de hoy en `gpsDespachos`);
+ * - con un remito que la pantalla todavía no leyó: una fila con ese dispatch_id y los m³ del remito;
+ * - sin remito: consume el viaje planificado del mismo camión con la salida más cercana (± 60 min) o se suma con un
+ *   número libre (m³ los del planificado o los m³ por viaje, con tope en lo que falta).
+ * Las filas nuevas o tocadas van marcadas `gpsHoy` (nunca van a la base).
+ */
+export function conGpsHoy(p: PedidoParaViajes, existentes: ViajeRow[], viajes: ViajeHoy[], d: Pick<DatosDia, "despachos">, prm: import("@/lib/planificador").Parametros, ahora: number, inicios: Map<ViajeHoy, number> = new Map()): ViajeRow[] {
+  const leidos = new Set((d.despachos || []).map((x) => x.id))
+  const out = existentes.map((v) => ({ ...v }))
+  const iso = (t: number) => new Date(t).toISOString()
+  const filaHoras = (h: ReturnType<typeof horasViajeHoy>) => ({ hora_carga: iso(h.carga), hora_salida: iso(h.salida), hora_llegada: iso(h.llegada), hora_fin_descarga: iso(h.fin), hora_vuelta: iso(h.vuelta) })
+  const libre = () => { const usados = new Set(out.filter((v) => v.estado !== "planificado").map((v) => v.n)); let n = 1; while (usados.has(n)) n++; return n }
+  for (const v of [...viajes].sort((a, b) => a.salida.localeCompare(b.salida))) {
+    if (v.dispatchId && leidos.has(v.dispatchId)) continue
+    if (v.dispatchId) {
+      if (out.some((x) => x.dispatch_id === v.dispatchId)) continue
+      const m3 = Number(v.m3Remito) || m3PorViajeDe(p)
+      out.push({ pedido_id: p.id, plant_id: p.plant_id, n: libre(), m3, ...filaHoras(horasViajeHoy(v, p, m3, prm, ahora, inicios.get(v))), mixer_id: v.mixerId, estado: "despachado", dispatch_id: v.dispatchId, gpsHoy: true })
+      continue
+    }
+    const falta = Math.round((Number(p.quantity_m3) - m3Entregados(p, out)) * 100) / 100
+    if (falta <= 0.01) continue
+    const salida = Date.parse(v.salida)
+    const plan = out
+      .filter((x) => x.estado === "planificado" && x.mixer_id === v.mixerId && Math.abs(Date.parse(x.hora_salida) - salida) <= GPS_HOY.consumirPlanificadoMin * 60_000)
+      .sort((a, b) => Math.abs(Date.parse(a.hora_salida) - salida) - Math.abs(Date.parse(b.hora_salida) - salida))[0]
+    if (plan) {
+      const m3 = Math.min(Number(plan.m3) || m3PorViajeDe(p), falta)
+      Object.assign(plan, { m3, ...filaHoras(horasViajeHoy(v, p, m3, prm, ahora, inicios.get(v))), estado: "despachado", gpsHoy: true })
+    } else {
+      const m3 = Math.min(m3PorViajeDe(p), falta)
+      out.push({ pedido_id: p.id, plant_id: p.plant_id, n: libre(), m3, ...filaHoras(horasViajeHoy(v, p, m3, prm, ahora, inicios.get(v))), mixer_id: v.mixerId, estado: "despachado", dispatch_id: null, gpsHoy: true })
+    }
+  }
+  return out
+}
+
+/** Lo que el GPS de hoy le dice a un pedido (para la pantalla y el guardado) */
+export type HoyPedido = {
+  /** Hechos que vio el GPS sin remito (tomados como hechos) */
+  hechosGps: number
+  obraId: string | null
+  tiempos: TiempoHoy | null
+  /** «Usar lo normal» en su obra */
+  apagado: boolean
+  /** Lo que se le aplica al motor (solo pedidos pendientes) */
+  usaDescarga: boolean
+  usaIda: boolean
+}
+export type HoyVista = {
+  hora: string
+  sinPedido: number
+  /** Total de viajes sin remito tomados como hechos */
+  hechosGps: number
+  pedidos: Record<string, HoyPedido>
+  /** Para la Actividad del guardado (D15): «obra A ~45 min en obra (lo normal 18)» */
+  tiemposAplicados: string[]
+}
+
 /** El pedido con la hora y el método cambiados en la pantalla (sin guardar) */
 export function aplicarAjustes<P extends PedidoDia>(p: P, a: AjustesPedidos[string] | undefined, fecha: string): P {
   if (!a) return p
@@ -220,6 +305,8 @@ export type VistaDia = {
   cortes: Record<string, number | null>
   /** Con el camión alquilado (no se puede guardar) */
   alquilado: boolean
+  /** GPS de hoy aplicado (null sin `gpsHoy`, otro día o en la práctica) */
+  hoy: HoyVista | null
 }
 
 /**
@@ -236,6 +323,14 @@ export function armarVistaDia(d: DatosDia, opts: {
   alquilado?: string | null
   /** Rearma también los pedidos con viajes del plan del día guardados (el primer toque o «Ordenar el día»); sin esto, lo guardado manda */
   rearmarPlan?: boolean
+  /**
+   * GPS de hoy (spec 2026-12-17-dia-camiones-gps-hoy): viajes hechos con su hora real, aunque no haya remito; camiones
+   * ocupados hasta su vuelta; tiempos de hoy si se repiten; el próximo viaje no descarga antes del fin de los hechos
+   * (`libreDesde`). Solo si es del mismo día. `ahora` = la hora de la lectura.
+   */
+  gpsHoy?: GpsHoy | null
+  /** Obras con «Usar lo normal» (no se usan los tiempos de hoy) */
+  tiemposHoyApagados?: Set<string>
 } = {}): VistaDia {
   const { fecha, base } = d
   const plantas: PlantaReparto[] = d.plants.map((p) => {
@@ -263,19 +358,54 @@ export function armarVistaDia(d: DatosDia, opts: {
   const prmDe = (id: string) => plantas.find((p) => p.id === id)?.prm
   const ajustes = opts.ajustes || {}
   const pedidos = d.pedidosHoy.map((p) => aplicarAjustes(p, ajustes[p.id], fecha))
-  const aPedidos = (ps: PedidoDia[]): PedidoReparto[] => ps
+  // GPS de hoy: solo si la lectura es de este día
+  const gpsHoy = opts.gpsHoy && opts.gpsHoy.conectado && opts.gpsHoy.fecha === fecha ? opts.gpsHoy : null
+  const ahoraGps = gpsHoy ? opts.ahora ?? Date.parse(gpsHoy.hora) : 0
+  const descargasHoy = gpsHoy ? descargasDeHoy(gpsHoy.viajes) : null
+  const inicios = new Map<ViajeHoy, number>()
+  for (const xs of descargasHoy?.values() || []) for (const x of xs) inicios.set(x.viaje, x.inicio)
+  const hoyPedidos: Record<string, HoyPedido> = {}
+  const tiemposAplicados: string[] = []
+  /** Los hechos del GPS de hoy, los tiempos de hoy (si se repiten) y desde cuándo puede descargar el próximo (D8, D11, D12) */
+  const conHoy = (p: PedidoDia, pg: PedidoDia, prm: import("@/lib/planificador").Parametros, existentes: ViajeRow[]) => {
+    const vs = gpsHoy!.viajes.filter((v) => v.pedidoId === p.id)
+    const ex = conGpsHoy(pg, existentes, vs, d, prm, ahoraGps, inicios)
+    const obraId = p.construction_site_id ?? p.construction_sites?.id ?? null
+    const desc: DescargaHoy[] = (obraId && descargasHoy?.get(obraId)) || []
+    const tiempos = desc.length
+      ? tiempoDeHoy({ pedidoId: p.id, plantId: p.plant_id, descargas: desc, normalDescarga: descargaDe(pg, m3PorViajeDe(pg), prm) + (prm.lavadoMin || 0), normalIda: viajeMinDe(pg) })
+      : null
+    const apagado = !!obraId && !!opts.tiemposHoyApagados?.has(obraId)
+    const pendiente = p.status !== "completed" && p.status !== "cancelled"
+    const usaDescarga = !!tiempos?.descarga.aplica && !apagado && pendiente
+    const usaIda = !!tiempos?.ida.aplica && !apagado && pendiente
+    hoyPedidos[p.id] = { hechosGps: ex.filter((v) => v.gpsHoy && !v.dispatch_id).length, obraId, tiempos, apagado, usaDescarga, usaIda }
+    if ((usaDescarga || usaIda) && tiempos) tiemposAplicados.push(textoTiempoHoyActividad(nombreVisible(p.construction_sites?.name) || "Pedido", tiempos, usaDescarga, usaIda))
+    // D11: en memoria sobre el pedido que va al motor (los hechos ya tienen sus horas)
+    const m3 = m3PorViajeDe(pg)
+    const pm: PedidoDia = {
+      ...pg,
+      ...(usaDescarga ? { descarga_min: Math.max(5, Math.round(((tiempos!.descarga.min! - (prm.lavadoMin || 0)) * 8) / m3)) } : {}),
+      ...(usaIda ? { viaje_min: tiempos!.ida.min! } : {}),
+    }
+    // D12: el próximo viaje no descarga antes del fin de descarga más tardío de los hechos
+    const fines = ex.filter((v) => v.estado === "despachado").map((v) => (Date.parse(v.hora_fin_descarga) - base) / 60_000)
+    return { p: pm, existentes: ex, ...(fines.length ? { libreDesde: Math.max(...fines) } : {}) }
+  }
+  const aPedidos = (ps: PedidoDia[], hoy = false): PedidoReparto[] => ps
     .filter((p) => prmDe(p.plant_id))
     .map((p) => {
       const pg = conTiemposGps(p, prmDe(p.plant_id)!, d.tiempos)
       // Ida real de la obra desde las otras plantas (para volver directo a la otra planta)
       const obraGps = p.construction_site_id && d.tiempos ? d.tiempos.obras[p.construction_site_id] : null
       const idaOtras = Object.fromEntries(plantas.filter((x) => x.id !== p.plant_id && obraGps?.ida[x.id]?.min).map((x) => [x.id, Number(obraGps!.ida[x.id].min)]))
+      const existentes = conHechos(pg, d.viajes[p.id] || [], hoy && gpsHoy ? conDespachosHoy(d, gpsHoy, pg, prmDe(p.plant_id)!, ahoraGps, inicios) : d, prmDe(p.plant_id)!)
       return {
-        p: pg, existentes: conHechos(pg, d.viajes[p.id] || [], d, prmDe(p.plant_id)!), obra: nombreVisible(p.construction_sites?.name) || "Pedido",
+        ...(hoy && gpsHoy ? conHoy(p, pg, prmDe(p.plant_id)!, existentes) : { p: pg, existentes }), obra: nombreVisible(p.construction_sites?.name) || "Pedido",
         corte: minutosDeHora(p.construction_sites?.reception_hours_end), ...(Object.keys(idaOtras).length ? { idaOtras } : {}),
       }
     })
-  const pedidosR = aPedidos(pedidos)
+  const pedidosR = aPedidos(pedidos, true)
   const existentesDe = (id: string) => pedidosR.find((x) => x.p.id === id)?.existentes || d.viajes[id] || []
   // Lo ya despachado de cada pedido (para la columna Viajes y Comienza)
   const hechos = Object.fromEntries(pedidosR.map((x) => {
@@ -331,5 +461,26 @@ export function armarVistaDia(d: DatosDia, opts: {
     fecha, base, plantas, nombres, patentes, traslado, amanece, fuenteAmanece, delDia, camiones, noSalen, pedidos, entrada, sugerencia,
     noche, sugerido, efectivo, vigente, resultado, referencia, avisos, contexto, filas, numeros: resumenNumeros(resultado, filas), obraDe,
     manuales, rearmaManuales: !!opts.rearmarManuales, planDia, perfil, prioridades, cortes, alquilado,
+    hoy: gpsHoy
+      ? { hora: gpsHoy.hora, sinPedido: gpsHoy.sinPedido, hechosGps: Object.values(hoyPedidos).reduce((s, x) => s + x.hechosGps, 0), pedidos: hoyPedidos, tiemposAplicados }
+      : null,
   }
+}
+
+/**
+ * Los despachos que la pantalla ya leyó, con las horas del GPS de hoy de su viaje (las de viajes_gps, que se arma a la
+ * noche, ganan si están). Así `conHechos` los pone con la hora real o estimada del GPS de hoy.
+ */
+function conDespachosHoy(d: DatosDia, g: GpsHoy, p: PedidoDia, prm: import("@/lib/planificador").Parametros, ahora: number, inicios: Map<ViajeHoy, number>): DatosDia {
+  const ya = new Set((d.gpsDespachos || []).map((x) => x.dispatch_id))
+  const extra = g.viajes
+    .filter((v) => v.pedidoId === p.id && v.dispatchId && !ya.has(v.dispatchId))
+    .flatMap((v) => {
+      const x = (d.despachos || []).find((y) => y.id === v.dispatchId)
+      if (!x) return []
+      const h = horasViajeHoy(v, p, Number(x.quantity_m3) || 8, prm, ahora, inicios.get(v))
+      const iso = (t: number) => new Date(t).toISOString()
+      return [{ dispatch_id: x.id, salida_planta: iso(h.salida), llegada_obra: iso(h.llegada), salida_obra: iso(h.fin), llegada_planta: iso(h.vuelta) }]
+    })
+  return extra.length ? { ...d, gpsDespachos: [...(d.gpsDespachos || []), ...extra] } : d
 }

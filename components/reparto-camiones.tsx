@@ -11,6 +11,8 @@
  * Si la migración del reparto no está aplicada, el bloque muestra la sugerencia y no deja guardar el reparto.
  * Modo práctica (docs/specs/2026-12-17-dia-camiones-practica.md): con `practica`, el hook arma un día de ejemplo en
  * memoria (lib/reparto-practica.ts) y nada lee ni escribe la base: cada función que escribe arranca con su guarda.
+ * GPS de hoy (docs/specs/2026-12-17-dia-camiones-gps-hoy.md): solo el día de hoy y nunca en la práctica, /api/gps/hoy
+ * (solo lectura) trae los viajes que ya salieron y el plan arranca desde ahí; nada de eso se guarda.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createClient } from "@/lib/supabase/client"
@@ -25,6 +27,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { parametrosDePlanta, aMin, aHora } from "@/lib/planificador"
 import { leerDatosDia, armarVistaDia, ID_ALQUILADO, type DatosDia, type AjustesPedidos, type PedidoDia } from "@/lib/reparto-dia"
 import { esperarTiemposGps } from "@/lib/gps-viajes"
+import { GPS_HOY, textoDescargaHoy, textoIdaHoy, textoPrimerCamion, textoDetalleHoy, type GpsHoy } from "@/lib/gps-hoy"
 import { datosInventado, datosDiaReal, validarDiaReal, TEXTO_PRACTICA, type DiaReal, type EscenarioPractica } from "@/lib/reparto-practica"
 import {
   contarTraslados, textoNoche, trasladoDe, mismoReparto, guardarReparto, guardarTraslado, validarReparto, lineaTraslados,
@@ -159,6 +162,43 @@ export function useRepartoDia({ dia, plants, activo, practica = null }: { dia: D
   const tiemposGps: "buscando" | "sin" | null = practica || !datos || datos.tiempos ? null : buscandoTiempos || tiemposDe.current !== `${datos.fecha}|${datos.leidoAt}` ? "buscando" : "sin"
   const reintentarTiempos = () => { if (!practica && datos && !datos.tiempos) buscarTiempos(datos, true) }
 
+  // GPS de hoy (D13, D14): solo hoy, nunca en la práctica; al abrir, cada 3 min con la pestaña visible, con «Actualizar» y
+  // con «Ordenar el día». Si no responde, se sigue con la última lectura buena mientras tenga menos de 15 min.
+  const esHoy = !practica && fechaDia === new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 10)
+  const [gpsHoy, setGpsHoy] = useState<GpsHoy | null>(null)
+  const [gpsHoyError, setGpsHoyError] = useState<string | null>(null)
+  const [gpsHoyBuscando, setGpsHoyBuscando] = useState(false)
+  const [gpsHoyIntento, setGpsHoyIntento] = useState(0)
+  /** «No usar el GPS de hoy» (en memoria, para la sesión) */
+  const [usarGpsHoy, setUsarGpsHoy] = useState(true)
+  /** Obras con «Usar lo normal» (en memoria, no se guarda) */
+  const [tiemposHoyApagados, setTiemposHoyApagados] = useState<Set<string>>(new Set())
+  const [pedirGpsHoy, setPedirGpsHoy] = useState(0)
+  useEffect(() => {
+    if (practica) return
+    if (!activo || !esHoy || !usarGpsHoy) return
+    let vivo = true
+    const traer = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return
+      setGpsHoyBuscando(true)
+      fetch("/api/gps/hoy")
+        .then(async (r) => ({ ok: r.ok, d: await r.json().catch(() => ({})) }))
+        .then(({ ok, d }) => {
+          if (!vivo) return
+          if (ok && d?.conectado && d.fecha === fechaDia && Array.isArray(d.viajes)) { setGpsHoy(d as GpsHoy); setGpsHoyError(null) }
+          else setGpsHoyError(d?.error || "El GPS no respondió")
+        })
+        .catch(() => { if (vivo) setGpsHoyError("El GPS no respondió") })
+        .finally(() => { if (vivo) { setGpsHoyBuscando(false); setGpsHoyIntento(Date.now()) } })
+    }
+    traer()
+    const id = setInterval(traer, GPS_HOY.refrescoMs)
+    return () => { vivo = false; clearInterval(id) }
+  }, [activo, esHoy, usarGpsHoy, practica, fechaDia, pedirGpsHoy])
+  /** La lectura que usa el plan: de hoy, prendida y con menos de 15 min (si no se pudo actualizar) */
+  const gpsHoyUsado = !practica && esHoy && usarGpsHoy && gpsHoy && gpsHoy.fecha === fechaDia
+    && (!gpsHoyError || (gpsHoyIntento || Date.now()) - Date.parse(gpsHoy.hora) < GPS_HOY.vigenciaMs) ? gpsHoy : null
+
   // Práctica: al salir, la próxima vez arranca de cero
   useEffect(() => { if (!practica) setEscenarioCargado(null) }, [practica])
 
@@ -187,8 +227,12 @@ export function useRepartoDia({ dia, plants, activo, practica = null }: { dia: D
     for (const p of datos?.pedidosHoy || []) { const o = p.construction_sites?.id; if (o && o in cortesObra) out[p.id] = cortesObra[o] }
     return out
   }, [datos, cortesObra])
-  const opcionesVista = { ajustes, edicion, ruta, perfil, prioridades, cortes, rearmarPlan, ...(alquilado !== false ? { alquilado } : {}) }
-  const vista = useMemo(() => (listo && datos ? armarVistaDia(datos, opcionesVista) : null), [listo, datos, ajustes, edicion, ruta, perfil, prioridades, cortes, rearmarPlan, alquilado]) // eslint-disable-line react-hooks/exhaustive-deps
+  const opcionesVista = {
+    ajustes, edicion, ruta, perfil, prioridades, cortes, rearmarPlan, ...(alquilado !== false ? { alquilado } : {}),
+    // GPS de hoy: «desde ahora» es la hora de la lectura
+    ...(gpsHoyUsado ? { gpsHoy: gpsHoyUsado, ahora: Date.parse(gpsHoyUsado.hora), tiemposHoyApagados } : {}),
+  }
+  const vista = useMemo(() => (listo && datos ? armarVistaDia(datos, opcionesVista) : null), [listo, datos, ajustes, edicion, ruta, perfil, prioridades, cortes, rearmarPlan, alquilado, gpsHoyUsado, tiemposHoyApagados]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (pedirSugerencia && vista && !cargando) { setEdicion(clonar(vista.sugerido)); setPedirSugerencia(false) }
   }, [pedirSugerencia, vista, cargando])
@@ -273,8 +317,17 @@ export function useRepartoDia({ dia, plants, activo, practica = null }: { dia: D
     }) },
     /** Descarta el reparto editado, las horas, métodos y últimos ingresos sin guardar, las prioridades y el alquilado */
     descartar: () => { setEdicion(null); setAjustes({}); setCortes({}); setPrioridades({}); setAlquiladoState(false); setPerfilState(PERFIL_POR_DEFECTO); setRearmarPlan(false) },
-    /** "Ordenar el día": relee pedidos y viajes, rearma todo y deja la sugerencia como reparto en edición (respeta horas y métodos sin guardar) */
-    ordenarDia: async () => { await cargar(false); setRearmarPlan(true); setPedirSugerencia(true) },
+    /** "Ordenar el día": relee pedidos y viajes (y el GPS de hoy), rearma todo y deja la sugerencia como reparto en edición (respeta horas y métodos sin guardar) */
+    ordenarDia: async () => { if (esHoy && usarGpsHoy) setPedirGpsHoy((n) => n + 1); await cargar(false); setRearmarPlan(true); setPedirSugerencia(true) },
+    /** GPS de hoy: «Actualizar» / «Reintentar» */
+    actualizarGps: () => setPedirGpsHoy((n) => n + 1),
+    /** GPS de hoy: «No usarlo» / «Usarlo» (para la sesión) */
+    usarGpsHoy: (usar: boolean) => { setUsarGpsHoy(usar); if (!usar) { setGpsHoy(null); setGpsHoyError(null) } },
+    /** Tiempos de hoy de una obra: «Usar lo normal» / «Usar el de hoy» (en memoria) */
+    alternarTiempoHoy: (obraId: string) => {
+      setTiemposHoyApagados((x) => { const n = new Set(x); if (n.has(obraId)) n.delete(obraId); else n.add(obraId); return n })
+      setRearmarPlan(true)
+    },
   }
 
   async function guardar(): Promise<string | null> {
@@ -315,6 +368,8 @@ export function useRepartoDia({ dia, plants, activo, practica = null }: { dia: D
     practica, diaReal: practica === "real" ? diaReal : null, errorPractica: practica ? errorPractica : null,
     /** Sin los tiempos del GPS (D3): «buscando» o «sin» (con Reintentar) */
     tiemposGps, reintentarTiempos,
+    /** GPS de hoy (D13): solo hoy y fuera de la práctica; la lectura que se usa, si está prendido, si se está buscando y el error */
+    gpsHoyVisible: esHoy && activo, gpsHoy: gpsHoyUsado, gpsHoyPrendido: usarGpsHoy, gpsHoyBuscando, gpsHoyError,
     /** El día con otras opciones (por ejemplo, rearmando también los viajes ajustados a mano) */
     armarCon: (o: { rearmarManuales?: boolean }) => (datos && listo ? armarVistaDia(datos, { ...opcionesVista, ...o }) : null),
     hayCambios: !!edicion || nAjustes.horas + nAjustes.metodos + nAjustes.cortes > 0,
@@ -516,6 +571,8 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
       repartoDisponible: rep.disponible, origen: origenesPorCamion(vr.vigente, vr.sugerido),
       pedidos: (rep.datos?.pedidosHoy || []).map((x) => ({ ...x, nombre: nombrePedido(x) } as any)),
       puedeAjustar: (x) => ajustaPedido(x), manuales: v!.manuales, rearmarManuales: rearmar, cortes: rep.cortes,
+      // GPS de hoy (D15): los hechos del GPS no se graban; solo se avisa y queda en Actividad
+      hechosGps: vr.hoy?.hechosGps || 0, tiemposHoy: vr.hoy?.tiemposAplicados || [],
     })
     setRearmarManuales(rearmar)
     setPlan(p)
@@ -594,8 +651,8 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
     }
     // Tiempos del plan y prioridades: no se guardan, quedan en Actividad si hay prioridades, el perfil no es el de
     // siempre o se guardó algo (para no llenar la Actividad de líneas vacías)
-    if (Object.keys(rep.prioridades).length || rep.perfil !== PERFIL_POR_DEFECTO || hechos.length) {
-      await logActivity({ action: "editar", entity: "pedido", reference: `Plan del día ${tituloDia}`, details: textoPlanActividad(rep.perfil, rep.prioridades, (id) => rep.obraDe(id)) })
+    if (Object.keys(rep.prioridades).length || rep.perfil !== PERFIL_POR_DEFECTO || hechos.length || plan.tiemposHoy.length) {
+      await logActivity({ action: "editar", entity: "pedido", reference: `Plan del día ${tituloDia}`, details: textoPlanActividad(rep.perfil, rep.prioridades, (id) => rep.obraDe(id), plan.tiemposHoy) })
     }
     // 5. Confirmar
     const aConfirmar = plan.confirmar.filter((x) => !caidos.has(x.id))
@@ -645,6 +702,8 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
     const enviados = Number(p.dispatched_m3 || 0)
     const guardadosDia = (rep.datos?.pedidosHoy || []).flatMap((x) => (rep.datos?.viajes[x.id] || []).filter((y) => y.estado !== "cancelado"))
     const choques = choquesDeCamion(guardadosDia)
+    const tHoy = v!.hoy?.pedidos[p.id]?.tiempos
+    const hoyDetalle = tHoy ? textoDetalleHoy(tHoy) : null
     return (
       <div className="text-[11px] text-muted-foreground space-y-0.5 py-1">
         {enviados > 0 && <p>{enviados} de {Number(p.quantity_m3)} m³ ya enviados</p>}
@@ -659,6 +718,7 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
           <p key={x.n} className="text-amber-700 dark:text-amber-400">Viaje {x.n}: {textoChoque(choques.get(claveViaje(x))!, rep.patentes[x.mixer_id || ""] || "—", rep.obraDe(choques.get(claveViaje(x))!.otro.pedido_id))}</p>
         ))}
         {r && <p>{r.texto}</p>}
+        {hoyDetalle && <p>{hoyDetalle}</p>}
       </div>
     )
   }
@@ -826,6 +886,30 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
             {rep.tiemposGps === "buscando"
               ? <span className="inline-flex items-center gap-1"><Loader2 className="h-3 w-3 animate-spin" />(buscando…)</span>
               : <Button size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={rep.reintentarTiempos}>Reintentar</Button>}
+          </p>
+        )}
+        {/* GPS de hoy (D13): solo hoy, nunca en la práctica */}
+        {!enPractica && rep.gpsHoyVisible && (
+          <p className="text-xs text-muted-foreground flex items-center gap-1.5 flex-wrap">
+            {!rep.gpsHoyPrendido ? (
+              <>GPS de hoy apagado · <button type="button" className="text-primary hover:underline" onClick={() => rep.usarGpsHoy(true)}>Usarlo</button></>
+            ) : rep.gpsHoy ? (
+              <>
+                <span>GPS de hoy · {horaArgentina(rep.gpsHoy.hora)}{rep.gpsHoyError ? <span className="text-amber-700 dark:text-amber-400"> (del GPS de las {horaArgentina(rep.gpsHoy.hora)}, no se pudo actualizar)</span> : null}</span>
+                {(v.hoy?.hechosGps || 0) > 0 && <span>· {v.hoy!.hechosGps} {v.hoy!.hechosGps === 1 ? "viaje sin remito tomado" : "viajes sin remito tomados"} como hechos</span>}
+                <span>·</span>
+                <button type="button" className="text-primary hover:underline disabled:opacity-50" disabled={rep.gpsHoyBuscando} onClick={rep.actualizarGps}>{rep.gpsHoyBuscando ? "Actualizando…" : "Actualizar"}</button>
+                <span>·</span>
+                <button type="button" className="text-primary hover:underline" onClick={() => rep.usarGpsHoy(false)}>No usarlo</button>
+              </>
+            ) : rep.gpsHoyError ? (
+              <span className="text-amber-700 dark:text-amber-400 inline-flex items-center gap-1.5 flex-wrap">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />Sin el GPS de hoy: el plan sigue con lo cargado.
+                <Button size="sm" variant="outline" className="h-6 px-2 text-xs" disabled={rep.gpsHoyBuscando} onClick={rep.actualizarGps}>Reintentar</Button>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1"><Loader2 className="h-3 w-3 animate-spin" />GPS de hoy: buscando…</span>
+            )}
           </p>
         )}
         {rep.hayCambios && <p className="text-xs text-amber-700 dark:text-amber-400">{enPractica ? `Cambios de la práctica (${cambiosTxt}): no se guardan.` : `Cambios sin guardar (${cambiosTxt}): todo lo de abajo ya los usa.`}</p>}
@@ -1010,6 +1094,9 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
               const col = colorPedido(id)
               const abierto = abiertos.has(id)
               const viajesPedido = res.viajes.filter((x) => x.pedidoId === id)
+              // GPS de hoy (D8, D10): hechos que vio el GPS sin remito y tiempos de hoy de su obra
+              const hoy = v.hoy?.pedidos[id] || null
+              const tHoy = hoy?.tiempos || null
               // D3: con los tiempos del GPS, si la ida de este pedido no sale del pedido ni del GPS (nunca en la práctica)
               const avisoViaje = !enPractica && rep.datos?.tiempos
                 ? avisoViajePedido(tiemposDelPedido(p as PedidoParaViajes, parametrosDePlanta(rep.datos.plantRows.find((x) => x.id === p.plant_id)), rep.datos.tiempos))
@@ -1039,7 +1126,7 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
                     {horaPasos({ etiqueta: "Llega a obra", valor: hora, paso: 5, editable: ajusta, cambiada: !!aj?.hora, onCambio: (h) => { setAplicada(null); if (h) rep.setAjuste(id, { hora: h }) } })}
                     {!ajusta && tituloAjusta && <span className="sr-only">{tituloAjusta}</span>}
                     <span className="text-muted-foreground tabular-nums">
-                      {f ? `${f.viajes} ${f.viajes === 1 ? "viaje" : "viajes"}` : "—"}{f?.hechos ? ` (${f.hechos} ${f.hechos === 1 ? "hecho" : "hechos"})` : ""}
+                      {f ? `${f.viajes} ${f.viajes === 1 ? "viaje" : "viajes"}` : "—"}{f?.hechos ? ` (${f.hechos} ${f.hechos === 1 ? "hecho" : "hechos"}${hoy?.hechosGps ? `, ${hoy.hechosGps} según el GPS` : ""})` : ""}
                       {r?.viajes.length ? <> · termina <strong className="text-foreground">{hhm(r.medida.fin)}</strong></> : null}
                     </span>
                     {e && <span className={cn("rounded-full px-2 py-0.5 font-medium", CHIP_ESTADO[e.estado])}>{e.texto}</span>}
@@ -1065,10 +1152,19 @@ export function RepartoCamiones({ rep, dia, vista: vistaPlanta = null, onArmarVi
                       </span>
                     </span>
                   </div>
-                  {/* Debajo de la línea 3: de dónde sale el viaje (D3) */}
-                  {avisoViaje && (
+                  {/* Debajo de la línea 3: tiempos de hoy del GPS (D10, D11) y de dónde sale el viaje (D3) */}
+                  {(avisoViaje || (tHoy && (tHoy.descarga.aplica || tHoy.ida.aplica || tHoy.primerCamion))) && (
                     <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
-                      <span className="rounded-full bg-muted px-1.5 py-0.5 text-muted-foreground" title="El viaje a la obra no sale del GPS ni del pedido">{avisoViaje}</span>
+                      {tHoy && hoy?.obraId && [
+                        tHoy.descarga.aplica ? { k: "d", txt: textoDescargaHoy(tHoy.descarga, !hoy.apagado) } : null,
+                        tHoy.ida.aplica ? { k: "i", txt: textoIdaHoy(tHoy.ida, !hoy.apagado) } : null,
+                      ].filter((x): x is { k: string; txt: string } => !!x).map((x) => (
+                        <span key={x.k} className={cn("rounded-full px-1.5 py-0.5", hoy.apagado ? "bg-muted text-muted-foreground" : "bg-amber-100 text-amber-900 dark:bg-amber-900/40 dark:text-amber-100")}>
+                          {x.txt} · <button type="button" className="underline" onClick={() => { setAplicada(null); rep.alternarTiempoHoy(hoy.obraId!) }}>{hoy.apagado ? "Usar el de hoy" : "Usar lo normal"}</button>
+                        </span>
+                      ))}
+                      {tHoy?.primerCamion && <span className="rounded-full bg-muted px-1.5 py-0.5 text-muted-foreground">{textoPrimerCamion(tHoy.primerCamion)}</span>}
+                      {avisoViaje && <span className="rounded-full bg-muted px-1.5 py-0.5 text-muted-foreground" title="El viaje a la obra no sale del GPS ni del pedido">{avisoViaje}</span>}
                     </div>
                   )}
                   {/* Desplegable: tiempos de este pedido (sigue abierto al recalcular) */}
