@@ -286,7 +286,7 @@ export class SimuladorIndumix implements AdaptadorDosificadora {
       case "carga_indumix": {
         // Alguien carga directo desde Indumix, sin una orden nuestra
         const n = f.receta ?? this.recetas.find((r) => r.salidas.some((s) => s.valor > 0))?.numero ?? 1
-        this.seleccion = { receta: n, secuencia: 1, m3: f.m3 ?? 1.5, cliente: f.cliente ?? "", camion: f.camion ?? "LES 431", observacion: f.observacion ?? "" }
+        this.seleccion = { receta: n, secuencia: 1, m3: f.m3 ?? 1.5, cliente: f.cliente ?? "", camion: f.camion ?? "ABC 202", observacion: f.observacion ?? "" }
         this.arrancarInterno()
         break
       }

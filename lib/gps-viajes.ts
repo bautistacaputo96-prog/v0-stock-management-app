@@ -900,8 +900,12 @@ export const TIEMPOS_GPS = {
    * se usa lo de la planta. Ej.: PAVIMENTO de FARIÑA, 16 de 62 viajes.
    */
   parteObraVisible: 0.5,
-  /** Si la lectura tarda más, se sigue sin los tiempos reales (los de la planta) */
+  /** Si la lectura tarda más, se sigue sin los tiempos reales (los de la planta); la lectura sigue en segundo plano */
   esperaLecturaMs: 3000,
+  /** Vista Día sin los tiempos: hasta cuánto se los espera en segundo plano (esperarTiemposGps) */
+  esperaTiemposMs: 25_000,
+  /** El mail y el JSON de Concretus (servidor, nadie espera): hasta cuánto se espera la lectura */
+  esperaServidorMs: 10_000,
 }
 export type ReglasTiemposGps = typeof TIEMPOS_GPS
 
@@ -1137,46 +1141,106 @@ export function filaTiemposDeConsulta(x: any): FilaTiemposGps | null {
 
 let cacheTiempos: { en: number; p: Promise<TiemposGps | null> } | null = null
 const CACHE_TIEMPOS_MS = 10 * 60_000
+/**
+ * La lectura en curso (D1 de docs/specs/2026-12-17-dia-camiones-gps-hoy.md): otra llamada mientras corre la reutiliza
+ * (salvo `refrescar`), y si termina con datos queda en la caché aunque la carrera ya haya devuelto null.
+ */
+let enVuelo: { n: number; en: number; p: Promise<TiemposGps | null> } | null = null
+/** Una lectura en vuelo de más de esto se da por colgada: la próxima llamada lee de nuevo (no se queda esperándola) */
+const VUELO_MAX_MS = 60_000
+let lecturas = 0
+/** Número de la lectura que dejó la caché (una lectura vieja que termina tarde no pisa a una más nueva) */
+let cacheDe = 0
 
 /**
- * Tiempos reales de los últimos 90 días, y la ida por obra de los últimos 365 (solo lectura). Se guardan 10 min en memoria: viajes_gps cambia una vez por
- * noche. Si la tabla no se puede leer, tarda más de 3 s o no trae nada (por ejemplo, con RLS sin permiso de lectura)
- * devuelve null, no se guarda, y la programación sigue con los tiempos de la planta.
+ * Como todasLasFilasEnParalelo, pero la primera página va sin la cuenta (D2: el count "exact" es otro recorrido de la
+ * tabla y con menos de 1000 filas no sirve). Si vuelve llena, la segunda trae la cuenta y el resto sale en paralelo.
+ * Mismo resultado.
  */
-export function cargarTiemposGps(sb: any, opts: { refrescar?: boolean; hoy?: string; esperaMs?: number } = {}): Promise<TiemposGps | null> {
-  if (!opts.refrescar && cacheTiempos && Date.now() - cacheTiempos.en < CACHE_TIEMPOS_MS) return cacheTiempos.p
-  const hoy = opts.hoy || fechaAR(new Date())
+async function filasLivianas<T = any>(
+  armar: (desde: number, hasta: number, contar: boolean) => PromiseLike<{ data: T[] | null; error: any; count?: number | null }>,
+  pagina = 1000,
+): Promise<T[]> {
+  const primera = await armar(0, pagina - 1, false)
+  if (primera.error) throw primera.error
+  const out: T[] = [...(primera.data || [])]
+  if (!primera.data || primera.data.length < pagina) return out
+  const segunda = await armar(pagina, 2 * pagina - 1, true)
+  if (segunda.error) throw segunda.error
+  out.push(...(segunda.data || []))
+  if (!segunda.data || segunda.data.length < pagina) return out
+  if (segunda.count == null) return [...out, ...(await todasLasFilas((a, b) => armar(a + 2 * pagina, b + 2 * pagina, false), pagina))]
+  const resto = await Promise.all(
+    Array.from({ length: Math.max(0, Math.ceil(segunda.count / pagina) - 2) }, (_, k) => armar((k + 2) * pagina, (k + 3) * pagina - 1, false)),
+  )
+  for (const r of resto) {
+    if (r.error) throw r.error
+    out.push(...(r.data || []))
+  }
+  return out
+}
+
+/** La lectura de los tiempos (sin carrera ni caché): null si falla o no trae nada. */
+function leerTiemposGps(sb: any, hoy: string): Promise<TiemposGps | null> {
   const desde = sumarDias(hoy, -TIEMPOS_GPS.ventanaDias)
   // Se lee la ventana de la ida (365 días); calcularTiemposGps usa solo los últimos 90 para todo lo que no es la ida
   const desdeIda = sumarDias(hoy, -TIEMPOS_GPS.ventanaIdaDias)
   // Últimos 90 días, completos. El pedido se pide por la FK del remito (scheduled_dispatches también tiene
   // dispatch_id: sin el nombre es ambiguo)
-  const recientes = todasLasFilasEnParalelo((a, b, contar) =>
+  const recientes = filasLivianas((a, b, contar) =>
     sb.from("viajes_gps")
       .select("mixer_id, fecha, salida_planta, llegada_planta_previa, plant_id_salida, construction_site_id, min_en_planta, min_ida, min_obra, dispatches(quantity_m3, is_test_dispatch, scheduled_dispatches!dispatches_scheduled_dispatch_id_fkey(metodo_descarga)), construction_sites(requires_pump)", contar ? { count: "exact" } : undefined)
       .eq("estado", "completo").in("confianza", ["alta", "media"]).gte("fecha", desde)
       .order("salida_planta").order("mixer_id").range(a, b),
   )
   // Días 91 a 365: solo lo de la ida (consulta liviana; el árido se descarta igual)
-  const viejos = todasLasFilasEnParalelo((a, b, contar) =>
+  const viejos = filasLivianas((a, b, contar) =>
     sb.from("viajes_gps")
       .select("fecha, plant_id_salida, construction_site_id, min_ida, min_obra, dispatches(is_test_dispatch)", contar ? { count: "exact" } : undefined)
       .eq("estado", "completo").in("confianza", ["alta", "media"]).gte("fecha", desdeIda).lt("fecha", desde)
       .order("salida_planta").order("mixer_id").range(a, b),
   )
-  const lectura = Promise.all([recientes, viejos])
+  return Promise.all([recientes, viejos])
     .then(([r, v]) => {
       const rows = [...v, ...r]
       return rows.length ? calcularTiemposGps(rows.map(filaTiemposDeConsulta).filter((f): f is FilaTiemposGps => !!f), desde, TIEMPOS_GPS, desdeIda) : null
     })
     .catch(() => null)
+}
+
+/**
+ * Tiempos reales de los últimos 90 días, y la ida por obra de los últimos 365 (solo lectura). Se guardan 10 min en memoria: viajes_gps cambia una vez por
+ * noche. Si la tabla no se puede leer o no trae nada (por ejemplo, con RLS sin permiso de lectura) devuelve null, no se
+ * guarda, y la programación sigue con los tiempos de la planta. Si tarda más de `esperaMs` (3 s) devuelve null pero la
+ * lectura sigue: si llega, queda en la caché para la próxima llamada (D1).
+ */
+export function cargarTiemposGps(sb: any, opts: { refrescar?: boolean; hoy?: string; esperaMs?: number } = {}): Promise<TiemposGps | null> {
+  if (!opts.refrescar && cacheTiempos && Date.now() - cacheTiempos.en < CACHE_TIEMPOS_MS) return cacheTiempos.p
+  let vuelo = !opts.refrescar && enVuelo && Date.now() - enVuelo.en < VUELO_MAX_MS ? enVuelo : null
+  if (!vuelo) {
+    // Refrescar descarta lo guardado (como antes): si la lectura nueva falla, la próxima vez se vuelve a leer
+    if (opts.refrescar) cacheTiempos = null
+    const n = ++lecturas
+    const p = leerTiemposGps(sb, opts.hoy || fechaAR(new Date()))
+    vuelo = { n, en: Date.now(), p }
+    enVuelo = vuelo
+    // Lo que llega (aunque sea tarde) queda en la caché; un error o una lectura vacía no (la próxima vez se reintenta)
+    p.then((t) => {
+      if (t && n >= cacheDe) { cacheTiempos = { en: Date.now(), p: Promise.resolve(t) }; cacheDe = n }
+      if (enVuelo?.n === n) enVuelo = null
+    })
+  }
   let reloj: ReturnType<typeof setTimeout> | undefined
   const tarde = new Promise<null>((r) => { reloj = setTimeout(() => r(null), opts.esperaMs ?? TIEMPOS_GPS.esperaLecturaMs) })
-  const p = Promise.race([lectura, tarde]).finally(() => clearTimeout(reloj))
-  cacheTiempos = { en: Date.now(), p }
-  // Un error, una demora o una lectura vacía no quedan guardados: la próxima vez se vuelve a intentar
-  p.then((t) => { if (!t && cacheTiempos?.p === p) cacheTiempos = null })
-  return p
+  return Promise.race([vuelo.p, tarde]).finally(() => clearTimeout(reloj))
+}
+
+/**
+ * Espera los tiempos del GPS hasta `maxMs` (25 s): la lectura en curso o, si no hay, una nueva (con `refrescar`, una
+ * nueva siempre). Para el aviso de la vista Día (D3): se llama sin bloquear la pantalla.
+ */
+export function esperarTiemposGps(sb: any, opts: { maxMs?: number; refrescar?: boolean; hoy?: string } = {}): Promise<TiemposGps | null> {
+  return cargarTiemposGps(sb, { refrescar: opts.refrescar, hoy: opts.hoy, esperaMs: opts.maxMs ?? TIEMPOS_GPS.esperaTiemposMs })
 }
 
 // ---------------------------------------------------------------------------

@@ -25,7 +25,7 @@ import { useToast } from "@/hooks/use-toast"
 import { logActivity } from "@/lib/activity-log"
 import { planificar, aMin, aHora, PARAMETROS_BASE, parametrosDePlanta, columnasDePlanta, type Parametros, type Pedido as PedidoPlan, type TiemposAMano } from "@/lib/planificador"
 import { cargarEmpresasBombeo, textoBomba, bombaSinEmpresa, type EmpresaBombeo } from "@/lib/maestros"
-import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Loader2, Settings2, Truck, MapPin } from "lucide-react"
+import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, GraduationCap, Loader2, Settings2, Truck, MapPin } from "lucide-react"
 // Fase 2 (solo con el interruptor de funciones nuevas)
 import { currentUserName, useFuncionesNuevas, usePermisos } from "@/lib/current-user"
 import { CampoMotivo, motivoValido } from "@/components/motivo"
@@ -44,6 +44,10 @@ import { textoMotivo } from "@/lib/despacho"
 // Camiones por planta (con el interruptor): docs/specs/2026-11-04-camiones-por-planta.md
 import { useRepartoDia, RepartoCamiones } from "@/components/reparto-camiones"
 import { guardarHoraPedido, guardarMetodoPedido, confirmarPedidos } from "@/lib/programacion-acciones"
+// Modo práctica (con el interruptor): docs/specs/2026-12-17-dia-camiones-practica.md
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { ESCENARIOS_PRACTICA, cartelPractica, plantasPractica, type EscenarioPractica } from "@/lib/reparto-practica"
+import { PracticaLoQuePaso } from "@/components/practica-lo-que-paso"
 
 type Plant = { id: string; name: string }
 type PedidoDB = {
@@ -82,6 +86,7 @@ type Mixer = { id: string; license_plate: string; capacity_m3: number | null; ac
 
 const COLORES = ["#D85A30", "#1D9E75", "#534AB7", "#BA7517", "#993556", "#185FA5", "#3B6D11", "#5F5E5A"]
 const LS_CAMIONES = (planta: string) => `prog-dia-camiones-${planta}`
+const LS_PLAN_DIA = "programacion-dia-plan"
 
 const CAMPOS_TIEMPO = [
   ["cargaMin", "Carga en planta"],
@@ -147,6 +152,18 @@ export function ProgramacionDia({ plants, fechaInicial }: { plants: Plant[]; /**
   }
   // Fase 2: viajes guardados, propuesta de "Ordenar el día", gerenciador y confirmación
   const ve = useFuncionesNuevas()
+  // Con el interruptor, un solo selector arriba (D12): Canning · Hudson · Ambas. Se recuerda en el navegador; la primera vez, Ambas.
+  const [planVista, setPlanVistaState] = useState<string>("ambas")
+  // Práctica (D1): otra instancia del hook, con un día de ejemplo en memoria; el día real y sus cambios quedan intactos
+  const [practica, setPractica] = useState<EscenarioPractica | null>(null)
+  useEffect(() => {
+    try { const g = localStorage.getItem(LS_PLAN_DIA); if (g && (g === "ambas" || plants.some((p) => p.id === g))) setPlanVistaState(g) } catch {}
+  }, [plants])
+  const setPlanVista = (x: string) => { setPlanVistaState(x); try { localStorage.setItem(LS_PLAN_DIA, x) } catch {} }
+  // «Tiempos y camiones» toma la planta del selector
+  // En la práctica no: cambiar de planta ahí no toca la vista real (ni lee la base); al salir se sincroniza
+  useEffect(() => { if (!practica && ve && planVista !== "ambas" && planVista !== planta) setPlanta(planVista) }, [ve, planVista, practica]) // eslint-disable-line react-hooks/exhaustive-deps
+  const enAmbas = ve && planVista === "ambas"
   const [viajesPorPedido, setViajesPorPedido] = useState<Record<string, ViajeRow[]>>({})
   const [gerenciar, setGerenciar] = useState<PedidoGerenciador | null>(null)
   const [confirmando, setConfirmando] = useState<string | null>(null)
@@ -156,6 +173,14 @@ export function ProgramacionDia({ plants, fechaInicial }: { plants: Plant[]; /**
   const [tiempos, setTiempos] = useState<TiemposGps | null>(null)
   // Camiones por planta (solo con el interruptor). Con la migración aplicada, los camiones del día salen del reparto.
   const rep = useRepartoDia({ dia, plants, activo: ve })
+  const diaPractica = useMemo(() => addDays(startOfDay(new Date()), 1), [])
+  const repPractica = useRepartoDia({ dia: diaPractica, plants, activo: ve && !!practica, practica })
+  const plantasPr = useMemo(() => plantasPractica(plants), [plants])
+  const enPractica = ve && !!practica
+  // Si el día real no valida, la opción queda deshabilitada con el motivo
+  const [errorReal, setErrorReal] = useState<string | null>(null)
+  useEffect(() => { if (practica === "real") setErrorReal(repPractica.errorPractica ?? null) }, [practica, repPractica.errorPractica])
+  const entrarPractica = (e: EscenarioPractica) => { setVerSupuestos(false); setPractica(e) }
   const usaReparto = ve && rep.disponible && rep.listo
   const disp = useMemo(() => (usaReparto ? rep.camiones.map((c) => c.id) : disponibles), [usaReparto, rep.camiones, disponibles])
 
@@ -175,7 +200,8 @@ export function ProgramacionDia({ plants, fechaInicial }: { plants: Plant[]; /**
   useEffect(() => { cargarTiempos() }, [cargarTiempos])
   useEffect(() => { cargarEmpresasBombeo(createClient()).then(setEmpresasBombeo) }, [])
 
-  const tiemposCambiados = (Object.keys(ETIQUETAS) as (keyof Parametros)[]).filter((k) => JSON.stringify(prm[k] ?? null) !== JSON.stringify(prmGuardado[k] ?? null))
+  // En Ambas los tiempos de la planta no se ven: «Guardar traslado» guarda solo el traslado (no los de la planta oculta)
+  const tiemposCambiados = enAmbas ? [] : (Object.keys(ETIQUETAS) as (keyof Parametros)[]).filter((k) => JSON.stringify(prm[k] ?? null) !== JSON.stringify(prmGuardado[k] ?? null))
 
   async function guardarTiempos() {
     if (!editaTodo) return
@@ -402,34 +428,77 @@ export function ProgramacionDia({ plants, fechaInicial }: { plants: Plant[]; /**
 
   return (
     <div className="space-y-4">
+      {/* Práctica: cartel bien visible, escenario y salir */}
+      {enPractica && (
+        <div className="rounded-lg border-2 border-amber-400 bg-amber-100 text-amber-950 dark:border-amber-600 dark:bg-amber-950/60 dark:text-amber-50 px-4 py-3 space-y-2">
+          <p className="text-base sm:text-lg font-bold flex items-start gap-2"><GraduationCap className="h-6 w-6 shrink-0" />{cartelPractica(practica!, repPractica.diaReal?.etiqueta)}</p>
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="inline-flex rounded-md border border-amber-500 overflow-hidden" role="group" aria-label="Escenario">
+              {(["inventado", "real"] as const).map((e) => (
+                <button key={e} type="button" aria-pressed={practica === e}
+                  onClick={() => { if (practica !== e) setPractica(e) }}
+                  className={cn("px-3 py-1.5 text-sm border-l border-amber-500 first:border-l-0 disabled:opacity-50 disabled:cursor-not-allowed", practica === e ? "bg-amber-600 text-white dark:bg-amber-500 dark:text-amber-950" : "bg-white/60 hover:bg-white dark:bg-transparent dark:hover:bg-amber-900/60")}>
+                  {e === "inventado" ? "Día inventado" : "Día real"}
+                </button>
+              ))}
+            </div>
+            <Button size="sm" variant="outline" className="ml-auto border-amber-500 bg-white/60 dark:bg-transparent" onClick={() => setPractica(null)}>Salir de la práctica</Button>
+          </div>
+          {practica === "real" && errorReal && <p className="text-xs">El día real no se puede abrir: {errorReal}</p>}
+        </div>
+      )}
       {/* Controles */}
       <div className="flex items-center gap-2 flex-wrap">
-        {/* Con el interruptor, el bloque es de las dos plantas: la planta se elige solo para los tiempos */}
+        {/* Con el interruptor: un solo armado para las dos plantas; Canning, Hudson y Ambas son vistas (D2, D12) */}
+        {ve && (
+          <div className="inline-flex rounded-md border overflow-hidden" role="group" aria-label="Planta">
+            {[...plants.map((p) => ({ id: p.id, name: p.name })), { id: "ambas", name: "Ambas" }].map((x) => (
+              <button key={x.id} type="button" onClick={() => setPlanVista(x.id)} aria-pressed={planVista === x.id}
+                className={cn("px-3 py-1.5 text-sm border-l first:border-l-0", planVista === x.id ? "bg-primary text-primary-foreground" : "bg-background hover:bg-muted")}>{x.name}</button>
+            ))}
+          </div>
+        )}
         {!ve && (
         <Select value={planta} onValueChange={setPlanta}>
           <SelectTrigger className="w-[160px]"><SelectValue /></SelectTrigger>
           <SelectContent>{plants.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}</SelectContent>
         </Select>
         )}
+        {enPractica ? (
+          <span className="font-semibold min-w-[200px] text-center">Día de práctica</span>
+        ) : (<>
         <Button variant="outline" size="icon" onClick={() => cambiarDia(addDays(dia, -1))}><ChevronLeft className="h-4 w-4" /></Button>
         <span className="font-semibold min-w-[200px] text-center">{tituloDia}</span>
         <Button variant="outline" size="icon" onClick={() => cambiarDia(addDays(dia, 1))}><ChevronRight className="h-4 w-4" /></Button>
         <Button variant="ghost" size="sm" onClick={() => cambiarDia(startOfDay(new Date()))}>Hoy</Button>
         <Button variant="ghost" size="sm" onClick={() => cambiarDia(addDays(startOfDay(new Date()), 1))}>Mañana</Button>
+        </>)}
         {esPasado && !ve && (
           <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer ml-2">
             <input type="checkbox" checked={simular} onChange={(e) => setSimular(e.target.checked)} />
             Simular el día completo (incluye lo ya despachado)
           </label>
         )}
-        <Button variant="outline" size="sm" className="ml-auto gap-1.5" onClick={() => setVerSupuestos(!verSupuestos)}><Settings2 className="h-4 w-4" /> Tiempos y camiones</Button>
+        {/* Práctica (D2): solo con el interruptor y las dos plantas */}
+        {ve && plantasPr && !practica && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" size="sm" className="ml-auto gap-1.5"><GraduationCap className="h-4 w-4" /> Practicar</Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => entrarPractica("inventado")}>{ESCENARIOS_PRACTICA.inventado.nombre}</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => entrarPractica("real")}>{ESCENARIOS_PRACTICA.real.nombre}</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+        {!enPractica && <Button variant="outline" size="sm" className={cn("gap-1.5", !(ve && plantasPr) && "ml-auto")} onClick={() => setVerSupuestos(!verSupuestos)}><Settings2 className="h-4 w-4" /> Tiempos y camiones</Button>}
       </div>
 
-      {verSupuestos && (
+      {verSupuestos && !enPractica && (
         <Card>
           <CardContent className="p-4 space-y-4">
             {usaReparto ? (
-              <p className="text-sm text-muted-foreground">Los camiones que salen se eligen en Camiones por planta › Editar.</p>
+              <p className="text-sm text-muted-foreground">Los camiones que salen se eligen en el bloque del día (Camiones del día).</p>
             ) : (
             <div>
               <p className="text-sm font-medium mb-2">Camiones disponibles ese día</p>
@@ -443,16 +512,16 @@ export function ProgramacionDia({ plants, fechaInicial }: { plants: Plant[]; /**
             </div>
             )}
             <div>
+              {enAmbas ? (
+                <p className="text-sm text-muted-foreground mb-2">Elegí {plants.map((p) => p.name).join(" o ")} arriba para ver o cambiar sus tiempos.</p>
+              ) : (
               <p className="text-sm font-medium mb-2">
-                Tiempos de {ve ? (
-                  <Select value={planta} onValueChange={setPlanta}>
-                    <SelectTrigger className="inline-flex h-7 w-[140px] mx-1"><SelectValue /></SelectTrigger>
-                    <SelectContent>{plants.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}</SelectContent>
-                  </Select>
-                ) : plants.find((p) => p.id === planta)?.name} <span className="font-normal text-muted-foreground">{ve
+                Tiempos de {plants.find((p) => p.id === planta)?.name} <span className="font-normal text-muted-foreground">{ve
                   ? "(se guardan en la planta; si hay datos del GPS, los viajes usan el real y estos quedan de respaldo)"
                   : "(valores de referencia hasta medirlos con el GPS; se guardan en la planta)"}</span>
               </p>
+              )}
+              {!enAmbas && (<>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 {CAMPOS_TIEMPO.map(([k, l]) => (
                   <label key={k} className="text-xs space-y-1">
@@ -528,6 +597,7 @@ export function ProgramacionDia({ plants, fechaInicial }: { plants: Plant[]; /**
                   </div>
                 </label>
               </div>
+              </>)}
               {ve && rep.trasladoFila.disponible && (
                 <div className="mt-3 rounded-md border border-violet-200 bg-violet-50/40 px-3 py-2 text-xs space-y-1.5">
                   <p className="font-medium flex items-center gap-1.5">Traslado {rep.nombreTraslado} (mixer vacío) <NuevoBadge /></p>
@@ -551,11 +621,11 @@ export function ProgramacionDia({ plants, fechaInicial }: { plants: Plant[]; /**
               <div className="flex items-center gap-3 flex-wrap mt-3">
                 {editaTodo && (
                   <Button size="sm" onClick={guardarTiempos} disabled={guardandoTiempos || (tiemposCambiados.length === 0 && !rep.trasladoCambiado) || !motivoValido(motivoTiempos)}>
-                    {guardandoTiempos ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : `Guardar tiempos de ${plants.find((p) => p.id === planta)?.name}`}
+                    {guardandoTiempos ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : enAmbas ? "Guardar traslado" : `Guardar tiempos de ${plants.find((p) => p.id === planta)?.name}`}
                   </Button>
                 )}
                 {tiemposCambiados.length > 0 && <span className="text-xs text-amber-700">{editaTodo ? "Cambios sin guardar: el plan ya los usa." : "Solo para mirar el plan: no se guardan."}</span>}
-                <Button variant="link" size="sm" className="px-0 h-auto text-xs" onClick={() => setPrm({ ...PARAMETROS_BASE, ...(prm.aMano !== undefined ? { aMano: {} } : {}) })}>Volver a los valores de referencia</Button>
+                {!enAmbas && <Button variant="link" size="sm" className="px-0 h-auto text-xs" onClick={() => setPrm({ ...PARAMETROS_BASE, ...(prm.aMano !== undefined ? { aMano: {} } : {}) })}>Volver a los valores de referencia</Button>}
               </div>
               <p className="text-xs text-muted-foreground mt-2">
                 {ultimaMod
@@ -568,7 +638,15 @@ export function ProgramacionDia({ plants, fechaInicial }: { plants: Plant[]; /**
       )}
 
       {/* Camiones por planta (con el interruptor): las dos plantas, aunque la vista esté en una */}
-      {ve && <RepartoCamiones rep={rep} dia={dia} onArmarViajes={(p) => setGerenciar(p as unknown as PedidoGerenciador)} onGuardado={() => cargar()} />}
+      {ve && !enPractica && <RepartoCamiones rep={rep} dia={dia} vista={enAmbas ? null : planVista} onArmarViajes={(p) => setGerenciar(p as unknown as PedidoGerenciador)} onGuardado={() => cargar()} />}
+
+      {/* Práctica: el mismo bloque con el día de ejemplo, sin Armar viajes ni avisos de guardado (nada se escribe) */}
+      {enPractica && practica === "real" && repPractica.diaReal && <PracticaLoQuePaso dia={repPractica.diaReal} vista={repPractica.vista} />}
+      {enPractica && (repPractica.errorPractica ? (
+        <Card><CardContent className="p-4 text-sm text-muted-foreground">No se pudo abrir la práctica: {repPractica.errorPractica}</CardContent></Card>
+      ) : (
+        <RepartoCamiones key={"practica-" + practica} rep={repPractica} dia={diaPractica} vista={enAmbas ? null : planVista} />
+      ))}
 
       {/* Sin el interruptor, la vista de siempre (con el interruptor, todo está en el bloque de arriba) */}
       {!ve && (cargando ? (

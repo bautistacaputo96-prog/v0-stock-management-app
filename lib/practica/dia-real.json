@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "nota": "Día real de diciembre, solo Canning. Clientes y patentes cambiados; las obras con su nombre. Tiempos de viaje y descarga del GPS de ese día.",
+  "etiqueta": "Un martes de diciembre en Canning",
+  "traslado_min": 50,
+  "plantas": {
+    "canning": { "carga_min": 15, "descarga_directa_min": 28, "descarga_bomba_min": 31, "tolerancia_min": 15, "bocas_carga": 1 },
+    "hudson": { "carga_min": 10, "descarga_directa_min": 40, "descarga_bomba_min": 50, "tolerancia_min": 15, "bocas_carga": 1 }
+  },
+  "camiones": [
+    { "id": "c1", "patente": "AA901AA", "capacidad_m3": 8, "amanece": "canning", "en_taller": false },
+    { "id": "c2", "patente": "AA902AA", "capacidad_m3": 8, "amanece": "canning", "en_taller": false },
+    { "id": "c3", "patente": "AA903AA", "capacidad_m3": 8, "amanece": "canning", "en_taller": false },
+    { "id": "c4", "patente": "AA904AA", "capacidad_m3": 8, "amanece": "canning", "en_taller": true },
+    { "id": "c5", "patente": "AA905AA", "capacidad_m3": 8, "amanece": "canning", "en_taller": true }
+  ],
+  "pedidos": [
+    { "id": "p1", "obra": "La Tercera · Pavimento", "cliente": "Cliente A", "planta": "canning", "hora": "07:00", "m3": 48,
+      "m3_por_viaje": 8, "metodo": "directo", "formula": "H30", "ida_min": 24, "ida_otra_planta_min": null,
+      "descarga_min_por_viaje": 21, "espaciado_min": null, "ultimo_ingreso": "18:00" },
+    { "id": "p2", "obra": "Pedregales", "cliente": "Cliente B", "planta": "canning", "hora": "08:20", "m3": 12,
+      "m3_por_viaje": 8, "metodo": "bomba", "formula": "H21", "ida_min": 36, "ida_otra_planta_min": null,
+      "descarga_min_por_viaje": 24, "espaciado_min": null, "ultimo_ingreso": "18:00" },
+    { "id": "p3", "obra": "Santa Rita", "cliente": "Cliente C", "planta": "canning", "hora": "11:00", "m3": 6,
+      "m3_por_viaje": 6, "metodo": "directo", "formula": "H30", "ida_min": 5, "ida_otra_planta_min": null,
+      "descarga_min_por_viaje": 20, "espaciado_min": null, "ultimo_ingreso": "18:00" },
+    { "id": "p4", "obra": "San Lucas", "cliente": "Cliente D", "planta": "canning", "hora": "13:00", "m3": 4.5,
+      "m3_por_viaje": 4.5, "metodo": "directo", "formula": "H30", "ida_min": 19, "ida_otra_planta_min": null,
+      "descarga_min_por_viaje": 20, "espaciado_min": null, "ultimo_ingreso": "18:00" }
+  ],
+  "real": {
+    "pedidos": [
+      { "id": "p1", "primera_llegada": "08:24", "fin": "13:53", "viajes": 6, "camiones": 3, "vuelta_min": 23 },
+      { "id": "p2", "primera_llegada": "09:05", "fin": "11:05", "viajes": 2, "camiones": 2, "vuelta_min": 29 },
+      { "id": "p3", "primera_llegada": "13:14", "fin": "14:50", "viajes": 1, "camiones": 1, "vuelta_min": null },
+      { "id": "p4", "primera_llegada": "13:30", "fin": "14:21", "viajes": 1, "camiones": 1, "vuelta_min": null }
+    ],
+    "traslados": [],
+    "noche": [
+      { "camion": "c1", "duerme": "canning" },
+      { "camion": "c2", "duerme": "canning" },
+      { "camion": "c3", "duerme": "canning" }
+    ]
+  }
+}

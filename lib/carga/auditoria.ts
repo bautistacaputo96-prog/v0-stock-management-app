@@ -151,7 +151,7 @@ export function tipoDeObservacion(t: string | null | undefined): "R" | "X" | nul
  * 1. por el remito escrito en "Observación" (solo dígitos: "0886" = "886"). Si hay más de uno con esos dígitos (la
  *    serie R y la X se pisan), prefiere el del mismo tipo (si la Observación dice "R" o "X"), después el del mismo
  *    camión y después el más cercano en la hora;
- * 2. si no, por camión (patente normalizada, "AG 083 GT" = "AG083GT") y hora: la carga terminó entre 30 min antes y
+ * 2. si no, por camión (patente normalizada, "AA 303 CC" = "AA303CC") y hora: la carga terminó entre 30 min antes y
  *    2 h después del despacho (con la secuencia A el despacho va primero). Se queda con el más cercano.
  */
 export function emparejar(

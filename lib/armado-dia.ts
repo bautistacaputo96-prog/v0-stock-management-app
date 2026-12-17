@@ -206,7 +206,7 @@ export type ContenidoArmado = {
   repartoAt: string | null
 }
 
-/** "10:56 AG083GT → Canning" (hora de salida) */
+/** "10:56 AA303CC → Canning" (hora de salida) */
 export const trasladosCortos = (v: VistaDia) => [...v.resultado.traslados].sort((a, b) => a.sale - b.sale).map((t) => `${aHora(Math.round(t.sale))} ${v.patentes[t.camionId] || t.camionId} → ${v.nombres[t.a] || ""}`)
 
 /** Dónde duerme cada camión según el reparto vigente del día armado */

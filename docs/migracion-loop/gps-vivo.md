@@ -44,11 +44,11 @@ Comparamos nuestra posición con el mensaje de Wialon **del mismo segundo** (mis
 
 | Unidad | Nuestra (API de producción) | Wialon, mismo segundo | Diferencia |
 |---|---|---|---|
-| AE402HE | -34.976296, -58.505541 (13:04:51 UTC) | -34.976296, -58.505541 | 0,00 m |
-| AF431GU | -34.807418, -58.175496 | -34.807418, -58.175496 | 0,00 m |
-| AG083GT | -34.97369, -58.465991 | -34.97369, -58.465991 | 0,00 m |
-| CRN449 | -34.973898, -58.466111 | -34.973898, -58.466111 | 0,00 m |
-| LES431 | -34.973965, -58.46602 | -34.973965, -58.46602 | 0,00 m |
+| AA101AA | -34.976296, -58.505541 (13:04:51 UTC) | -34.976296, -58.505541 | 0,00 m |
+| AA202BB | -34.807418, -58.175496 | -34.807418, -58.175496 | 0,00 m |
+| AA303CC | -34.97369, -58.465991 | -34.97369, -58.465991 | 0,00 m |
+| ABC101 | -34.973898, -58.466111 | -34.973898, -58.466111 | 0,00 m |
+| ABC202 | -34.973965, -58.46602 | -34.973965, -58.46602 | 0,00 m |
 
 Detalles:
 
@@ -76,7 +76,7 @@ Detalles:
 - parado con el motor encendido, manda un mensaje cada **30 s**;
 - en movimiento, cada **2 a 4 s** (mediana; en los giros, más seguido);
 - el mensaje tarda **4 s** en llegar a Wialon (p90: 6 s);
-- con el motor apagado, reporta mucho menos: CRN449 llevaba 12 min y LES431, 31 min.
+- con el motor apagado, reporta mucho menos: ABC101 llevaba 12 min y ABC202, 31 min.
 
 **Nuestro camino sumaba atraso:**
 
@@ -129,7 +129,7 @@ El rótulo "Actualizado HH:mm:ss" mostraba la hora de la consulta, no la del dat
 - **El equipo:** parado manda cada 30 s, y con el motor apagado mucho menos (en ese caso, un dato de 10 o 30 min es normal y no se marca en ámbar). B-Track tampoco tiene un dato más nuevo: muestra el mismo mensaje.
 - **El "vivo" de B-Track:** su web recibe los cambios por eventos cada pocos segundos (`avl_evts`). Nosotros consultamos cada 15 s. Bajarlo más multiplica las llamadas en Vercel Hobby y casi no cambia nada parado.
 - **El zoom:** las imágenes satelitales de Esri en la zona llegan al zoom 19. El 20 y el 21 son la misma imagen agrandada. Si B-Track usa Google, en algunos lugares puede verse más nítido; para eso habría que usar Google Maps, que es pago y no está en el plan.
-- **La precisión del GPS:** el equipo manda 16–17 satélites (unos pocos metros de error). Cuando manda 0 (CRN449, apagado, hoy), la posición es la última que guardó el equipo y puede no ser exacta: la pantalla lo avisa.
+- **La precisión del GPS:** el equipo manda 16–17 satélites (unos pocos metros de error). Cuando manda 0 (ABC101, apagado, hoy), la posición es la última que guardó el equipo y puede no ser exacta: la pantalla lo avisa.
 - **"En obra":** depende de que la obra esté ubicada (13 de 36 en los últimos 30 días). Mejora sola a medida que la Fase 4a aprende ubicaciones o se cargan en Clientes.
 
 ## Pendientes y hallazgos

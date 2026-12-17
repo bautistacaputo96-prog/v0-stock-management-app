@@ -232,7 +232,7 @@ function Pantalla({ plants, puedeCargar, puedeEditar, puedeResolver, puedeMuestr
     else if (q === "alarmaFin") void P.simular({ tipo: "alarma_fin" })
     else if (q === "indumix") {
       if (P.estado?.en_ciclo) { aviso("Primero terminá la carga en curso"); return }
-      void P.simular({ tipo: "carga_indumix", receta: 2, m3: 1.5, camion: "LES 431", observacion: "" })
+      void P.simular({ tipo: "carga_indumix", receta: 2, m3: 1.5, camion: "ABC 202", observacion: "" })
     } else if (q === "indumixCola") {
       const k = colaVisible[0]
       if (!k || k.receta_numero == null) { aviso("No hay una orden en la cola con receta"); return }
