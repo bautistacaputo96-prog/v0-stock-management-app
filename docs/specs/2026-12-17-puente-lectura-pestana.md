@@ -47,7 +47,7 @@ reales, y las cargas reales entran por el emparejador que ya existe.
   NCiclo` dicen si la planta terminó.
 - ~~Los operarios no completan Cliente, Camión ni Observación~~ **Corregido con la carga real de las 11:17 (0.2):** en
   reposo Indumix devuelve los rótulos «Cliente», «Camion», «Observacion», pero **durante la carga el plantista sí escribe
-  el camión y el remito** («AG - 083», «1141») y **se borran al terminar**. Bautista (17/12): no se les pide escribir en
+  el camión y el remito** («AA - 303», «1141») y **se borran al terminar**. Bautista (17/12): no se les pide escribir en
   Indumix; lo dicen **en nuestro sistema** (D17, 9.6). Lo que escriban igual se aprovecha (0.2).
 
 ### 0.2 Una carga real capturada (17/12, 11:17 a 11:37, 6 m³ en 4 ciclos)
@@ -57,14 +57,14 @@ remito = `@GV.Observacion`.
 
 ```
 11:17:40 · ciclo 4 → 1 · cont 33 → 34 · proceso Fin → Cargando Agua ANTICIPADA
-11:17:43 · camion Camion → AG - 083
+11:17:43 · camion Camion → AA - 303
 11:18:06 · proceso → Cargando Arido 2 ; 11:18:09 → Carga ; 11:18:35 → Cargando Agua
 11:19:25 · remito Observacion → 1141
 11:19:38 · ciclo 1 → 2 · proceso → Cargando Agua ANTICIPADA ; 11:20:04 → Cargando Arido 2 ; 11:20:09 → Carga ; 11:22:07 → Cargando Agua
 11:23:11 · ciclo 2 → 3 · proceso → Cargando Agua ANTICIPADA ; 11:23:36 → Cargando Arido 2 ; 11:23:42 → Carga
 11:24:21 · proceso Carga → SUSPENCION ; 11:28:34 → Marcha ; 11:28:53 → Cargando Agua
 11:29:58 · ciclo 3 → 4 · proceso → Cargando Agua ANTICIPADA ; 11:30:24 → Cargando Arido 2 ; 11:30:25 → SUSPENCION ; 11:30:28 → Carga
-11:37:24 · camion AG - 083 → Camion · remito 1141 → Observacion · ciclo 4 → 0 · proceso Carga → Fin
+11:37:24 · camion AA - 303 → Camion · remito 1141 → Observacion · ciclo 4 → 0 · proceso Carga → Fin
 ```
 
 Conclusiones (mandan sobre 0.1, D10, D11, 8.1 y 8.2):
@@ -74,7 +74,7 @@ Conclusiones (mandan sobre 0.1, D10, D11, 8.1 y 8.2):
    (hora de la PC, `fin_estimado: false`); la estimación por ciclos queda solo si no se puede leer el Proceso.
 3. **Camión y remito**: el puente guarda el último valor que no es rótulo visto durante la carga, avisa apenas cambia
    (evento `datos_carga`) y lo manda con el fin. Con eso se une por remito («1141») o por patente: se acepta el principio
-   de la patente con al menos 5 caracteres y 3 números («AG - 083» = AG083GT).
+   de la patente con al menos 5 caracteres y 3 números («AA - 303» = AA303CC).
 4. **Suspensiones**: «SUSPENCION» … «Marcha» (o el estado que siga). Se suman por carga (acá 4 min 13 s + 3 s = 256 s) y
    van con el fin (`suspendido_s`, `suspensiones`) y en eventos `suspendida` / `reanudada`. Sin alerta.
 5. **Tiempo de cada ciclo** (de un NaCiclo al siguiente, el último hasta el fin): c1 1:58, c2 3:33, c3 6:47 (con la
@@ -446,11 +446,11 @@ alerta). Nunca en Indumix.**
 
 **Lista de despachos** (la misma en a, b y c): despachos de la planta **del día** (desde las 00:00 AR; si es antes de las
 06:00, también los de la noche anterior), no de prueba, **sin carga viva**, más nuevos arriba. Cada renglón, una línea:
-`hora · R 886 · AG083GT · obra · 8 m³`. Los posibles del emparejador (9.4) van primero con la etiqueta «posible». Buscador
+`hora · R 886 · AA303CC · obra · 8 m³`. Los posibles del emparejador (9.4) van primero con la etiqueta «posible». Buscador
 arriba (como `components/despacho/buscador`).
 
 **a) Antes: "Próxima carga"** (botón en la columna izquierda, siempre a la vista):
-- Toque 1: abre la lista. Toque 2: elige el despacho. Queda arriba un renglón fijo: «**Próxima carga: R 886 · AG083GT ·
+- Toque 1: abre la lista. Toque 2: elige el despacho. Queda arriba un renglón fijo: «**Próxima carga: R 886 · AA303CC ·
   8 m³** · ✕».
 - En la base: una fila `cargas` del puesto real con `estado='pendiente'`, `origen='indumix'`, `dispatch_id`, `remito`,
   `remito_tipo`, `mixer_id`, `formula_id`, `pedido_id`, `m3` del despacho, `created_by`. Es la misma forma que la cola
@@ -592,7 +592,7 @@ despachos filtran `dispatches.plant_id = puesto.plant_id`.
   vista (consulta liviana: solo `vivo, vivo_at`):
   - línea de estado: «Cargando · carga N° 34 · ciclo 2/4 · 2 m³ por ciclo» / «Libre · última carga N° 33 terminó 10:31» /
     «Desconocido»;
-  - receta N, m³ de la carga, y el despacho elegido si lo tiene («R 886 · AG083GT · obra»); los textos de Indumix solo si
+  - receta N, m³ de la carga, y el despacho elegido si lo tiene («R 886 · AA303CC · obra»); los textos de Indumix solo si
     no son rótulos;
   - `Proceso` tal cual, en gris (dato, no decide);
   - `PlantaVivo` con un adaptador `estadoPlantaDesdeVivo()`: muestra el mapa de salidas; **pesos solo si se descubren
@@ -674,7 +674,7 @@ el simulador (salvo su etapa, en la migración).
    - última carga del día: NaCiclo 1 → 2 → 3 → 4 cada 110 s y después quieto → `fin_sospechado` con
      `fin_estimado` ≈ hora del 4 + 110 s;
    - `Proceso` pasa a «Fin» con NaCiclo 2/4 → solo evento `proceso`.
-5. **Rótulos**: «Cliente», «Camion», «Camión», « observacion », «» → vacíos; «AG 083 GT» queda.
+5. **Rótulos**: «Cliente», «Camion», «Camión», « observacion », «» → vacíos; «AA 303 CC» queda.
 6. **Cola**: tope y orden de descarte; 2xx/duplicado sale; 401 frena; 409 pausa; 400 a rechazados; 5xx reintenta; un
    evento con el mismo `id` no se encola dos veces.
 

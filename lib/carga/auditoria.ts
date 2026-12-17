@@ -180,7 +180,7 @@ export function emparejar(
 
 /**
  * ¿La patente escrita en Indumix es la del camión? Igual, o el principio de la patente con al menos 5 caracteres y 3
- * números: en la planta escriben «AG - 083» para el AG083GT (17/12).
+ * números: en la planta escriben «AA - 303» para el AA303CC (17/12).
  */
 export function mismaPatente(escrita: string | null | undefined, patente: string | null | undefined): boolean {
   const a = normalizarPatente(escrita), b = normalizarPatente(patente)

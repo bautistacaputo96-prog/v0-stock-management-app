@@ -81,7 +81,7 @@ export function despachosParaUnir(
 const hhmmAR = (t: string) => new Date(t).toLocaleTimeString("es-AR", { timeZone: "America/Argentina/Buenos_Aires", hour: "2-digit", minute: "2-digit", hour12: false })
 const m3txt = (x: number | null) => (x == null ? "—" : Number(x).toLocaleString("es-AR", { maximumFractionDigits: 1 }))
 
-/** Un renglón: «12:41 · R 886 · AG083GT · obra · 8 m³». */
+/** Un renglón: «12:41 · R 886 · AA303CC · obra · 8 m³». */
 export function renglonDespacho(d: Pick<DespachoLista, "created_at" | "remito" | "remito_tipo" | "patente" | "obra" | "m3">): string {
   return [hhmmAR(d.created_at), `${d.remito_tipo || "R"} ${d.remito || "s/n"}`, d.patente || "sin camión", d.obra || "—", `${m3txt(d.m3)} m³`].join(" · ")
 }
