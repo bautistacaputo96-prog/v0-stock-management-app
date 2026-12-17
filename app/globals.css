@@ -167,6 +167,11 @@
 .high-contrast .d3c .text-slate-400 { color: #111111 !important; }
 .high-contrast .d3c .border-slate-200 { border-color: #555555 !important; }
 .high-contrast .d3c .bg-slate-50 { background-color: #ffffff !important; }
+/* Carga de planta (17/12): en alto contraste también se refuerzan los grises medios de la pantalla y de sus diálogos
+   (los diálogos llevan «d3c k3c» porque se abren fuera de la pantalla y si no quedaban en gris claro). */
+.high-contrast .k3c .text-slate-600,
+.high-contrast .k3c .text-slate-700 { color: #111111 !important; }
+.high-contrast .k3c .border-slate-300 { border-color: #555555 !important; }
 @media (prefers-reduced-motion: reduce) { .k3c-cinta-run, .k3c-trompo-gira, .k3c-bocina::after { animation: none; } }
 
 .dark {

@@ -27,7 +27,7 @@ export function ConfirmarCamion({ patente, resumen, avisos, onBocina, onConfirma
   useEffect(() => () => cancelAnimationFrame(raf.current), [])
   return (
     <Dialog open onOpenChange={(v) => !v && onCerrar()}>
-      <DialogContent className="sm:max-w-[420px]">
+      <DialogContent className="d3c k3c sm:max-w-[420px]">
         <DialogHeader><DialogTitle>¿El camión está abajo de la planta?</DialogTitle></DialogHeader>
         <div className="space-y-2 text-xs">
           <div className="rounded-lg border-2 border-foreground py-0.5 text-center text-[30px] font-medium tracking-[.08em]">{patente || "—"}</div>
@@ -58,7 +58,7 @@ export function MotivoDialog({ titulo, cuerpo, boton, ejemplo, onConfirmar, onCe
   const [env, setEnv] = useState(false)
   return (
     <Dialog open onOpenChange={(v) => !v && !env && onCerrar()}>
-      <DialogContent className="sm:max-w-[460px]">
+      <DialogContent className="d3c k3c sm:max-w-[460px]">
         <DialogHeader><DialogTitle>{titulo}</DialogTitle></DialogHeader>
         <div className="space-y-2 text-xs">
           <div className="rounded-md bg-muted/50 px-2 py-1.5">{cuerpo}</div>
@@ -76,7 +76,7 @@ export function MotivoDialog({ titulo, cuerpo, boton, ejemplo, onConfirmar, onCe
 export function TolvaDialog({ opciones, actual, onElegir, onCerrar }: { opciones: { id: string; name: string }[]; actual: string | null; onElegir: (id: string) => void; onCerrar: () => void }) {
   return (
     <Dialog open onOpenChange={(v) => !v && onCerrar()}>
-      <DialogContent className="sm:max-w-[400px]">
+      <DialogContent className="d3c k3c sm:max-w-[400px]">
         <DialogHeader><DialogTitle>¿Qué hay en la Tolva 1?</DialogTitle></DialogHeader>
         <div className="space-y-1.5 text-xs">
           <div className="text-xs text-slate-500">En Indumix se llama «PIE 6/20 O 6/12». Queda en Actividad y vale para el control de receta y la auditoría.</div>
@@ -103,7 +103,7 @@ export function PruebaDialog({ formulas, mixers, onCrear, onCerrar }: {
   const n = Number(m3.replace(",", "."))
   return (
     <Dialog open onOpenChange={(v) => !v && !env && onCerrar()}>
-      <DialogContent className="sm:max-w-[460px]">
+      <DialogContent className="d3c k3c sm:max-w-[460px]">
         <DialogHeader><DialogTitle>Orden de prueba (planta simulada)</DialogTitle></DialogHeader>
         <div className="space-y-2 text-xs">
           <div className="rounded-md bg-amber-50 px-2 py-1.5 text-xs text-amber-900">Una carga sin despacho, para probar la pantalla sin mandar un camión de verdad. Queda marcada «prueba» y «simulada».</div>
@@ -174,7 +174,7 @@ export function ReporteDialog({ titulo, cabecera, filas, extras, tiempos, bander
   const ini = tiempos.inicio ? new Date(tiempos.inicio).getTime() : null, fin = tiempos.fin ? new Date(tiempos.fin).getTime() : null, sal = tiempos.salida ? new Date(tiempos.salida).getTime() : null
   return (
     <Dialog open onOpenChange={(v) => !v && onCerrar()}>
-      <DialogContent className="max-h-[94vh] overflow-y-auto sm:max-w-[880px]">
+      <DialogContent className="d3c k3c max-h-[94vh] overflow-y-auto sm:max-w-[880px]">
         <DialogHeader><DialogTitle>{titulo}</DialogTitle></DialogHeader>
         <div className="space-y-2 text-xs">
           <div className="rounded-md bg-muted/50 px-2 py-1.5 text-xs">{cabecera}</div>

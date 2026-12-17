@@ -57,38 +57,49 @@ export function ListaDespachos({ puestoId, cargaId, onElegir, onElegirProgramado
   }, [puestoId, cargaId])
   const vis = (lista || []).filter((d) => coincide(buscar, d.remito, d.patente, d.obra, d.cliente, d.formula))
   const visProg = onElegirProgramado ? progs.filter((p) => coincide(buscar, p.obra, p.cliente, p.patente, p.n != null ? `viaje ${p.n}` : null)) : []
-  const grupo = (t: string) => <div className="sticky top-0 z-[1] border-b border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">{t}</div>
+  const grupo = (t: string) => <div className="sticky top-0 z-[1] border-b border-slate-300 bg-slate-100 px-2 py-1 text-xs font-medium text-slate-900">{t}</div>
+  // Filas en grilla de columnas fijas (17/12, alto contraste): hora · etiqueta · obra y cliente · m³ · camión. Nada se
+  // sale del diálogo: la obra se trunca. En celular, dos renglones (la obra abajo).
+  const fila = "grid w-full grid-cols-[4.5rem_minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-0.5 border-b border-slate-200 px-2 py-1.5 text-left text-slate-950 hover:bg-slate-100 disabled:opacity-50 sm:grid-cols-[4.5rem_6.5rem_minmax(0,1fr)_6rem_6.5rem]"
+  const cHora = "col-start-1 row-start-1 whitespace-nowrap tabular-nums text-slate-800"
+  const cEtiq = "col-start-2 row-start-1 min-w-0 justify-self-start"
+  const cObra = "col-span-3 col-start-2 row-start-2 min-w-0 sm:col-span-1 sm:col-start-3 sm:row-start-1"
+  const cM3 = "col-start-3 row-start-1 whitespace-nowrap text-right font-medium tabular-nums sm:col-start-4"
+  const cCamion = "col-start-4 row-start-1 min-w-0 truncate tracking-[.03em] sm:col-start-5"
+  const obraCliente = (obra: string | null, cliente: string | null, posible?: boolean) => (
+    <span className={cObra}>
+      <span className="flex min-w-0 items-center gap-1">{posible && <Tag tono="warn" className="text-[11px]">posible</Tag>}<span className="min-w-0 truncate font-medium" title={obra || cliente || ""}>{obra || cliente || "—"}</span></span>
+      {obra && cliente ? <span className="block min-w-0 truncate text-[11px] text-slate-700" title={cliente}>{cliente}</span> : null}
+    </span>
+  )
   return (
-    <div className="text-xs">
+    <div className="text-[13px]">
       <div className="-mx-1.5"><Buscador valor={buscar} onCambio={setBuscar} /></div>
-      <div className="mt-1 overflow-auto rounded-md border border-slate-200" style={{ maxHeight: alto }}>
+      <div className="mt-1 overflow-y-auto overflow-x-hidden rounded-md border border-slate-300" style={{ maxHeight: alto }}>
         {err && <div className="px-2 py-2 text-red-700">{err}</div>}
-        {!err && !lista && <div className="px-2 py-2 text-slate-500">Cargando…</div>}
+        {!err && !lista && <div className="px-2 py-2 text-slate-700">Cargando…</div>}
         {onElegirProgramado && lista && <>
           {grupo("Programado para hoy")}
-          {!visProg.length && <div className="border-b border-slate-200 px-2 py-1.5 text-slate-500">No hay nada programado sin despachar{buscar ? " con esa búsqueda" : " hoy en esta planta"}.</div>}
+          {!visProg.length && <div className="border-b border-slate-200 px-2 py-1.5 text-slate-700">No hay nada programado sin despachar{buscar ? " con esa búsqueda" : " hoy en esta planta"}.</div>}
           {visProg.map((p) => (
-            <button key={p.viaje_id || p.pedido_id} disabled={ocupado} onClick={() => onElegirProgramado(p)}
-              className="flex w-full items-center gap-1.5 border-b border-slate-200 px-2 py-1 text-left hover:bg-slate-100 disabled:opacity-50">
-              <span className="tabular-nums text-slate-500">{p.tipo === "pedido" ? `llega ${hhmm(p.hora)}` : hhmm(p.hora)}</span>
-              <Tag tono="blue">{p.n != null ? `viaje ${p.n}` : "pedido"}</Tag>
-              <span className="min-w-0 flex-1 truncate">{p.obra || "—"}{p.cliente ? <span className="text-slate-500"> · {p.cliente}</span> : null}</span>
-              <span className="tabular-nums">{m3t(p.m3)} m³{p.tipo === "pedido" ? " pend." : ""}</span>
-              <span className="tracking-[.03em] text-slate-500">{p.patente || "sin camión"}</span>
+            <button key={p.viaje_id || p.pedido_id} disabled={ocupado} onClick={() => onElegirProgramado(p)} className={fila}>
+              <span className={cHora}>{p.tipo === "pedido" ? `llega ${hhmm(p.hora)}` : hhmm(p.hora)}</span>
+              <span className={cEtiq}><Tag tono="blue" className="max-w-full truncate text-xs">{p.n != null ? `viaje ${p.n}` : "pedido"}</Tag></span>
+              {obraCliente(p.obra, p.cliente)}
+              <span className={cM3}>{m3t(p.m3)} m³{p.tipo === "pedido" ? <span className="text-[11px] font-normal"> pend.</span> : ""}</span>
+              <span className={cn(cCamion, !p.patente && "text-slate-700")}>{p.patente || "sin camión"}</span>
             </button>
           ))}
           {grupo("Despachados sin carga")}
         </>}
-        {lista && !vis.length && <div className="px-2 py-2 text-slate-500">No hay despachos sin carga{buscar ? " con esa búsqueda" : " de hoy en esta planta"}.</div>}
+        {lista && !vis.length && <div className="px-2 py-2 text-slate-700">No hay despachos sin carga{buscar ? " con esa búsqueda" : " de hoy en esta planta"}.</div>}
         {vis.map((d) => (
-          <button key={d.id} disabled={ocupado} onClick={() => onElegir(d)}
-            className={cn("flex w-full items-center gap-1.5 border-b border-slate-200 px-2 py-1 text-left last:border-b-0 hover:bg-slate-100 disabled:opacity-50", d.posible && "bg-amber-50/60")}>
-            <span className="tabular-nums text-slate-500">{hhmm(d.created_at)}</span>
-            <Tag tono={d.remito_tipo === "X" ? "X" : "R"}>{d.remito_tipo || "R"} {d.remito || "s/n"}</Tag>
-            <span className="tracking-[.03em]">{d.patente || "sin camión"}</span>
-            <span className="min-w-0 flex-1 truncate text-slate-500">{d.obra || d.cliente || "—"}</span>
-            <span className="tabular-nums">{m3t(d.m3)} m³</span>
-            {d.posible && <Tag tono="warn">posible</Tag>}
+          <button key={d.id} disabled={ocupado} onClick={() => onElegir(d)} className={cn(fila, "last:border-b-0", d.posible && "bg-amber-50/60")}>
+            <span className={cHora}>{hhmm(d.created_at)}</span>
+            <span className={cEtiq}><Tag tono={d.remito_tipo === "X" ? "X" : "R"} className="max-w-full truncate text-xs">{d.remito_tipo || "R"} {d.remito || "s/n"}</Tag></span>
+            {obraCliente(d.obra, d.cliente, d.posible)}
+            <span className={cM3}>{m3t(d.m3)} m³</span>
+            <span className={cn(cCamion, !d.patente && "text-slate-700")}>{d.patente || "sin camión"}</span>
           </button>
         ))}
       </div>
@@ -136,12 +147,12 @@ export function ProximaCarga({ puestoId, proxima, puedeCargar, onCambio }: { pue
         </div>
       ) : puedeCargar ? (
         <Btn tono="pri" className="w-full" onClick={() => setAbierto(true)}>Próxima carga…</Btn>
-      ) : <div className="text-[11px] text-slate-500">La «Próxima carga» la elige el plantista (Carga · cargar).</div>}
+      ) : <div className="text-[11px] text-slate-700">La «Próxima carga» la elige el plantista (Carga · cargar).</div>}
       {abierto && (
         <Dialog open onOpenChange={(v) => !v && setAbierto(false)}>
-          <DialogContent className="sm:max-w-[560px]">
+          <DialogContent className="d3c k3c sm:max-w-3xl">
             <DialogHeader><DialogTitle>Próxima carga: ¿qué camión se carga ahora?</DialogTitle></DialogHeader>
-            <div className="text-[11px] text-slate-500">Se anota solo en el sistema: en Indumix se carga como siempre. Si ya había una, la reemplaza.</div>
+            <div className="text-xs text-slate-700">Se anota solo en el sistema: en Indumix se carga como siempre. Si ya había una, la reemplaza.</div>
             <ListaDespachos puestoId={puestoId} onElegir={(d) => void elegir(d)} onElegirProgramado={(p) => void elegirProgramado(p)} ocupado={ocupado} alto={360} />
           </DialogContent>
         </Dialog>
@@ -243,9 +254,9 @@ export function UnirDialog({ puestoId, carga, desde, onCerrar, onCambio }: { pue
   const conProgramados = desde === "planta" && !carga.dispatch_id
   return (
     <Dialog open onOpenChange={(v) => !v && !ocupado && onCerrar()}>
-      <DialogContent className="sm:max-w-[560px]">
+      <DialogContent className="d3c k3c sm:max-w-3xl">
         <DialogHeader><DialogTitle>Carga N° {carga.contador_planta ?? "—"}: ¿qué camión es?</DialogTitle></DialogHeader>
-        <div className="text-[11px] text-slate-500">{desde === "auditoria" ? "Despachos de ±3 h de la carga (o del día, si es de hoy), sin carga. " : ""}Une solo en el sistema: no cambia el despacho ni Indumix.</div>
+        <div className="text-xs text-slate-700">{desde === "auditoria" ? "Despachos de ±3 h de la carga (o del día, si es de hoy), sin carga. " : ""}Une solo en el sistema: no cambia el despacho ni Indumix.</div>
         <ListaDespachos puestoId={puestoId} cargaId={carga.id} ocupado={ocupado} alto={360}
           onElegir={async (d) => { setOcupado(true); const ok = await unir(carga, d, desde); setOcupado(false); if (ok) onCerrar() }}
           onElegirProgramado={conProgramados ? async (p) => { setOcupado(true); const ok = await programado(carga, p); setOcupado(false); if (ok) onCerrar() } : undefined} />

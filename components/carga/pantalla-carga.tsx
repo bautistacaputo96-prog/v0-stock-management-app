@@ -30,7 +30,7 @@ import { INFO_SALIDA, SALIDAS, grupoDeSalida, nf, type Salida } from "@/lib/carg
 import { cantidadPorM3 } from "@/lib/carga/receta"
 import { Btn, CartelLectura, CartelSimulada, Chip, Senal, Tag, hhmm, hms, m3t, mmss } from "./comun"
 import { textoBolsitas, textoKg } from "@/lib/fibra"
-import { PlantaVivo, TablaPesajes, nombreCorto } from "./planta-vivo"
+import { EstadoPlantaReal, PlantaVivo, TablaPesajes, nombreCorto } from "./planta-vivo"
 import { ConfirmarCamion, MotivoDialog, PruebaDialog, ReporteDialog, TolvaDialog, type FilaReporte } from "./dialogos-carga"
 import { AlertasCarga, ResolverDialog } from "./alertas-carga"
 import { RecetasPlanta } from "./recetas-planta"
@@ -284,7 +284,7 @@ function Pantalla({ plants, puedeCargar, puedeEditar, puedeResolver, puedeMuestr
   else if (elegida) { const ch = chequeo(elegida); st = ch.ok ? "LISTA" : "BLOQUEADA"; stc = ch.ok ? "bg-emerald-50 text-emerald-800" : "bg-red-50 text-red-700" }
 
   return (
-    <div className="d3c space-y-1.5 text-xs">
+    <div className="d3c k3c space-y-1.5 text-xs">
       {/* Barra de arriba */}
       <div className="sticky top-0 z-30 -mx-3 flex flex-wrap items-center gap-x-2.5 gap-y-1 border-b bg-background/95 px-3 py-1 backdrop-blur">
         <h1 className="text-base font-medium">Carga de planta</h1>
@@ -556,9 +556,9 @@ function PlantaReal({ ctx, cargas, alertas, vivo, puedeCargar, ahora, ancho, med
   const senalOk = !!vivo?.vivo_at && ahora - new Date(vivo.vivo_at).getTime() <= 60_000 && v?.indumix_ok !== false
   const abierta = v?.carga_abierta != null ? cargas.find((c) => c.contador_planta === v.carga_abierta) || null : null
   const ultima = deHoy.find((c) => c.fin_at) || null
-  const linea = !v || !senalOk || v.actividad === "desconocido" ? "Desconocido"
-    : v.actividad === "cargando" ? `Cargando · carga N° ${v.carga_abierta ?? v.contador ?? "—"} · ciclo ${v.ciclo ?? "—"}/${v.ciclos ?? "—"} · ${m3t(v.m3_ciclo)} m³ por ciclo`
-    : `Libre · última carga N° ${v.contador ?? "—"}${ultima && ultima.contador_planta === v.contador && ultima.fin_at ? ` terminó ${hhmm(ultima.fin_at)}` : ""}`
+  const suspendidaReal = v?.actividad === "cargando" && String(v?.proceso || "").trim().toUpperCase().startsWith("SUSPEN")
+  const estadoReal = !v || !vivo?.vivo_at || !senalOk ? "sin_senal" : v.actividad === "desconocido" ? "desconocido" : v.actividad === "cargando" ? (suspendidaReal ? "suspendida" : "cargando") : "libre"
+  const enCargaReal = estadoReal === "cargando" || estadoReal === "suspendida"
   const pesos = pesosDesdeVivo(v as any)
   const union = (k: CargaFila) => k.resolucion?.modo === "sin_despacho" ? null : k.union_remito
   return (
@@ -598,20 +598,25 @@ function PlantaReal({ ctx, cargas, alertas, vivo, puedeCargar, ahora, ancho, med
         </div>
       </section>
       <section ref={medio} className="d3c-col flex min-h-0 flex-col overflow-hidden rounded-md border bg-card">
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 border-b px-2 py-1">
-          <span className={cn("rounded px-1.5 text-[11px] font-medium", linea.startsWith("Cargando") ? "bg-green-50 text-green-800" : linea.startsWith("Libre") ? "bg-muted text-slate-600" : "bg-slate-200 text-slate-700")}>{linea}</span>
-          {v && senalOk && <>
-            <span className="text-xs">Receta <span className="font-medium">{v.receta ?? "—"}</span> · {m3t(v.m3)} m³</span>
-            {abierta?.dispatch_id && <span className="text-xs">{abierta.remito_tipo || "R"} {abierta.remito} · {abierta.mixers?.license_plate || "—"}{abierta.despacho?.obra ? ` · ${abierta.despacho.obra}` : ""}</span>}
-            {[v.cliente, v.camion, v.observacion].filter(Boolean).length > 0 && <span className="text-[11px] text-slate-500">Indumix: {[v.cliente, v.camion, v.observacion].filter(Boolean).join(" · ")}</span>}
-            {v.proceso && <span className="text-[11px] text-slate-400" title="Dato de Indumix: no decide nada">Proceso «{v.proceso}»</span>}
-            {Number(v.por_subir) > 0 && <span className="text-[11px] text-amber-800">{v.por_subir} por subir en la PC de la planta</span>}
-          </>}
-        </div>
+        <div className="flex min-h-[31px] items-center gap-1.5 border-b px-2.5 py-1"><h2 className="text-[13px] font-medium">Planta en vivo</h2><span className="text-[11px] text-slate-700">· leída de Indumix</span></div>
         <div className="min-h-0 flex-1 space-y-1.5 overflow-auto p-1.5">
           <QueCamion puestoId={ctx.puesto.id} cargas={sinDesp} puedeCargar={puedeCargar} onCambio={onCambio} />
-          <PlantaVivo estado={null} salidas={ctx.salidas} materiales={ctx.materiales} conectado={senalOk} patente={abierta?.mixers?.license_plate || v?.camion || null} m3Total={v?.m3 ?? null} ancho={ancho} />
-          {!pesos && <div className="text-[11px] text-slate-500">Pesos en vivo: falta identificar sus variables (Diagnóstico).</div>}
+          {/* Sin pesos en vivo (17/12): tarjeta grande con lo que sí se lee; el dibujo queda plegado hasta que haya pesos */}
+          <EstadoPlantaReal estado={estadoReal} numero={enCargaReal ? v?.carga_abierta ?? v?.contador ?? null : v?.contador ?? null}
+            receta={v?.receta ?? null} recetaNombre={v?.receta != null ? ctx.recetas.find((r) => r.numero === v.receta)?.nombre || null : null}
+            m3={v?.m3 ?? null} m3Ciclo={v?.m3_ciclo ?? null} ciclo={v?.ciclo ?? null} ciclos={v?.ciclos ?? null} proceso={v?.proceso ?? null}
+            camion={v?.camion ?? null} remito={v?.observacion ?? null} cliente={v?.cliente ?? null}
+            desde={enCargaReal ? abierta?.inicio_at ?? null : null} terminoUltima={!enCargaReal && ultima && ultima.contador_planta === v?.contador ? ultima.fin_at : null}
+            unida={abierta?.dispatch_id ? `${abierta.remito_tipo || "R"} ${abierta.remito} · ${abierta.mixers?.license_plate || "—"}${abierta.despacho?.obra ? ` · ${abierta.despacho.obra}` : ""}` : null}
+            senalSeg={vivo?.vivo_at ? Math.max(0, Math.round((ahora - new Date(vivo.vivo_at).getTime()) / 1000)) : null} porSubir={Number(v?.por_subir) || 0} ahora={ahora} />
+          {pesos ? (
+            <PlantaVivo estado={null} salidas={ctx.salidas} materiales={ctx.materiales} conectado={senalOk} patente={abierta?.mixers?.license_plate || v?.camion || null} m3Total={v?.m3 ?? null} ancho={ancho} />
+          ) : (
+            <details className="rounded-md border border-slate-300 px-2 py-1">
+              <summary className="cursor-pointer text-xs font-medium text-slate-900">Ver planta (tolvas, roscas, aditivo y agua) · los pesos en vivo todavía no se leen</summary>
+              <div className="mt-1"><PlantaVivo estado={null} salidas={ctx.salidas} materiales={ctx.materiales} conectado={senalOk} patente={abierta?.mixers?.license_plate || v?.camion || null} m3Total={v?.m3 ?? null} ancho={ancho} /></div>
+            </details>
+          )}
         </div>
       </section>
       {cambiar && <UnirDialog puestoId={ctx.puesto.id} carga={cambiar} desde="planta" onCerrar={() => setCambiar(null)} onCambio={onCambio} />}
@@ -927,7 +932,7 @@ function MuestraDialog({ k, onGuardar, onCerrar }: { k: CargaFila; onGuardar: (d
   const a = asentamientoValido(asent)
   return (
     <Dialog open onOpenChange={(v) => !v && !env && onCerrar()}>
-      <DialogContent className="sm:max-w-[420px]">
+      <DialogContent className="d3c k3c sm:max-w-[420px]">
         <DialogHeader><DialogTitle>Muestra · {k.mixers?.license_plate || k.patente_planta} · remito {k.remito_tipo || ""} {k.remito}</DialogTitle></DialogHeader>
         <div className="space-y-2 text-xs">
           {ultima && <span className="inline-block rounded bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-800">Última muestra: {ultima}</span>}
