@@ -16,15 +16,18 @@ import { NuevoBadge } from "@/components/nuevo-badge"
 import { SinAcceso } from "@/components/seccion-protegida"
 import { useToast } from "@/hooks/use-toast"
 import { cn } from "@/lib/utils"
-import { cargarPuesto, type Puesto } from "@/lib/carga/datos"
+import { cargarPuestos, elegirPuesto, type Puesto } from "@/lib/carga/datos"
+import { accionParaUnir } from "@/lib/carga/asignar"
+import { CLAVE_PUESTO, preferidoGuardado } from "./usar-datos-carga"
+import { UnirDialog, usarUnir } from "./asignar-despacho"
 import { NOMBRE_BANDERA, banderas, resumenAguaExtra, tiempos, type Bandera, type CargaAuditoria, type FilaAuditoria, type MaterialAuditoria } from "@/lib/carga/auditoria"
 import { INFO_SALIDA, SALIDAS, nf, type Salida } from "@/lib/carga/tipos"
-import { Btn, CartelSimulada, Tag, hhmm, m3t, minTxt, mmss } from "./comun"
+import { Btn, CartelLectura, CartelSimulada, Tag, hhmm, m3t, minTxt, mmss } from "./comun"
 import { ReporteDialog, type FilaReporte } from "./dialogos-carga"
 import { Buscador, coincide } from "@/components/despacho/buscador"
 
 type Planta = { id: string; name: string }
-const CATS: Bandera[] = ["sinRemito", "sinCarga", "difVol", "desv", "receta", "aguaDist", "aguaExtra", "indumix", "parada"]
+const CATS: Bandera[] = ["sinRemito", "sinCarga", "difVol", "desv", "receta", "aguaDist", "aguaExtra", "indumix", "parada", "noDespacho"]
 const diaHoy = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` }
 
 export function AuditoriaCarga({ plants }: { plants: Planta[] }) {
@@ -50,13 +53,19 @@ function Auditoria({ plants }: { plants: Planta[] }) {
   const [cargando, setCargando] = useState(true)
   const [sinMigracion, setSinMigracion] = useState(false)
   const [abierta, setAbierta] = useState<FilaAuditoria | null>(null)
+  const [preferido, setPreferido] = useState<"real" | "simulador" | null>(null)
+  useEffect(() => { setPreferido(preferidoGuardado()) }, [])
+  const [hayDos, setHayDos] = useState(false)
+  const [unir, setUnir] = useState<{ id: string; contador_planta: number | null } | null>(null)
   const [extraInfo, setExtraInfo] = useState<Record<string, { formula: string; plantista: string | null; remitoTipo: string | null }>>({})
 
   const leer = useCallback(async () => {
     if (!planta) return
     setCargando(true)
     const sb = createClient()
-    const p = await cargarPuesto(sb, planta)
+    const lista = await cargarPuestos(sb, planta)
+    setHayDos(lista.some((x) => x.sistema === "indumix") && lista.some((x) => x.sistema === "simulador"))
+    const p = elegirPuesto(lista, preferido)
     setPuesto(p)
     if (!p) {
       const { error } = await sb.from("puestos_carga").select("id").limit(1)
@@ -92,7 +101,8 @@ function Auditoria({ plants }: { plants: Planta[] }) {
     const aCarga = (c: any): CargaAuditoria => ({
       id: c.id, origen: c.origen, simulada: c.simulada, estado: c.estado, contador: c.contador_planta, inicio_at: c.inicio_at, fin_at: c.fin_at || c.parada_at, m3: num(c.m3), m3_cargados: num(c.m3_cargados),
       ciclos: c.ciclos, receta_numero: c.receta_numero, receta_ok: !((c.bloqueo?.items || []) as any[]).some((i) => i.clave === "receta" && (!i.ok || i.aviso)) && !!c.bloqueo, agua_distinta: !!c.agua_distinta,
-      autorizada: !!c.autorizacion, parada: c.resolucion?.modo && c.resolucion.modo !== "cancelada" ? c.resolucion.modo : c.estado === "parada" ? "sin resolver" : null,
+      autorizada: !!c.autorizacion, parada: c.resolucion?.modo && !["cancelada", "sin_despacho"].includes(c.resolucion.modo) ? c.resolucion.modo : c.estado === "parada" ? "sin resolver" : null,
+      sin_despacho: c.resolucion?.modo === "sin_despacho", created_at: c.created_at,
       completa_carga_id: c.completa_carga_id, materiales: materialesDe(c.id), plantista: c.arrancada_por, patente_planta: c.patente_planta, observacion_planta: c.observacion_planta, revisada: c.estado_auditoria === "revisada",
     })
     const aDesp = (d: any) => ({
@@ -139,7 +149,7 @@ function Auditoria({ plants }: { plants: Planta[] }) {
     setSinCargaFilas(out.length ? sc : []) // "sin carga" solo cuenta los días con el puente conectado (hubo cargas)
     setSinMigracion(false)
     setCargando(false)
-  }, [planta, dia])
+  }, [planta, dia, preferido])
   useEffect(() => { leer() }, [leer])
 
   const ahora = Date.now()
@@ -174,6 +184,8 @@ function Auditoria({ plants }: { plants: Planta[] }) {
     XLSX.writeFile(wb, `auditoria-carga-${dia}.xlsx`)
   }
 
+  const { deshacer } = usarUnir(leer)
+
   async function revisar(id: string) {
     const r = await fetch(`/api/carga/${id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accion: "revisar", pedido: crypto.randomUUID?.() || String(Date.now()) }) })
     const j = await r.json().catch(() => ({}))
@@ -195,10 +207,19 @@ function Auditoria({ plants }: { plants: Planta[] }) {
         <label className="inline-flex items-center gap-1 text-xs"><input type="checkbox" checked={soloProblemas} onChange={(e) => setSoloProblemas(e.target.checked)} />Solo con problemas</label>
         <label className="inline-flex items-center gap-1 text-xs" title="Despachos del día sin carga unida"><input type="checkbox" checked={conSinCarga} onChange={(e) => setConSinCarga(e.target.checked)} />Incluir despachos sin carga</label>
         <span className="flex-1" />
+        {hayDos && (
+          <div className="inline-flex rounded-md border p-0.5">
+            {([["real", "Planta real"], ["simulador", "Simulador"]] as const).map(([k, l]) => (
+              <button key={k} onClick={() => { setPreferido(k); try { window.localStorage.setItem(CLAVE_PUESTO, k) } catch { /* nada */ } }}
+                className={cn("h-[26px] rounded px-2 text-xs", (k === "real") === (puesto?.sistema === "indumix") ? "bg-muted font-medium" : "text-slate-500")}>{l}</button>
+            ))}
+          </div>
+        )}
         <Link href="/carga" className="text-xs text-blue-800 underline">Carga de planta</Link>
         <Btn onClick={exportar} disabled={!vis.length}>Exportar a Excel</Btn>
       </div>
       {puesto?.sistema === "simulador" && <CartelSimulada />}
+      {puesto?.sistema === "indumix" && <CartelLectura />}
       {sinMigracion && <div className="rounded-md border border-l-[3px] border-l-red-600 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700">Falta aplicar en la base la migración de la carga de planta. Avisale a Bautista.</div>}
       {!sinMigracion && !cargando && !puesto && <div className="rounded-md border px-2.5 py-1 text-xs">Esa planta no tiene un puesto de carga.</div>}
       {cargando ? <div className="py-10 text-center text-slate-500">Cargando…</div> : puesto && (
@@ -277,10 +298,18 @@ function Auditoria({ plants }: { plants: Planta[] }) {
             filas={filasR} extras={abierta.extras}
             tiempos={{ despachado: abierta.despacho?.despachado_at || null, inicio: c.inicio_at, fin: abierta.cargas[abierta.cargas.length - 1].fin_at, salida: abierta.salida_gps }}
             banderas={banderas(abierta, ahora, puesto?.tolerancias.pesaje)} onCerrar={() => setAbierta(null)}
-            pie={puede("carga", "editar") && !c.revisada ? <Btn onClick={() => revisar(c.id)}>Marcar revisada</Btn> : c.revisada ? <div className="text-xs text-emerald-800">Revisada.</div> : null}
+            pie={<div className="flex flex-wrap items-center gap-1">
+              {puesto?.sistema === "indumix" && c.origen === "indumix" && !c.simulada && c.estado === "leida" && puede("carga", accionParaUnir({ fin_at: c.fin_at, inicio_at: c.inicio_at, created_at: c.created_at }, ahora)) && (
+                abierta.despacho || c.sin_despacho
+                  ? <Btn onClick={() => void deshacer(c.id, null, "auditoria").then(() => { setAbierta(null); leer() })}>{c.sin_despacho ? "Deshacer «No es de un despacho»" : "Deshacer unión"}</Btn>
+                  : <Btn tono="pri" onClick={() => setUnir({ id: c.id, contador_planta: c.contador })}>Unir con un despacho</Btn>
+              )}
+              {puede("carga", "editar") && !c.revisada ? <Btn onClick={() => revisar(c.id)}>Marcar revisada</Btn> : c.revisada ? <div className="text-xs text-emerald-800">Revisada.</div> : null}
+            </div>}
           />
         )
       })()}
+      {unir && puesto && <UnirDialog puestoId={puesto.id} carga={unir} desde="auditoria" onCerrar={() => { setUnir(null); setAbierta(null) }} onCambio={leer} />}
     </div>
   )
 }

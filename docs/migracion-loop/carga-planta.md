@@ -1,6 +1,9 @@
 # Carga de planta desde el sistema (dosificadora Indumix, Canning)
 
 Estado: **propuesta del arquitecto (20/10/2026), con las respuestas de Bautista del 20/10 (dentro del texto) del 21/10 (punto 18) del 21/10 · 2 (punto 19) del 21/10 · 3 (punto 20) y del 21/10 · 4 (punto 21, que manda sobre todo lo anterior).** Programada la etapa simulada (ver "Hecho"); la migración no está aplicada.
+
+> **Etapa A real (17/12/2026):** el puente de lectura no es el servicio de Windows de 3.3, sino un script en una pestaña propia del origen de Indumix, abierto con un marcador. Spec: [`../specs/2026-12-17-puente-lectura-pestana.md`](../specs/2026-12-17-puente-lectura-pestana.md). Las reglas de 3.2 no cambian; B y C se deciden aparte (sección 18 de esa spec).
+
 Maqueta navegable: [`maqueta-carga-planta.html`](maqueta-carga-planta.html). Se abre con doble clic, no necesita internet y no graba nada.
 
 Leer antes: `README.md` (principios), `fase-3.md` (despacho en tres columnas y formulario Entrega), `fase-0.md` (motor `registrar_despacho`), `fase-0c.md` (permisos y la nota "Dosificadora"), `informe-loop.md` §2.12 (Auditoría de Carga) y las fotos de `capturas-indumix/`.
@@ -1064,3 +1067,21 @@ La pantalla de carga está en el sistema con la **planta SIMULADA** hasta ver el
 **Pruebas:** `npm run test:carga` (38: simulador, control de receta, puente con PARAR mientras arranca, reloj, emparejador con tipo y camión, auditoría, cierre, indicador, tiempos con la espera en cola, la muestra al final y el agua extra mantenida), más `test:despacho`, `test:gps` y `test:sesion` sin cambios. `tsc` sin errores nuevos (los 17 de siempre) y `next build --webpack` bien.
 
 **Para después del jueves 23/10:** el adaptador real de Indumix (según el HAR), el servicio del puente en `127.0.0.1:8787` con el permiso de arranque firmado (3.2.3), el alta del puesto con credencial, el latido y "puente caído", la lectura de reportes con hora estimada (10), las 20 recetas reales y su asociación a fórmulas, corregir el despacho de verdad al parar o cancelar, la NP con la rama `loop/zomatik`, y prender el stock con kilos reales cuando lo diga Bautista.
+
+### Etapa A real · puente de lectura en una pestaña (17/12/2026, rama `feat/puente-lectura`, sin publicar)
+
+Spec: [`../specs/2026-12-17-puente-lectura-pestana.md`](../specs/2026-12-17-puente-lectura-pestana.md). **Solo lectura**: el script nunca escribe en Indumix salvo `Receta.neReporte` (1 a 10) para leer reportes, detrás de la llave `lee_reportes` **apagada**.
+
+**Qué hay:**
+- **Script del puente** (`public/puente/indumix.js`, versión 1): marcador «Puente Rebucret» (copiado desde `/carga › Recetas de la planta › Puente de la planta`, fija el script con su huella sha384), pestaña propia con el origen de Indumix (dirección inexistente o `about:blank`, a elegir en la planta) o, de respaldo, la misma pestaña; código del puesto en `localStorage`; metrónomo en un Worker; lectura cada 3 s; detección por el contador (`Cont_Ciclo` sube al arrancar: confirmado con la carga real del 17/12, spec 0.2); fin real = Proceso «Fin» con NaCiclo 0; camión y remito escritos en Indumix durante la carga, tiempo suspendido y tiempo de cada ciclo; cola sin internet; diagnóstico (lista, grabar 15 min, enviar) y el marcador «Puente · escuchar».
+- **Rutas** `/api/carga/puente/{config,estado,reporte,diagnostico}` con la credencial del puesto (sha256 en `integraciones`), CORS solo para `http://192.168.0.10`, límites de tamaño y frecuencia; `/api/carga/puente/credencial` (carga.editar) para generar, revocar y la llave.
+- **Emparejador compartido** (`lib/carga/emparejar-servidor.ts`): la ruta vieja del simulador y el puente usan la misma función; respaldo por planta + hora + m³ (`emparejarPorHora`); un choque con `cargas_despacho_principal_key` graba la carga sin despacho (antes se perdía como "duplicado").
+- **Asignar el despacho en `/carga`** (planta real): «Próxima carga», «¿Qué camión es?» (con «Deshacer» 10 s), «No es de un despacho» y, en la auditoría, «Unir con un despacho» / «Deshacer unión». Escriben solo en `cargas`.
+- **`/carga` con la planta real**: cartel «PLANTA REAL · SOLO LECTURA», señal del puente, planta en vivo (de `puestos_carga.vivo`, cada 2 s), cargas de hoy, sin CARGAR/PARAR/Suspender/Extra agua; selector «Planta real · Simulador».
+- **Puente falso** (`scripts/puente-falso.mjs`) para probar las pantallas sin la planta (sin `--si` no manda nada).
+
+**Base:** `supabase/migrations/202612171200_carga_puente_lectura.sql`, **NO aplicada** (la corre Bautista): `vivo`/`vivo_at` en `puestos_carga`, el puesto «Canning · Indumix» en A, la copia del mapa de salidas y el simulador `apagado`. Sin la migración, `/carga` lo dice y sigue mostrando el simulador.
+
+**Pendiente:** pregunta 19.1 (el interruptor de funciones nuevas para el plantista: sin cambios hasta que responda Bautista); confirmar en la planta P1–P10 (origen de la pestaña, CSP, nombres de `Reporte_WEB`, Worker en segundo plano); leer las recetas de Indumix.
+
+**Pruebas:** `npm run test:carga` (88: las 40 de antes + 48 del puente en `lib/__tests__/carga-puente.test.mjs`, con los arreglos de la revisión del 17/12).

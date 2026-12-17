@@ -23,6 +23,10 @@ export type Puesto = {
   tolerancias: Tolerancias
   usa_kilos_reales: boolean
   activo: boolean
+  /** Último estado del puente de lectura (migración 202612171200). Sin la migración, no viene. */
+  vivo?: Record<string, any> | null
+  vivo_at?: string | null
+  created_at?: string
 }
 
 export type RecetaLeida = RecetaPlanta & { id: string; huella: string; ultima_lectura_at: string; primera_lectura_at: string }
@@ -57,6 +61,8 @@ function aPuesto(p: Record<string, unknown>): Puesto {
     etapa: (["lectura", "orden", "arranque", "apagado"].includes(String(p.etapa)) ? p.etapa : "apagado") as Puesto["etapa"],
     max_recetas: Number(p.max_recetas) || 20, m3_max_ciclo: Number(p.m3_max_ciclo) || 1.5, tolerancias: tolerancias(p.tolerancias),
     usa_kilos_reales: p.usa_kilos_reales === true, activo: p.activo !== false,
+    ...("vivo" in p ? { vivo: (p.vivo as Record<string, any>) ?? null, vivo_at: (p.vivo_at as string) ?? null } : {}),
+    ...(p.created_at ? { created_at: String(p.created_at) } : {}),
   }
 }
 
@@ -69,6 +75,28 @@ export async function cargarPuesto(sb: SB, plantId: string): Promise<Puesto | nu
   } catch {
     return null
   }
+}
+
+/**
+ * Todos los puestos activos de la planta (en cualquier etapa, apagados incluidos), por orden de creación. Lo usan
+ * /carga y la auditoría para elegir el puesto real (spec 2026-12-17, 14.1). `cargarPuesto()` no cambia (D8).
+ */
+export async function cargarPuestos(sb: SB, plantId: string): Promise<Puesto[]> {
+  try {
+    const { data, error } = await sb.from("puestos_carga").select("*").eq("plant_id", plantId).eq("activo", true).order("created_at")
+    if (error || !data?.length) return []
+    return (data as Record<string, unknown>[]).map(aPuesto)
+  } catch {
+    return []
+  }
+}
+
+/** El puesto que se ve: el elegido en el equipo si está; si no, el real (indumix) si existe; si no, el primero. */
+export function elegirPuesto(puestos: Puesto[], preferido: "real" | "simulador" | null): Puesto | null {
+  const real = puestos.find((p) => p.sistema === "indumix") || null
+  const sim = puestos.find((p) => p.sistema === "simulador") || null
+  if (preferido === "simulador" && sim) return sim
+  return real || sim || puestos[0] || null
 }
 
 export async function cargarPuestoPorId(sb: SB, id: string): Promise<Puesto | null> {

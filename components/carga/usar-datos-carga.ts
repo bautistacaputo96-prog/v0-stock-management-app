@@ -3,7 +3,7 @@
 /** Datos de la pantalla de Carga (se leen con el cliente del navegador, que solo puede leer estas tablas). */
 import { useCallback, useEffect, useState } from "react"
 import { createClient } from "@/lib/supabase/client"
-import { cargarContexto, cargarFormulas, cargarPuesto, type Contexto, type Puesto } from "@/lib/carga/datos"
+import { cargarContexto, cargarFormulas, cargarPuestos, elegirPuesto, type Contexto, type Puesto } from "@/lib/carga/datos"
 import type { FormulaSistema } from "@/lib/carga/tipos"
 import { kgFibraDeMateriales } from "@/lib/fibra"
 
@@ -42,7 +42,7 @@ export type CargaFila = {
   parada_at: string | null
   contador_planta: number | null
   sin_internet: boolean
-  resolucion: { modo: string; motivo: string; por: string; at: string; efecto?: { texto: string } } | null
+  resolucion: { modo: string; motivo: string | null; por: string; at: string; efecto?: { texto: string } } | null
   union_remito: string | null
   estado_auditoria: string | null
   /** "Sacar muestra a este camión" (aviso de la Entrega) y la respuesta al terminar */
@@ -50,6 +50,9 @@ export type CargaFila = {
   muestra: { tomada: boolean; numero: string | null; asentamiento: number | null; por: string; at: string } | null
   created_by: string | null
   created_at: string
+  inicio_plc?: string | null
+  fin_plc?: string | null
+  hora_estimada?: boolean
   formulas?: { code: string } | null
   mixers?: { license_plate: string } | null
   // del despacho
@@ -78,9 +81,19 @@ export type AguaExtraFila = { id: string; carga_id: string; at: string; litros: 
 
 const hoy0 = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.toISOString() }
 
-export function usarDatosCarga(plantId: string, cadaMs: number) {
+/** Qué puesto se ve en este equipo: la planta real (por defecto) o el simulador (spec 2026-12-17, 14.1). */
+export const CLAVE_PUESTO = "rebucret_carga_puesto"
+export const preferidoGuardado = (): "real" | "simulador" | null => {
+  try { const v = window.localStorage.getItem(CLAVE_PUESTO); return v === "simulador" || v === "real" ? v : null } catch { return null }
+}
+
+export function usarDatosCarga(plantId: string, cadaMs: number, preferido: "real" | "simulador" | null = null) {
   const [puesto, setPuesto] = useState<Puesto | null>(null)
+  const [puestos, setPuestos] = useState<Puesto[]>([])
   const [sinMigracion, setSinMigracion] = useState(false)
+  /** Falta la migración del puente (202612171200): no existen vivo/vivo_at */
+  const [sinMigracionPuente, setSinMigracionPuente] = useState(false)
+  const [vivo, setVivo] = useState<{ vivo: Record<string, any> | null; vivo_at: string | null } | null>(null)
   const [ctx, setCtx] = useState<Contexto | null>(null)
   const [formulas, setFormulas] = useState<(FormulaSistema & { usos?: number })[]>([])
   const [cargas, setCargas] = useState<CargaFila[]>([])
@@ -92,7 +105,11 @@ export function usarDatosCarga(plantId: string, cadaMs: number) {
   const leer = useCallback(async () => {
     if (!plantId) return
     const sb = createClient()
-    const p = await cargarPuesto(sb, plantId)
+    const lista = await cargarPuestos(sb, plantId)
+    setPuestos(lista)
+    const p = elegirPuesto(lista, preferido)
+    // ¿Está la migración del puente? (sin ella no hay planta real ni columnas vivo/vivo_at)
+    if (lista.length) setSinMigracionPuente(!lista.some((x) => "vivo" in x))
     if (!p) {
       // ¿no hay puesto o no está la tabla?
       const { error } = await sb.from("puestos_carga").select("id").limit(1)
@@ -134,7 +151,24 @@ export function usarDatosCarga(plantId: string, cadaMs: number) {
     setAlertas((al.data || []) as AlertaFila[])
     setExtras(((ex.data || []) as AguaExtraFila[]).map((x) => ({ ...x, litros: Number(x.litros) })))
     setCargando(false)
-  }, [plantId])
+  }, [plantId, preferido])
+
+  // Planta en vivo (puesto real): solo vivo y vivo_at, cada 2 s mientras la pestaña está a la vista
+  const puestoReal = puesto?.sistema === "indumix" ? puesto.id : null
+  useEffect(() => {
+    if (!puestoReal) { setVivo(null); return }
+    const sb = createClient()
+    let vivoOk = true
+    const leerVivo = async () => {
+      if (document.visibilityState !== "visible" || !vivoOk) return
+      const { data, error } = await sb.from("puestos_carga").select("vivo, vivo_at").eq("id", puestoReal).maybeSingle()
+      if (error) { if (/vivo/.test(error.message || "")) { vivoOk = false; setSinMigracionPuente(true) } return }
+      setVivo(data ? { vivo: data.vivo ?? null, vivo_at: data.vivo_at ?? null } : null)
+    }
+    void leerVivo()
+    const t = setInterval(leerVivo, 2000)
+    return () => clearInterval(t)
+  }, [puestoReal])
 
   // Fórmulas de la planta (con lo que se usaron en 6 meses, para armar las recetas del simulador) y camiones: una vez
   useEffect(() => {
@@ -157,5 +191,5 @@ export function usarDatosCarga(plantId: string, cadaMs: number) {
     return () => clearInterval(t)
   }, [leer, cadaMs])
 
-  return { puesto, sinMigracion, ctx, formulas, cargas, alertas, extras, mixers, cargando, leer }
+  return { puesto, puestos, sinMigracion, sinMigracionPuente, vivo, ctx, formulas, cargas, alertas, extras, mixers, cargando, leer }
 }

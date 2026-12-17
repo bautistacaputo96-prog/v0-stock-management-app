@@ -1,10 +1,10 @@
 /**
  * Puente de carga (carga-planta.md 3 y 9): lo que la pantalla de Carga le pide a la planta.
  *
- * Hoy el puente es SOLO el simulador, que corre en el navegador de la PC de la planta: no hay ningún programa que
- * hable con Indumix (192.168.0.10). El puente real (servicio de Windows en `127.0.0.1:8787` con el adaptador de
- * Indumix) se programa después del jueves 23/10, con lo que se vea ese día. La pantalla usa esta interfaz, así que
- * cambiar el simulador por el puente real no cambia la pantalla.
+ * Esta interfaz es la del SIMULADOR (corre en el navegador de la PC de la planta). El puente de LECTURA de la planta
+ * real en la etapa A no pasa por acá: es `public/puente/indumix.js`, que corre en una pestaña propia con el origen de
+ * Indumix (192.168.0.10), abierta con un marcador, y habla con /api/carga/puente/* con la credencial del puesto (spec
+ * docs/specs/2026-12-17-puente-lectura-pestana.md). Las etapas B y C de la planta real se deciden aparte (sección 18).
  *
  * Reglas que respeta cualquier implementación:
  * - nunca escribe recetas en la planta (no hay método para eso);
