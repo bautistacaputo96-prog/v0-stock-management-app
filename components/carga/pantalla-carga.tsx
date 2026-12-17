@@ -35,7 +35,7 @@ import { ConfirmarCamion, MotivoDialog, PruebaDialog, ReporteDialog, TolvaDialog
 import { AlertasCarga, ResolverDialog } from "./alertas-carga"
 import { RecetasPlanta } from "./recetas-planta"
 import { usarDatosCarga, preferidoGuardado, CLAVE_PUESTO, ESTADOS_COLA, ESTADOS_PLANTA, type AlertaFila, type CargaFila } from "./usar-datos-carga"
-import { ProximaCarga, QueCamion, UnirDialog } from "./asignar-despacho"
+import { PorCargarLista, ProximaCarga, QueCamion, Subtitulo, UnirDialog } from "./asignar-despacho"
 import { cargasSinDespacho, proximaVencida, textoProgramado } from "@/lib/carga/asignar"
 import { pesosDesdeVivo } from "@/lib/carga/indumix"
 import { usarPuenteSimulado } from "./usar-puente-simulado"
@@ -387,9 +387,10 @@ function Pantalla({ plants, puedeCargar, puedeEditar, puedeResolver, puedeMuestr
       )}
 
       {puesto && ctx && tab === "carga" && real && (
-        <div ref={grilla} className="grid gap-2" style={{ gridTemplateColumns: "280px minmax(0,1fr)", height: alto }}>
+        // En celular, una columna debajo de la otra (17/12); desde md, las dos columnas al alto de la pantalla
+        <div ref={grilla} className="grid grid-cols-1 gap-2 md:h-[var(--alto)] md:grid-cols-[280px_minmax(0,1fr)]" style={{ "--alto": `${alto}px` } as React.CSSProperties}>
           <PlantaReal ctx={ctx} cargas={D.cargas} alertas={D.alertas} vivo={D.vivo} puedeCargar={puedeCargar} ahora={ahora} ancho={anchoMedio} medio={medio}
-            onCambio={D.leer} onReporte={verReporte} />
+            cadaMs={equipo === "planta" && puedeCargar ? 3000 : 5000} onCambio={D.leer} onReporte={verReporte} />
         </div>
       )}
       {real && puesto && (
@@ -544,8 +545,8 @@ function Pantalla({ plants, puedeCargar, puedeEditar, puedeResolver, puedeMuestr
  * medio «¿Qué camión es?» y la planta en vivo leída de puestos_carga.vivo (cada 2 s). Sin CARGAR, PARAR, Suspender,
  * Bocina ni Extra agua (D15).
  */
-function PlantaReal({ ctx, cargas, alertas, vivo, puedeCargar, ahora, ancho, medio, onCambio, onReporte }: {
-  ctx: Contexto; cargas: CargaFila[]; alertas: AlertaFila[]; vivo: { vivo: Record<string, any> | null; vivo_at: string | null } | null; puedeCargar: boolean; ahora: number; ancho: number
+function PlantaReal({ ctx, cargas, alertas, vivo, puedeCargar, ahora, ancho, medio, cadaMs, onCambio, onReporte }: {
+  ctx: Contexto; cargas: CargaFila[]; alertas: AlertaFila[]; vivo: { vivo: Record<string, any> | null; vivo_at: string | null } | null; puedeCargar: boolean; ahora: number; ancho: number; cadaMs: number
   medio: React.RefObject<HTMLElement | null>; onCambio: () => void; onReporte: (k: CargaFila) => void
 }) {
   const [cambiar, setCambiar] = useState<CargaFila | null>(null)
@@ -563,14 +564,37 @@ function PlantaReal({ ctx, cargas, alertas, vivo, puedeCargar, ahora, ancho, med
   const enCargaReal = estadoReal === "cargando" || estadoReal === "suspendida"
   const pesos = pesosDesdeVivo(v as any)
   const union = (k: CargaFila) => k.resolucion?.modo === "sin_despacho" ? null : k.union_remito
+  // Cola del día estilo Loop (17/12): «Por cargar» (lo programado), «Cargando» (la carga en curso) y «Cargadas»
+  const enCurso = enCargaReal && abierta ? abierta : null
+  const cargadas = enCurso ? deHoy.filter((c) => c.id !== enCurso.id) : deHoy
+  // Viajes que ya tienen una carga (leída o en curso): no van en «Por cargar» aunque la lista del servidor todavía no se haya leído
+  const ocupados = new Set(cargas.filter((c) => c.viaje_id && c.estado !== "pendiente" && !["cancelada", "anulada"].includes(c.estado)).map((c) => c.viaje_id as string))
+  const clavePorCargar = `${proxima?.id || ""}|${proxima?.viaje_id || ""}|${deHoy.length}|${deHoy.filter((c) => c.pedido_id).length}`
   return (
     <>
-      <section className="d3c-col flex min-h-0 flex-col overflow-hidden rounded-md border bg-card">
+      <section className="d3c-col flex max-h-[80vh] min-h-0 flex-col overflow-hidden rounded-md border bg-card md:max-h-none">
         <ProximaCarga puestoId={ctx.puesto.id} proxima={proxima} puedeCargar={puedeCargar} onCambio={onCambio} />
-        <div className="flex min-h-[31px] items-center gap-1.5 border-b px-2.5 py-1"><h2 className="text-[13px] font-medium">Cargas de hoy</h2><span className="text-xs text-slate-500">{deHoy.length}</span></div>
-        <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-auto p-1.5">
-          {!deHoy.length && <div className="py-6 text-center text-xs text-slate-500">Todavía no hay cargas leídas de Indumix hoy.</div>}
-          {deHoy.map((k) => {
+        <div className="flex min-h-[31px] items-center gap-1.5 border-b px-2.5 py-1"><h2 className="text-[13px] font-medium">Cargas de hoy</h2></div>
+        <div className="flex min-h-0 flex-1 flex-col gap-1 overflow-auto px-1.5 pb-1.5">
+          <PorCargarLista puestoId={ctx.puesto.id} proxima={proxima} ocupados={ocupados} puedeCargar={puedeCargar} ahora={ahora} cadaMs={cadaMs} clave={clavePorCargar} onCambio={onCambio} />
+          <Subtitulo texto="Cargando" n={enCargaReal ? 1 : 0} />
+          {enCargaReal ? (
+            <div className={cn("d3c-card rounded-md border-2 px-2 py-1 text-xs leading-tight text-slate-950", estadoReal === "suspendida" ? "border-amber-500 bg-amber-50" : "border-blue-600 bg-blue-50", enCurso && "cursor-pointer")} onClick={enCurso ? () => onReporte(enCurso) : undefined}>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[13px] font-medium">{estadoReal === "suspendida" ? "Suspendida" : "Cargando"}</span>
+                <span className="tabular-nums">N° {v?.carga_abierta ?? v?.contador ?? "—"}</span>
+                {enCurso?.inicio_at && <span className="text-[11px] tabular-nums text-slate-700">desde {hhmm(enCurso.inicio_at)}</span>}
+                <span className="flex-1" />
+                <span className="whitespace-nowrap font-medium tabular-nums">{m3t(v?.m3 ?? null)} m³</span>
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-800">receta {v?.receta ?? "—"}{v?.ciclo != null && v?.ciclos ? ` · ciclo ${v.ciclo}/${v.ciclos}` : ""}{v?.camion ? ` · ${v.camion}` : ""}</div>
+              {enCurso?.dispatch_id ? <div className="mt-0.5 truncate">{enCurso.remito_tipo || "R"} {enCurso.remito} · {enCurso.mixers?.license_plate || "—"}{enCurso.despacho?.obra ? ` · ${enCurso.despacho.obra}` : ""}</div>
+                : enCurso?.pedido_id ? <div className="mt-0.5 truncate">{textoProgramado({ obra: enCurso.programado?.obra || null, n: enCurso.programado?.viaje_n ?? null, m3: enCurso.m3 || null, patente: enCurso.mixers?.license_plate || null })}</div> : null}
+            </div>
+          ) : <div className="px-1 py-1.5 text-xs text-slate-700">{estadoReal === "sin_senal" ? "Sin señal de la planta." : "Nada cargando ahora."}</div>}
+          <Subtitulo texto="Cargadas" n={cargadas.length} />
+          {!cargadas.length && <div className="px-1 py-1.5 text-xs text-slate-700">Todavía no hay cargas leídas de Indumix hoy.</div>}
+          {cargadas.map((k) => {
             const sd = k.resolucion?.modo === "sin_despacho"
             // Lo programado elegido que espera el remito (17/12)
             const prog = !k.dispatch_id && !sd && !!k.pedido_id
@@ -599,7 +623,7 @@ function PlantaReal({ ctx, cargas, alertas, vivo, puedeCargar, ahora, ancho, med
           })}
         </div>
       </section>
-      <section ref={medio} className="d3c-col flex min-h-0 flex-col overflow-hidden rounded-md border bg-card">
+      <section ref={medio} className="d3c-col flex min-h-[420px] flex-col overflow-hidden rounded-md border bg-card md:min-h-0">
         <div className="flex min-h-[31px] items-center gap-1.5 border-b px-2.5 py-1"><h2 className="text-[13px] font-medium">Planta en vivo</h2><span className="text-[11px] text-slate-700">· leída de Indumix</span></div>
         <div className="min-h-0 flex-1 space-y-1.5 overflow-auto p-1.5">
           <QueCamion puestoId={ctx.puesto.id} cargas={sinDesp} puedeCargar={puedeCargar} onCambio={onCambio} />
