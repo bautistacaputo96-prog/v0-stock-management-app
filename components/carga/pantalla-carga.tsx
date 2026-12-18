@@ -37,7 +37,7 @@ import { RecetasPlanta } from "./recetas-planta"
 import { usarDatosCarga, preferidoGuardado, CLAVE_PUESTO, ESTADOS_COLA, ESTADOS_PLANTA, type AlertaFila, type CargaFila } from "./usar-datos-carga"
 import { PorCargarLista, ProximaCarga, QueCamion, Subtitulo, UnirDialog } from "./asignar-despacho"
 import { cargasSinDespacho, proximaVencida, textoProgramado } from "@/lib/carga/asignar"
-import { estadoDibujoDesdeVivo, pesosDesdeVivo } from "@/lib/carga/indumix"
+import { estadoDibujoDesdeVivo, estadoSenal, pesosDesdeVivo } from "@/lib/carga/indumix"
 import { usarPuenteSimulado } from "./usar-puente-simulado"
 import { Buscador, coincide } from "@/components/despacho/buscador"
 import { agregarMuestraDespacho, asentamientoValido } from "@/lib/muestra"
@@ -295,7 +295,7 @@ function Pantalla({ plants, puedeCargar, puedeEditar, puedeResolver, puedeMuestr
           {plants.map((p) => <button key={p.id} onClick={() => setPlanta(p.id)} className={cn("h-[26px] rounded px-2.5 text-xs", planta === p.id ? "bg-muted font-medium" : "text-slate-500")}>{p.name}</button>)}
         </div>
         <span className="text-xs font-medium tabular-nums">{hms(ahora)}</span>
-        {real ? <Senal vivoAt={D.vivo?.vivo_at} indumixOk={D.vivo?.vivo?.indumix_ok} ahora={ahora} /> : enPlanta ? (
+        {real ? <Senal vivoAt={D.vivo?.vivo_at} indumixOk={D.vivo?.vivo?.indumix_ok} ahora={ahora} enReposo={D.vivo?.vivo?.actividad !== "cargando"} /> : enPlanta ? (
           <>
             <Chip ok={P.internet}>{P.internet ? "Internet" : "Sin internet"}</Chip>
             <Chip ok>{"Puente (simulador)"}</Chip>
@@ -556,7 +556,9 @@ function PlantaReal({ ctx, cargas, alertas, vivo, puedeCargar, ahora, ancho, med
   const abiertas = new Set(alertas.filter((a) => a.tipo === "carga_desde_indumix" && a.carga_id && ["abierta", "esperando_planta"].includes(a.estado)).map((a) => a.carga_id as string))
   const sinDesp = cargasSinDespacho(cargas, ahora, abiertas)
   const v = vivo?.vivo || null
-  const senalOk = !!vivo?.vivo_at && ahora - new Date(vivo.vivo_at).getTime() <= 60_000 && v?.indumix_ok !== false
+  // En reposo el puente v3 manda solo un latido cada 60 s: la señal se juzga con ese margen (estadoSenal)
+  const senal = estadoSenal(vivo?.vivo_at, ahora, v?.indumix_ok, v?.actividad !== "cargando")
+  const senalOk = senal.nivel === "ok" || senal.nivel === "demorada"
   const abierta = v?.carga_abierta != null ? cargas.find((c) => c.contador_planta === v.carga_abierta) || null : null
   const ultima = deHoy.find((c) => c.fin_at) || null
   const suspendidaReal = v?.actividad === "cargando" && String(v?.proceso || "").trim().toUpperCase().startsWith("SUSPEN")

@@ -6,6 +6,7 @@
  */
 import { cn } from "@/lib/utils"
 import { ARIDOS, INFO_SALIDA, SALIDAS, anchoSalida, nf, type EstadoPlanta, type Salida, type SalidaMapa } from "@/lib/carga/tipos"
+import { textoUltimaSenal } from "@/lib/carga/indumix"
 import { hhmm, m3t, mmss } from "./comun"
 
 export const nombreCorto = (n: string | null | undefined) => String(n || "—").replace("Piedra Partida", "Piedra").replace("Arena Trituración", "Arena").replace(" (obra)", "")
@@ -73,7 +74,7 @@ export function PlantaVivo({
     const humW = s === "arido_3" && h != null && humedadAcopio != null && Math.abs(h - humedadAcopio) > 1.5
     const forma = info.grupo === "cemento" ? "rounded-t-[16px]" : info.grupo === "agua" ? "rounded-[9px] border-b-[1.5px]" : "rounded-t"
     return (
-      <div key={s} style={{ width: vw }} className={cn("rounded-[5px] border border-transparent p-0.5", e?.pesando && "border-blue-500 bg-blue-50", !usada && "opacity-40")} title={`${info.nombre} · Indumix «${salidas.find((x) => x.salida === s)?.nombre_planta || ""}»`}>
+      <div key={s} style={{ width: vw }} className={cn("rounded-[5px] border border-transparent p-0.5 transition-colors duration-300", e?.pesando && "border-blue-500 bg-blue-50", !usada && "opacity-40")} title={`${info.nombre} · Indumix «${salidas.find((x) => x.salida === s)?.nombre_planta || ""}»`}>
         <div className="flex justify-between gap-0.5 text-[10.5px] font-medium">
           <span>{grande ? info.nombre : info.corto}</span>
           {h != null && <span className={cn("text-[9.5px]", humW ? "font-medium text-amber-800" : "text-cyan-800")} title={humW ? `Indumix ${h} % · acopio ${humedadAcopio} %` : "H% que usa Indumix"}>H{nf(h)}</span>}
@@ -82,8 +83,8 @@ export function PlantaVivo({
         {s === "arido_1" && onCambiarTolva && <button className="mt-px h-[17px] rounded border bg-card px-1 text-[10px]" onClick={onCambiarTolva}>Cambiar</button>}
         <div className={cn("relative mt-0.5 overflow-hidden border-[1.5px] border-b-0 border-slate-400 bg-white", forma)} style={{ height: info.grupo === "cemento" ? th + 12 : th }}>
           {sinPesos
-            ? <div className="absolute inset-0" style={{ background: colorDe(m), opacity: usada ? 0.55 : 0.3 }} />
-            : <div className="absolute inset-x-0 bottom-0" style={{ height: `${lvl}%`, background: colorDe(m) }} />}
+            ? <div className="absolute inset-0 transition-opacity duration-700" style={{ background: colorDe(m), opacity: usada ? 0.55 : 0.3 }} />
+            : <div className="absolute inset-x-0 bottom-0 transition-[height] duration-700 ease-linear" style={{ height: `${lvl}%`, background: colorDe(m) }} />}
           {!sinPesos && <span className="absolute right-0.5 top-px text-[9px] text-slate-700">{nf(lvl)}%</span>}
           {e?.pesando && <span className="absolute inset-x-0 bottom-0 h-1/3 animate-pulse bg-blue-500/50" />}
         </div>
@@ -103,7 +104,7 @@ export function PlantaVivo({
           <span className={cn("rounded-sm px-1 text-[9.5px] tracking-wide", est === "vacia" ? "bg-emerald-50 text-emerald-800" : est === "pesando" ? "bg-blue-50 text-blue-800" : est === "llena" ? "bg-amber-50 text-amber-800" : "bg-green-50 text-green-800")}>{est === "vacia" ? "VACÍA" : est.toUpperCase()}</span>
         </div>
         <div className="text-sm font-medium tabular-nums">{sinPesos ? "—" : nf(b?.valor ?? 0)} <span className="text-[11px] font-normal text-slate-500">{b?.unidad || (id === "aditivo" ? "g" : "kg")}</span></div>
-        <div className="h-[3px] overflow-hidden rounded-full bg-slate-200"><i className={cn("block h-full", est === "descargando" ? "bg-green-600" : "bg-blue-500", sinPesos && est !== "vacia" && "animate-pulse")} style={{ width: `${sinPesos ? (est === "vacia" ? 0 : 100) : pct}%` }} /></div>
+        <div className="h-[3px] overflow-hidden rounded-full bg-slate-200"><i className={cn("block h-full transition-[width] duration-700 ease-linear", est === "descargando" ? "bg-green-600" : "bg-blue-500", sinPesos && est !== "vacia" && "animate-pulse")} style={{ width: `${sinPesos ? (est === "vacia" ? 0 : 100) : pct}%` }} /></div>
       </div>
     )
   }
@@ -127,7 +128,7 @@ export function PlantaVivo({
         <div className={cn("min-w-[92px] flex-1 rounded-[5px] border px-1.5 py-0.5 text-[10.5px]", enCurso && estado?.salidas.find((x) => x.salida === "agua")?.pesando && "border-blue-500")}>
           <div className="flex justify-between gap-1 text-slate-500"><span>Agua</span><span>obj {nf(aguaObj)} L</span></div>
           <div className="text-sm font-medium tabular-nums">{sinPesos && enCurso ? "—" : nf(enCurso ? agua?.real ?? 0 : 0)} <span className="text-[11px] font-normal text-slate-500">L</span>{agua?.extra ? <span className="ml-1 text-[10.5px] font-medium text-blue-800">+{nf(agua.extra)} extra</span> : null}</div>
-          <div className="h-[3px] overflow-hidden rounded-full bg-slate-200"><i className="block h-full bg-blue-500" style={{ width: `${aguaObj ? Math.min(100, ((agua?.real || 0) / aguaObj) * 100) : 0}%` }} /></div>
+          <div className="h-[3px] overflow-hidden rounded-full bg-slate-200"><i className="block h-full bg-blue-500 transition-[width] duration-700 ease-linear" style={{ width: `${aguaObj ? Math.min(100, ((agua?.real || 0) / aguaObj) * 100) : 0}%` }} /></div>
         </div>
       </div>
       <div className="mt-1 flex items-end gap-1.5">
@@ -202,7 +203,7 @@ export function EstadoPlantaReal({ estado, numero, receta, recetaNombre, m3, m3C
         {numero != null && <span className="text-2xl font-semibold tabular-nums">{enCarga ? "Carga" : "Última carga"} N° {numero}</span>}
         <span className="flex-1" />
         <span className={cn("text-sm", estado === "sin_senal" ? "font-semibold text-red-800" : "text-slate-800")}>
-          {senalSeg == null ? "Sin señal de la planta" : `Última señal hace ${senalSeg < 120 ? `${senalSeg} s` : `${Math.round(senalSeg / 60)} min`}`}
+          {senalSeg == null ? "Sin señal de la planta" : `Última señal ${textoUltimaSenal(senalSeg)}`}
         </span>
       </div>
       {estado === "sin_senal" && <div className="mt-2 text-base font-medium text-red-800">No llegan datos de Indumix: lo de abajo es lo último que se leyó (el motivo está en el aviso de la señal, arriba).</div>}
@@ -234,7 +235,8 @@ function Camion({ frac, gira }: { frac: number; gira: boolean }) {
       <rect x="176" y="44" width="22" height="15" rx="2" fill="#dbeafe" />
       <ellipse cx="96" cy="50" rx="70" ry="30" fill="#f1f5f9" stroke="#94a3b8" strokeWidth="3" />
       <g clipPath="url(#k3c-trompo)">
-        <rect x="20" y={80 - 60 * f} width="160" height={60 * f + 2} fill="#9ca3af" />
+        {/* El hormigón sube deslizándose (transform con transición) en vez de saltar con cada lectura */}
+        <rect x="20" y="20" width="160" height="62" fill="#9ca3af" className="transition-transform duration-700 ease-linear" style={{ transform: `translateY(${60 * (1 - f)}px)` }} />
         <g className={gira ? "k3c-trompo-gira" : ""} stroke="#cbd5e1" strokeWidth="4" opacity=".7">
           {Array.from({ length: 10 }, (_, i) => <line key={i} x1={20 + i * 24} y1="18" x2={4 + i * 24} y2="84" />)}
         </g>

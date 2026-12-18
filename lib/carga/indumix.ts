@@ -12,7 +12,7 @@
 import { INFO_SALIDA, SALIDAS, type EstadoPlanta, type Grupo, type RecetaPlanta, type Salida } from "@/lib/carga/tipos"
 
 /** Versión del script publicado (`public/puente/indumix.js`). Tiene que coincidir con la del archivo (lo controla una prueba). */
-export const VERSION_SCRIPT = 2
+export const VERSION_SCRIPT = 3
 
 /** Orígenes de la pestaña de Indumix que pueden hablar con /api/carga/puente/* (variable PUENTE_ORIGENES, separada por comas). */
 export const ORIGENES_INDUMIX = ["http://192.168.0.10"]
@@ -21,10 +21,16 @@ export function origenesPermitidos(env: string | null | undefined): string[] {
   return l.length ? l : ORIGENES_INDUMIX
 }
 
-/** Cada cuánto lee Indumix el puente (ms): de la configuración, entre 2 y 5 s. */
+/** Cada cuánto lee Indumix el puente en reposo (ms): de la configuración, entre 2 y 5 s. */
 export const INTERVALO_MS = 3000
 export const INTERVALO_MIN_MS = 2000
 export const INTERVALO_MAX_MS = 5000
+/** Desde el script v3: mientras la planta carga, lee y manda cada 1 s (entre 1 y 5 s). Un script v2 no lo usa. */
+export const INTERVALO_CARGA_MS = 1000
+export const INTERVALO_CARGA_MIN_MS = 1000
+export const INTERVALO_CARGA_MAX_MS = 5000
+/** Desde el script v3: en reposo, sin cambios ni eventos, el puente manda un latido cada 60 s (v2: cada 15 s). */
+export const LATIDO_MS = 60_000
 
 /** Nombres de variables que el puente puede LEER (6.1). Nunca se usa para escribir. */
 export const RE_VARIABLE = /^(@GV|Receta)\.[A-Za-z0-9_.\[\]]{1,60}$/
@@ -164,6 +170,7 @@ export const CANDIDATAS_DIAGNOSTICO = [
 export function configPuente(o: { puesto: { id: string; nombre: string; etapa: string }; lee_reportes: boolean }) {
   const base = {
     intervalo_ms: INTERVALO_MS,
+    intervalo_carga_ms: INTERVALO_CARGA_MS,
     variables_estado: [...VARIABLES_ESTADO],
     variables_reporte: variablesReporte(),
     variable_tiempo_carga: VARIABLE_TIEMPO_CARGA,
@@ -608,14 +615,28 @@ export function textoHuellaReporte(puestoId: string, crudo: Record<string, strin
 
 export type Senal = { nivel: "ok" | "demorada" | "sin_senal" | "indumix"; segundos: number | null }
 
-/** ≤ 20 s verde; 20–60 s ámbar; > 60 s o sin datos rojo; con señal pero Indumix sin responder, rojo aparte. */
-export function estadoSenal(vivoAt: string | null | undefined, ahora: number, indumixOk?: boolean | null): Senal {
+/** En reposo (último estado no «cargando») el puente v3 manda solo un latido cada 60 s: la señal se juzga con ese margen. */
+export const SENAL_REPOSO_OK_S = 75
+export const SENAL_REPOSO_MAX_S = 90
+
+/**
+ * Cargando (o sin saber): ≤ 20 s verde; 20–60 s ámbar; > 60 s o sin datos rojo. En reposo (`enReposo`, el puente solo
+ * manda el latido de 60 s): ≤ 75 s verde; 75–90 s ámbar; > 90 s rojo. Con señal pero Indumix sin responder, rojo aparte.
+ */
+export function estadoSenal(vivoAt: string | null | undefined, ahora: number, indumixOk?: boolean | null, enReposo = false): Senal {
   const t = vivoAt ? Date.parse(vivoAt) : NaN
   if (!Number.isFinite(t)) return { nivel: "sin_senal", segundos: null }
   const s = Math.max(0, Math.round((ahora - t) / 1000))
-  if (s > 60) return { nivel: "sin_senal", segundos: s }
+  const [ok, max] = enReposo ? [SENAL_REPOSO_OK_S, SENAL_REPOSO_MAX_S] : [20, 60]
+  if (s > max) return { nivel: "sin_senal", segundos: s }
   if (indumixOk === false) return { nivel: "indumix", segundos: s }
-  return { nivel: s <= 20 ? "ok" : "demorada", segundos: s }
+  return { nivel: s <= ok ? "ok" : "demorada", segundos: s }
+}
+
+/** «hace N s» de la última señal: con menos de 5 s, «al instante» (llega cada 1 s mientras carga); desde 2 min, en minutos. */
+export function textoUltimaSenal(segundos: number): string {
+  if (segundos < 5) return "al instante"
+  return segundos < 120 ? `hace ${segundos} s` : `hace ${Math.round(segundos / 60)} min`
 }
 
 /**

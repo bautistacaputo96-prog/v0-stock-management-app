@@ -105,11 +105,18 @@ export const faltaMigracionPuente = (e: { message?: string; code?: string } | nu
 export const TEXTO_FALTA_MIGRACION = "Falta aplicar en la base la migración del puente (202612171200_carga_puente_lectura.sql)."
 
 /**
- * Estado en vivo con límite de frecuencia (6.4): se pisa solo si el anterior tiene más de 1,5 s. Devuelve
+ * Separación mínima entre dos estados del mismo puesto. El puente v3 manda 1 por segundo mientras la planta carga, de a
+ * uno (nunca dos a la vez): con la demora de la red dos envíos seguidos pueden llegar a menos de 1 s, así que el tope
+ * queda en 0,5 s (antes 1,5 s, cuando el puente mandaba cada 3 s). Sigue frenando a un puente que se dispare.
+ */
+export const VIVO_MIN_MS = 500
+
+/**
+ * Estado en vivo con límite de frecuencia (6.4): se pisa solo si el anterior tiene más de VIVO_MIN_MS. Devuelve
  * "ok" | "frecuencia" | "sin_migracion".
  */
 export async function guardarVivo(sb: SB, puestoId: string, vivo: unknown, ahora: number): Promise<"ok" | "frecuencia" | "sin_migracion"> {
-  const limite = new Date(ahora - 1500).toISOString()
+  const limite = new Date(ahora - VIVO_MIN_MS).toISOString()
   const { data, error } = await sb.from("puestos_carga").update({ vivo, vivo_at: new Date(ahora).toISOString() })
     .eq("id", puestoId).or(`vivo_at.is.null,vivo_at.lt."${limite}"`).select("id")
   if (error) {

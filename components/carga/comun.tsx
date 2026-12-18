@@ -3,7 +3,7 @@
 /** Piezas chicas de la pantalla de Carga (mismo estilo que el despacho de la fase 3: 13 px, bordes finos, etiquetas suaves). */
 import { cn } from "@/lib/utils"
 import { INFO_SALIDA, nf, type Salida } from "@/lib/carga/tipos"
-import { estadoSenal } from "@/lib/carga/indumix"
+import { estadoSenal, textoUltimaSenal } from "@/lib/carga/indumix"
 
 const pad = (n: number) => String(n).padStart(2, "0")
 export const hhmm = (t: string | number | Date | null | undefined) => {
@@ -56,9 +56,9 @@ export function CartelLectura({ className }: { className?: string }) {
 }
 
 /** Señal del puente (14.1): verde ≤ 20 s, ámbar hasta 60 s, rojo sin señal o con Indumix sin responder. */
-export function Senal({ vivoAt, indumixOk, ahora }: { vivoAt: string | null | undefined; indumixOk: boolean | null | undefined; ahora: number }) {
-  const s = estadoSenal(vivoAt, ahora, indumixOk)
-  if (s.nivel === "ok") return <span className="inline-flex items-center gap-1 text-[11px] text-slate-600"><i className="inline-block h-[7px] w-[7px] rounded-full bg-emerald-500" />Planta en vivo · última señal hace {s.segundos} s</span>
+export function Senal({ vivoAt, indumixOk, ahora, enReposo = false }: { vivoAt: string | null | undefined; indumixOk: boolean | null | undefined; ahora: number; enReposo?: boolean }) {
+  const s = estadoSenal(vivoAt, ahora, indumixOk, enReposo)
+  if (s.nivel === "ok") return <span className="inline-flex items-center gap-1 text-[11px] text-slate-600"><i className="inline-block h-[7px] w-[7px] rounded-full bg-emerald-500" />Planta en vivo · última señal {textoUltimaSenal(s.segundos ?? 0)}</span>
   if (s.nivel === "demorada") return <span className="inline-flex items-center gap-1 text-[11px] text-amber-800"><i className="inline-block h-[7px] w-[7px] rounded-full bg-amber-500" />Señal demorada · hace {s.segundos} s</span>
   if (s.nivel === "indumix") return <span className="inline-flex items-center gap-1 text-[11px] font-medium text-red-700"><i className="inline-block h-[7px] w-[7px] rounded-full bg-red-600" />El puente está abierto pero Indumix no responde (red local)</span>
   return (

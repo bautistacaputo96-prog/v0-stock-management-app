@@ -14,7 +14,9 @@ export const OPTIONS = (req: Request) => opciones(req)
 
 /**
  * Estado en vivo del puente de lectura (spec 2026-12-17, 6.4 y 12): pisa `puestos_carga.vivo/vivo_at` (como mucho
- * uno cada 1,5 s por puesto: si no, 429) y procesa los eventos que trae, en orden (cada uno una sola vez, por su id).
+ * uno cada 0,5 s por puesto: si no, 429; el puente v3 manda 1 por segundo cargando) y procesa los eventos que trae,
+ * en orden (cada uno una sola vez, por su id). Sin eventos, cada envío son 3 consultas (credencial, puesto y el vivo);
+ * el reintento automático sigue como mucho 1 por minuto por puesto.
  * Los de carga (carga_nueva, carga_terminada, visto_tarde, fin_sospechado) crean o completan la carga del contador
  * (9.2). Nunca toca Indumix, el despacho ni el stock.
  * Responde {ok, eventos: {id: "ok" | "duplicado" | "rechazado"}, config_cambio?}.

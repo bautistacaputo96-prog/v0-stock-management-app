@@ -7,6 +7,8 @@
  * Lee Indumix cada pocos segundos y sube al sistema el estado en vivo y las cargas que ve (por el contador).
  * Desde la versión 2 también MIRA el editor de la pantalla RECETAS de Indumix (Receta.neReceta y Receta.Receta_Editar.*,
  * solo leyendo) y avisa al sistema cuando alguien cambia una receta (evento `receta_editada`).
+ * Desde la versión 3 el ritmo es adaptativo: mientras la planta carga lee y manda cada 1 s (`intervalo_carga_ms`); en
+ * reposo lee cada 3 s (`intervalo_ms`) y manda solo si algo cambió, si hay eventos o como latido cada 60 s.
  *
  * Reglas (no se cambian sin una spec nueva):
  * - NO maneja la planta: no arranca, no para, no suspende, no agrega agua, no cambia la selección ni las recetas.
@@ -21,7 +23,7 @@
 ;(function (raiz) {
   "use strict"
 
-  var VERSION = 2
+  var VERSION = 3
   var ORIGENES = ["http://192.168.0.10"]
   var CLAVE_CODIGO = "rebucret_puente_codigo"
   var CLAVE_COLA = "rebucret_puente_cola"
@@ -51,6 +53,11 @@
   var VARIABLES_RECETA = [V_RECETA.abierta, V_RECETA.guardar].concat(MARCAS_RECETA, CAMPOS_RECETA.map(function (c) { return PREFIJO_RECETA + c[0] }))
   // Sin cambios nuevos durante este tiempo, lo editado se manda aunque la receta siga abierta en el editor
   var QUIETO_RECETA_MS = 60000
+  // Ritmo (v3): lectura cada 1 s cargando y cada 3 s en reposo (los dos vienen de la configuración, con estos límites)
+  var INTERVALO_MS = 3000, INTERVALO_MIN_MS = 2000, INTERVALO_MAX_MS = 5000
+  var INTERVALO_CARGA_MS = 1000, INTERVALO_CARGA_MIN_MS = 1000, INTERVALO_CARGA_MAX_MS = 5000
+  // En reposo, sin cambios ni eventos, un envío cada 60 s para que el sistema sepa que el puente sigue vivo
+  var LATIDO_MS = 60000
 
   // ───────────────────────────── Funciones puras (se prueban) ─────────────────────────────
 
@@ -423,11 +430,46 @@
     return s
   }
 
+  // ── Ritmo (v3) ──
+
+  function acotar(x, min, max, def) { var n = Number(x); if (!isFinite(n) || n <= 0) n = def; return Math.max(min, Math.min(max, Math.round(n))) }
+
+  /** Los intervalos de la configuración, acotados: reposo 2–5 s (3 s si no viene) y cargando 1–5 s (1 s si no viene), nunca más lento que el de reposo. */
+  function normalizarRitmo(cfg) {
+    var c = cfg || {}
+    var reposo = acotar(c.intervalo_ms, INTERVALO_MIN_MS, INTERVALO_MAX_MS, INTERVALO_MS)
+    var carga = Math.min(reposo, acotar(c.intervalo_carga_ms, INTERVALO_CARGA_MIN_MS, INTERVALO_CARGA_MAX_MS, INTERVALO_CARGA_MS))
+    return { intervalo_ms: reposo, intervalo_carga_ms: carga }
+  }
+
+  /** Cada cuánto se lee Indumix según el estado: cargando, el ritmo rápido; si no (libre, desconocido, sin config), el de reposo. */
+  function intervaloLectura(estado, ritmo) {
+    var r = normalizarRitmo(ritmo)
+    return estado === "cargando" ? r.intervalo_carga_ms : r.intervalo_ms
+  }
+
+  /**
+   * ¿Toca leer en este tic? El metrónomo late al ritmo rápido (`base`); en reposo se saltean tics hasta cumplir el
+   * intervalo. Media base de tolerancia porque los tics no caen exactos (2.999 ms cuenta como 3 s).
+   */
+  function tocaLeer(ahora, ultima, intervalo, base) {
+    if (!ultima) return true
+    return ahora - ultima >= intervalo - (base || intervalo) / 2
+  }
+
+  /** ¿Se manda el estado? Siempre con eventos o cargando; en reposo solo si cambió algo o pasó el latido (60 s). */
+  function debeEnviar(o) {
+    if (o.eventos > 0 || o.cargando) return true
+    if (o.ahora - (o.ultimoEnvioMs || 0) >= (o.latido_ms || LATIDO_MS)) return true
+    return o.resumen !== o.enviado
+  }
+
   var api = {
     VERSION: VERSION, V: V, armarPedido: armarPedido, parsearRespuesta: parsearRespuesta, escaparXml: escaparXml, decodificar: decodificar,
     escribirNeReporte: escribirNeReporte, detectar: detectar, memoVacio: memoVacio, textoPlanta: textoPlanta, numero: numero, encolar: encolar,
     decidir: decidir, nuevoId: nuevoId, detectarReceta: detectarReceta, memoRecetaVacio: memoRecetaVacio, VARIABLES_RECETA: VARIABLES_RECETA,
-    CAMPOS_RECETA: CAMPOS_RECETA, QUIETO_RECETA_MS: QUIETO_RECETA_MS,
+    CAMPOS_RECETA: CAMPOS_RECETA, QUIETO_RECETA_MS: QUIETO_RECETA_MS, LATIDO_MS: LATIDO_MS, normalizarRitmo: normalizarRitmo,
+    intervaloLectura: intervaloLectura, tocaLeer: tocaLeer, debeEnviar: debeEnviar,
   }
   if (typeof window === "undefined" || typeof document === "undefined") { raiz.PuenteRebucret = api; return }
 
@@ -498,7 +540,7 @@
     codigo: ls.leer(CLAVE_CODIGO), config: null, memo: null, frenado: null, pausado: false, otro: false,
     ultimoEnvio: null, ultimoEnvioOk: null, sinInternetDesde: null, esperaHasta: 0, backoff: 0, indumixOk: null, indumixDesde: null, indumixError: null,
     enviado: null, ultimoEnvioMs: 0, ocupado: false, diagnostico: false, ultimaPasada: 0, reportesVistos: [], reportePendiente: false, ultimoRepQuieto: 0,
-    descartados: 0, memoReceta: null,
+    descartados: 0, memoReceta: null, ultimaLectura: 0, ultimaReceta: 0,
   }
   try { var mm = JSON.parse(ls.leer(CLAVE_MEMO) || "null"); if (mm && mm.contador != null && Date.now() - mm.at < 7 * 86400000) S.memo = { contador: mm.contador, abierta: null, previos: null, ultima_buena: null, ultima_mala: null, quieto_ms: 0, estado: "desconocido" } } catch (e) { /* nada */ }
 
@@ -589,8 +631,10 @@
         var j = r.json
         j.variables_estado = j.variables_estado.filter(function (x) { return RE_VARIABLE.test(x) })
         j.variables_reporte = (j.variables_reporte || []).filter(function (x) { return RE_VARIABLE.test(x) })
-        j.intervalo_ms = Math.max(2000, Math.min(5000, Number(j.intervalo_ms) || 3000))
-        var cambioIntervalo = !S.config || S.config.intervalo_ms !== j.intervalo_ms
+        var ritmo = normalizarRitmo(j)
+        j.intervalo_ms = ritmo.intervalo_ms
+        j.intervalo_carga_ms = ritmo.intervalo_carga_ms
+        var cambioIntervalo = !S.config || S.config.intervalo_carga_ms !== j.intervalo_carga_ms
         S.config = j
         S.frenado = null
         S.pausado = false
@@ -620,13 +664,18 @@
   }
 
   // ── Un tic del metrónomo ──
+  // El Worker late al ritmo rápido (1 s). Cargando se lee en cada tic; en reposo, cada 3 s (se saltean tics). Nunca dos
+  // lecturas superpuestas: si la anterior (lectura + envío) sigue en curso, el tic se saltea.
   function tic() {
     // Con el código rechazado igual se vuelve a probar cada ~5 min (un rechazo pudo ser un problema pasajero del sistema)
     if (S.frenado && !S.ocupado && S.codigo && Date.now() >= (S.reintentoFrenado || 0)) { S.reintentoFrenado = Date.now() + 5 * 60000; void bajarConfig(true) }
-    if (S.ocupado || S.otro || !S.codigo || S.frenado) { pintar(); return }
-    if (!S.config) { if (Date.now() >= S.esperaHasta) void bajarConfig(); return }
-    S.ocupado = true
+    if (S.ocupado || S.otro || !S.codigo || S.frenado) return
     var ahora = Date.now()
+    var ritmo = normalizarRitmo(S.config)
+    if (!tocaLeer(ahora, S.ultimaLectura, intervaloLectura(S.memo && S.memo.estado, ritmo), ritmo.intervalo_carga_ms)) return
+    S.ultimaLectura = ahora
+    if (!S.config) { if (ahora >= S.esperaHasta) void bajarConfig(); return }
+    S.ocupado = true
     leerIndumix(S.config.variables_estado).then(function (v) { return { ok: true, valores: v } }, function (e) { return { ok: false, error: String((e && e.message) || e).slice(0, 200) } })
       .then(function (lectura) {
         if (lectura.ok) { S.indumixOk = true; S.indumixDesde = null; S.indumixError = null }
@@ -638,7 +687,10 @@
           agregar({ id: nuevoId(rnd), clase: "evento", tipo: e.tipo, cuerpo: { tipo: e.tipo, at_pc: e.at != null ? new Date(e.at).toISOString() : null, contador: e.contador, fin_estimado: !!e.fin_estimado, datos: e.datos || {} } })
           if (e.tipo === "fin_sospechado" || e.tipo === "carga_terminada" || e.tipo === "carga_nueva" || e.tipo === "visto_tarde") S.reportePendiente = Math.max(Number(S.reportePendiente) || 0, 3)
         })
-        return (lectura.ok ? mirarRecetas(ahora) : Promise.resolve()).then(function () { return enviarEstado(lectura, ahora) })
+        // El editor de recetas se sigue mirando al ritmo de reposo (3 s) aunque la planta cargue: no suma pedidos a Indumix
+        var recetas = lectura.ok && tocaLeer(ahora, S.ultimaReceta, ritmo.intervalo_ms, ritmo.intervalo_carga_ms)
+        if (recetas) S.ultimaReceta = ahora
+        return (recetas ? mirarRecetas(ahora) : Promise.resolve()).then(function () { return enviarEstado(lectura, ahora) })
       })
       .then(function () { return subirReporte() })
       .then(function () { return pasadaDeReportes() })
@@ -673,9 +725,8 @@
     })
     var valores = lectura.ok ? lectura.valores : {}
     var resumen = JSON.stringify(valores) + "|" + lectura.ok + "|" + (S.memo && S.memo.estado)
-    var latido = ahora - S.ultimoEnvioMs >= 15000
-    var cargando = S.memo && S.memo.estado === "cargando"
-    if (!evs.length && !latido && !cargando && resumen === S.enviado) return Promise.resolve()
+    var cargando = !!(S.memo && S.memo.estado === "cargando")
+    if (!debeEnviar({ eventos: evs.length, cargando: cargando, ahora: ahora, ultimoEnvioMs: S.ultimoEnvioMs, resumen: resumen, enviado: S.enviado })) return Promise.resolve()
     var cuerpo = {
       v: 1, version: VERSION, instancia: INSTANCIA, pc_at: new Date().toISOString(), indumix_ok: !!lectura.ok,
       indumix_error: lectura.ok ? null : lectura.error || null, valores: valores, actividad: S.memo ? S.memo.estado : "desconocido",
@@ -789,17 +840,21 @@
   }
 
   // ── Metrónomo (D2): un Worker que solo manda "tic" (los temporizadores de una pestaña en segundo plano se frenan) ──
-  var worker = null
+  // Late al ritmo rápido (intervalo_carga_ms, 1 s); el tic decide si toca leer. Se rehace solo si ese ritmo cambia.
+  var worker = null, respaldo = null, metronomoMs = 0
   function arrancarMetronomo() {
-    var ms = (S.config && S.config.intervalo_ms) || 3000
-    if (worker) { try { worker.terminate() } catch (e) { /* nada */ } }
+    var ms = normalizarRitmo(S.config).intervalo_carga_ms
+    if ((worker || respaldo) && ms === metronomoMs) return
+    metronomoMs = ms
+    if (worker) { try { worker.terminate() } catch (e) { /* nada */ } worker = null }
+    if (respaldo) { clearInterval(respaldo); respaldo = null }
     try {
       var url = URL.createObjectURL(new Blob(["setInterval(function(){postMessage('tic')}," + ms + ")"], { type: "application/javascript" }))
       worker = new Worker(url)
       worker.onmessage = function () { tic() }
     } catch (e) {
       worker = null
-      setInterval(tic, ms) // respaldo: sin Worker, el temporizador de la página
+      respaldo = setInterval(tic, ms) // respaldo: sin Worker, el temporizador de la página
     }
   }
 
@@ -901,7 +956,7 @@
     pintar()
     pedirCodigo(false)
     agregar({ id: nuevoId(rnd), clase: "evento", tipo: "puente_arranco", cuerpo: { tipo: "puente_arranco", at_pc: new Date().toISOString(), contador: null, fin_estimado: false, datos: { modo: MODO, version: VERSION } } })
-    void bajarConfig().then(function () { if (!worker) arrancarMetronomo() })
+    void bajarConfig().then(function () { if (!worker && !respaldo) arrancarMetronomo() })
     w.addEventListener("online", function () { S.esperaHasta = 0; S.backoff = 0 })
     setInterval(pintar, 1000)
   }
