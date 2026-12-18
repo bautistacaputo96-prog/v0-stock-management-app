@@ -895,6 +895,23 @@ export function rmiEnOrden(filas: FilaRmi[]): boolean {
 }
 
 /**
+ * El listado sin los remitos internos SIN OF cargados con fecha atrasada (18/12/2026: «RMI 0001-00009156», PILAR →
+ * CONSUMO INTERNO, del 31/10, cargado a mano en diciembre, frenó el descuento de MP de todas las OF). Una fila sin OF
+ * es «atrasada» si alguna fila de más abajo (cargada antes) tiene una fecha más nueva. No cuentan para ninguna OF, así
+ * que sacarlas no cambia el conteo; las filas CON OF desordenadas siguen frenando (`rmiEnOrden`).
+ */
+export function rmiSinAtrasadas(filas: FilaRmi[]): FilaRmi[] {
+  let masNuevaAbajo = ""
+  const quedan: FilaRmi[] = []
+  for (let i = filas.length - 1; i >= 0; i--) {
+    const x = filas[i]
+    if (x.of || x.fecha >= masNuevaAbajo) quedan.push(x)
+    if (x.fecha > masNuevaAbajo) masNuevaAbajo = x.fecha
+  }
+  return quedan.reverse()
+}
+
+/**
  * ¿El listado de remitos internos llega hasta antes de `desde` (aaaa-mm-dd)? Viene del más nuevo al más viejo y cortado
  * (por defecto, los últimos 150): solo si viene en ese orden (`rmiEnOrden`) y la ÚLTIMA fila es anterior a `desde` se
  * sabe que están todos los de `desde` en adelante. Sin filas, desordenado o si no llega, no se puede asegurar nada.
