@@ -6,8 +6,7 @@
  */
 import { cn } from "@/lib/utils"
 import { ARIDOS, INFO_SALIDA, SALIDAS, anchoSalida, nf, type EstadoPlanta, type Salida, type SalidaMapa } from "@/lib/carga/tipos"
-import { textoUltimaSenal } from "@/lib/carga/indumix"
-import { hhmm, m3t, mmss } from "./comun"
+import { m3t, mmss } from "./comun"
 
 export const nombreCorto = (n: string | null | undefined) => String(n || "—").replace("Piedra Partida", "Piedra").replace("Arena Trituración", "Arena").replace(" (obra)", "")
 /** Para las tolvas angostas: "6/12", "0/6", "A. fina", "Sika 90E", "CPC 40" (que no se parta en dos renglones) */
@@ -19,7 +18,8 @@ export const nombreMinimo = (n: string | null | undefined) => {
   if (/sikament/i.test(t)) return t.replace(/sikament/i, "Sika")
   return t.length > 9 ? t.slice(0, 8) + "." : t
 }
-const colorDe = (n: string | null | undefined) => {
+/** Color «físico» de cada material (fijo, no cambia con el tema): lo usan este dibujo y el de la planta real */
+export const colorDe = (n: string | null | undefined) => {
   const t = String(n || "").toLowerCase()
   if (t.includes("fina")) return "#e9c46a"
   if (t.includes("0/6")) return "#d6a77a"
@@ -148,79 +148,6 @@ export function PlantaVivo({
           <div>Sin conexión con la planta: no se ven los pesos<small className="mt-1 block text-xs font-normal text-slate-300">La planta sigue con lo que hace Indumix. Al volver se muestra el estado real; no arranca nada solo.</small></div>
         </div>
       )}
-    </div>
-  )
-}
-
-/**
- * Planta real sin pesos en vivo (17/12): tarjeta grande con lo que SÍ se lee de Indumix. Letras grandes, texto oscuro
- * sobre blanco; el color solo marca el estado (verde cargando, gris libre, ámbar suspendida, rojo sin señal).
- */
-export function EstadoPlantaReal({ estado, numero, receta, recetaNombre, m3, m3Ciclo, ciclo, ciclos, proceso, camion, remito, cliente, desde, terminoUltima, unida, senalSeg, porSubir, ahora }: {
-  estado: "cargando" | "suspendida" | "libre" | "sin_senal" | "desconocido"
-  numero: number | null
-  receta: number | null
-  recetaNombre: string | null
-  m3: number | null
-  m3Ciclo: number | null
-  ciclo: number | null
-  ciclos: number | null
-  proceso: string | null
-  /** camión, remito (Observación) y cliente escritos en Indumix (sin los rótulos por defecto) */
-  camion: string | null
-  remito: string | null
-  cliente: string | null
-  /** cuándo arrancó la carga abierta (si se conoce) */
-  desde: string | null
-  /** hora en que terminó la última carga (libre) */
-  terminoUltima: string | null
-  /** despacho unido a la carga abierta: «R 1141 · AB123CD · Obra» */
-  unida: string | null
-  senalSeg: number | null
-  porSubir: number
-  ahora: number
-}) {
-  const enCarga = estado === "cargando" || estado === "suspendida"
-  const [txt, chip, marco] = {
-    cargando: ["CARGANDO", "bg-green-700 text-white", "border-green-700"],
-    suspendida: ["SUSPENDIDA", "bg-amber-400 text-black", "border-amber-500"],
-    libre: ["LIBRE", "bg-slate-200 text-slate-950 ring-1 ring-slate-500", "border-slate-400"],
-    sin_senal: ["SIN SEÑAL", "bg-red-700 text-white", "border-red-700"],
-    desconocido: ["SIN DATOS", "bg-slate-200 text-slate-950 ring-1 ring-slate-500", "border-slate-400"],
-  }[estado] as [string, string, string]
-  const t0 = desde ? Date.parse(desde) : NaN
-  const dato = (titulo: string, valor: React.ReactNode, extra?: React.ReactNode, ancho?: boolean) => (
-    <div className={cn("min-w-0", ancho && "col-span-2")}>
-      <div className="text-sm text-slate-700">{titulo}</div>
-      <div className="truncate text-2xl font-semibold leading-tight text-slate-950 tabular-nums">{valor}</div>
-      {extra ? <div className="truncate text-sm text-slate-800">{extra}</div> : null}
-    </div>
-  )
-  return (
-    <div className={cn("d3c-card rounded-lg border-2 bg-white p-3 text-slate-950", marco)}>
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-        <span className={cn("rounded-md px-3 py-1 text-2xl font-bold tracking-wide", chip)}>{txt}</span>
-        {numero != null && <span className="text-2xl font-semibold tabular-nums">{enCarga ? "Carga" : "Última carga"} N° {numero}</span>}
-        <span className="flex-1" />
-        <span className={cn("text-sm", estado === "sin_senal" ? "font-semibold text-red-800" : "text-slate-800")}>
-          {senalSeg == null ? "Sin señal de la planta" : `Última señal ${textoUltimaSenal(senalSeg)}`}
-        </span>
-      </div>
-      {estado === "sin_senal" && <div className="mt-2 text-base font-medium text-red-800">No llegan datos de Indumix: lo de abajo es lo último que se leyó (el motivo está en el aviso de la señal, arriba).</div>}
-      <div className="mt-3 grid grid-cols-2 gap-x-6 gap-y-3 md:grid-cols-4">
-        {dato("Receta", receta != null ? `N° ${receta}` : "—", recetaNombre || null)}
-        {dato("m³", m3 != null ? `${m3t(m3)} m³` : "—", m3Ciclo ? `${m3t(m3Ciclo)} m³ por ciclo` : null)}
-        {dato("Ciclo", enCarga && ciclo != null ? `${ciclo} de ${ciclos ?? "—"}` : "—")}
-        {enCarga
-          ? dato("Tiempo de carga", Number.isFinite(t0) ? mmss((ahora - t0) / 1000) : "—", Number.isFinite(t0) ? `arrancó ${hhmm(t0)}` : null)
-          : dato("Terminó", terminoUltima ? hhmm(terminoUltima) : "—")}
-        {dato("Camión (Indumix)", camion || "—")}
-        {dato("Remito / Observación (Indumix)", remito || "—")}
-        {dato("Proceso de Indumix", proceso || "—", null, true)}
-        {cliente ? dato("Cliente (Indumix)", cliente, null, true) : null}
-        {unida ? dato("Despacho unido", unida, null, true) : null}
-      </div>
-      {porSubir > 0 && <div className="mt-2 text-sm font-medium text-amber-900">{porSubir} por subir en la PC de la planta</div>}
     </div>
   )
 }

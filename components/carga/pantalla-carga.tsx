@@ -30,7 +30,8 @@ import { INFO_SALIDA, SALIDAS, grupoDeSalida, nf, type Salida } from "@/lib/carg
 import { cantidadPorM3 } from "@/lib/carga/receta"
 import { Btn, CartelLectura, CartelSimulada, Chip, Senal, Tag, hhmm, hms, m3t, mmss } from "./comun"
 import { textoBolsitas, textoKg } from "@/lib/fibra"
-import { EstadoPlantaReal, PlantaVivo, TablaPesajes, nombreCorto } from "./planta-vivo"
+import { PlantaVivo, TablaPesajes, nombreCorto } from "./planta-vivo"
+import { LineaEstadoPlanta, PlantaDibujo } from "./planta-dibujo"
 import { ConfirmarCamion, MotivoDialog, PruebaDialog, ReporteDialog, TolvaDialog, type FilaReporte } from "./dialogos-carga"
 import { AlertasCarga, ResolverDialog } from "./alertas-carga"
 import { RecetasPlanta } from "./recetas-planta"
@@ -389,7 +390,7 @@ function Pantalla({ plants, puedeCargar, puedeEditar, puedeResolver, puedeMuestr
       {puesto && ctx && tab === "carga" && real && (
         // En celular, una columna debajo de la otra (17/12); desde md, las dos columnas al alto de la pantalla
         <div ref={grilla} className="grid grid-cols-1 gap-2 md:h-[var(--alto)] md:grid-cols-[280px_minmax(0,1fr)]" style={{ "--alto": `${alto}px` } as React.CSSProperties}>
-          <PlantaReal ctx={ctx} cargas={D.cargas} alertas={D.alertas} vivo={D.vivo} puedeCargar={puedeCargar} ahora={ahora} ancho={anchoMedio} medio={medio}
+          <PlantaReal ctx={ctx} cargas={D.cargas} alertas={D.alertas} vivo={D.vivo} puedeCargar={puedeCargar} ahora={ahora} medio={medio}
             cadaMs={equipo === "planta" && puedeCargar ? 3000 : 5000} onCambio={D.leer} onReporte={verReporte} />
         </div>
       )}
@@ -545,8 +546,8 @@ function Pantalla({ plants, puedeCargar, puedeEditar, puedeResolver, puedeMuestr
  * medio «¿Qué camión es?» y la planta en vivo leída de puestos_carga.vivo (cada 2 s). Sin CARGAR, PARAR, Suspender,
  * Bocina ni Extra agua (D15).
  */
-function PlantaReal({ ctx, cargas, alertas, vivo, puedeCargar, ahora, ancho, medio, cadaMs, onCambio, onReporte }: {
-  ctx: Contexto; cargas: CargaFila[]; alertas: AlertaFila[]; vivo: { vivo: Record<string, any> | null; vivo_at: string | null } | null; puedeCargar: boolean; ahora: number; ancho: number; cadaMs: number
+function PlantaReal({ ctx, cargas, alertas, vivo, puedeCargar, ahora, medio, cadaMs, onCambio, onReporte }: {
+  ctx: Contexto; cargas: CargaFila[]; alertas: AlertaFila[]; vivo: { vivo: Record<string, any> | null; vivo_at: string | null } | null; puedeCargar: boolean; ahora: number; cadaMs: number
   medio: React.RefObject<HTMLElement | null>; onCambio: () => void; onReporte: (k: CargaFila) => void
 }) {
   const [cambiar, setCambiar] = useState<CargaFila | null>(null)
@@ -630,15 +631,15 @@ function PlantaReal({ ctx, cargas, alertas, vivo, puedeCargar, ahora, ancho, med
         <div className="flex min-h-[31px] items-center gap-1.5 border-b px-2.5 py-1"><h2 className="text-[13px] font-medium">Planta en vivo</h2><span className="text-[11px] text-slate-700">· leída de Indumix</span></div>
         <div className="min-h-0 flex-1 space-y-1.5 overflow-auto p-1.5">
           <QueCamion puestoId={ctx.puesto.id} cargas={sinDesp} puedeCargar={puedeCargar} onCambio={onCambio} />
-          {/* El dibujo de la planta (como Indumix) arriba; sin pesos en vivo el objetivo sale de la receta. Debajo, el detalle. */}
-          <PlantaVivo estado={dibujo} salidas={ctx.salidas} materiales={ctx.materiales} conectado={senalOk} patente={abierta?.mixers?.license_plate || v?.camion || null} m3Total={v?.m3 ?? null} ancho={ancho} sinPesos={!pesos} />
-          <EstadoPlantaReal estado={estadoReal} numero={enCargaReal ? v?.carga_abierta ?? v?.contador ?? null : v?.contador ?? null}
+          {/* Arriba, la línea de estado de la carga; debajo, el dibujo de la planta (maqueta del 18/12). Sin pesos en vivo el objetivo sale de la receta. */}
+          <LineaEstadoPlanta estado={estadoReal} numero={enCargaReal ? v?.carga_abierta ?? v?.contador ?? null : v?.contador ?? null}
             receta={v?.receta ?? null} recetaNombre={v?.receta != null ? ctx.recetas.find((r) => r.numero === v.receta)?.nombre || null : null}
-            m3={v?.m3 ?? null} m3Ciclo={v?.m3_ciclo ?? null} ciclo={v?.ciclo ?? null} ciclos={v?.ciclos ?? null} proceso={v?.proceso ?? null}
-            camion={v?.camion ?? null} remito={v?.observacion ?? null} cliente={v?.cliente ?? null}
+            m3={v?.m3 ?? null} ciclo={v?.ciclo ?? null} ciclos={v?.ciclos ?? null} proceso={v?.proceso ?? null}
+            camion={v?.camion ?? null} remito={v?.observacion ?? null}
             desde={enCargaReal ? abierta?.inicio_at ?? null : null} terminoUltima={!enCargaReal && ultima && ultima.contador_planta === v?.contador ? ultima.fin_at : null}
             unida={abierta?.dispatch_id ? `${abierta.remito_tipo || "R"} ${abierta.remito} · ${abierta.mixers?.license_plate || "—"}${abierta.despacho?.obra ? ` · ${abierta.despacho.obra}` : ""}` : null}
             senalSeg={vivo?.vivo_at ? Math.max(0, Math.round((ahora - new Date(vivo.vivo_at).getTime()) / 1000)) : null} porSubir={Number(v?.por_subir) || 0} ahora={ahora} />
+          <PlantaDibujo estado={dibujo} salidas={ctx.salidas} materiales={ctx.materiales} conectado={senalOk} patente={abierta?.mixers?.license_plate || v?.camion || null} m3Total={v?.m3 ?? null} sinPesos={!pesos} />
         </div>
       </section>
       {cambiar && <UnirDialog puestoId={ctx.puesto.id} carga={cambiar} desde="planta" onCerrar={() => setCambiar(null)} onCambio={onCambio} />}
