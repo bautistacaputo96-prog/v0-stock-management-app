@@ -25,7 +25,7 @@ import {
   CAMPOS_OF, CAMPOS_REMITO, COMPROBANTE_OF, NOMBRE_DEPOSITO, PREFIJO_REMITO, camposSueltosRemito, datosClienteRemito, esItemDe, esMultipart, fparamOf, formularioOf,
   formularioRemito, itemsRemito, listaOf, listadoOf, listadoRemitos, MSJ_COMPROBANTES_ILEGIBLES, msjRemitoAMano, numeroRemitoLibre, ofNuevas, opcionDeSelect, paginadoDe,
   registrosTotal, remitosAjenos, siguienteNumeroRemito, tieneDeposito,
-  tieneTransporte, formularioMpOf, listadoRmi, rmiDeOf, rmiEnOrden, rmiLlegaHasta, tieneRmiDeMp, type FilaOf, type MaterialMp, type RemitoNuestro,
+  tieneTransporte, formularioMpOf, listadoRmi, rmiDeOf, rmiEnOrden, rmiSinAtrasadas, rmiLlegaHasta, tieneRmiDeMp, type FilaOf, type MaterialMp, type RemitoNuestro,
   arenaDelSistema, msjArenaZomatik, type ConsumoArena,
 } from "@/lib/zomatik/z1"
 import type { NavegadorNp, RespuestaNav } from "@/lib/zomatik/np-robot"
@@ -365,6 +365,7 @@ async function contarRmi(nav: NavegadorNp, numero: string, desde: string, hoy: s
   if (sucursalDe(pag.html) !== SUCURSAL_REBUCRET) return ileg("vino de otra sucursal (otro sistema la cambió)", pag.html, true)
   let filas = listadoRmi(pag.html)
   if (!filas) return ileg("Zomatik cambió el formato", pag.html)
+  filas = rmiSinAtrasadas(filas)
   if (!rmiEnOrden(filas)) return ileg(DESORDEN, pag.html)
   if (!rmiLlegaHasta(filas, desde)) {
     const f = camposFormulario(pag.html, /listado_remitosinternos\.php\?enviado=1/i)
@@ -374,6 +375,7 @@ async function contarRmi(nav: NavegadorNp, numero: string, desde: string, hoy: s
     if (sucursalDe(r.html) !== SUCURSAL_REBUCRET) return ileg("la búsqueda vino de otra sucursal (otro sistema la cambió)", r.html, true)
     filas = listadoRmi(r.html)
     if (!filas) return ileg("Zomatik cambió el formato de la búsqueda", r.html)
+    filas = rmiSinAtrasadas(filas)
     if (!rmiEnOrden(filas)) return ileg(`${DESORDEN} (en la búsqueda)`, r.html)
     if (!rmiLlegaHasta(filas, desde)) return ileg(`no llega hasta el ${desde}, ni buscando por fechas`, r.html)
   }
