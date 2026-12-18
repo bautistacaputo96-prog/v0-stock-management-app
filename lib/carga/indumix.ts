@@ -692,10 +692,12 @@ export function estadoDibujoDesdeVivo(v: Vivo | null | undefined, receta: Receta
   const m3c = v.m3_ciclo ?? 0, m3 = v.m3 ?? 0
   const ciclo = v.ciclo ?? 0, ciclos = v.ciclos ?? 0
   const g = cargando && !suspendida ? grupoDeProceso(v.proceso) : null
+  // «Cargando Arido 2» / «Cargando Cemento 1»: si el proceso dice el número, se marca solo esa salida
+  const nro = g && g !== "descarga" && g !== "agua" ? Number(String(v.proceso || "").match(/(\d+)\s*$/)?.[1] || 0) : 0
   const salidas = SALIDAS.map((s) => {
     const porM3 = receta?.salidas.find((x) => x.salida === s)?.valor ?? 0
     const objetivo = cargando ? porM3 * m3c : 0
-    return { salida: s, real: 0, objetivo, acumulado: 0, total: cargando ? porM3 * m3 : 0, nivel_pct: 0, pesando: g === INFO_SALIDA[s].grupo && objetivo > 0 }
+    return { salida: s, real: 0, objetivo, acumulado: 0, total: cargando ? porM3 * m3 : 0, nivel_pct: 0, pesando: g === INFO_SALIDA[s].grupo && objetivo > 0 && (!nro || s.endsWith(`_${nro}`)) }
   })
   const est = (grupo: Grupo) => (g === grupo ? "pesando" : g === "descarga" ? "descargando" : "vacia") as "pesando" | "descargando" | "vacia"
   return {
