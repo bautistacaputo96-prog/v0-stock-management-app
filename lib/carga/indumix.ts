@@ -9,10 +9,20 @@
  * El script que corre en la PC de la planta es `public/puente/indumix.js` (no importa este archivo: tiene sus propias
  * funciones, y estas listas le llegan por `GET /api/carga/puente/config`).
  */
-import { SALIDAS, type Salida } from "@/lib/carga/tipos"
+import { INFO_SALIDA, SALIDAS, type EstadoPlanta, type Grupo, type RecetaPlanta, type Salida } from "@/lib/carga/tipos"
 
-/** Versión del script publicado (`public/puente/indumix.js`). Tiene que coincidir con la del archivo (lo controla una prueba). */
-export const VERSION_SCRIPT = 2
+/** Versión del script publicado (`public/puente/indumix-v3.js`; ver `rutaScript`). Tiene que coincidir con la del archivo (lo controla una prueba). */
+export const VERSION_SCRIPT = 3
+
+/**
+ * Dónde se publica cada versión del script. Desde la v3 cada versión tiene su propio archivo (`/puente/indumix-v3.js`)
+ * y `/puente/indumix.js` queda CONGELADO en la v2: un marcador fija el script con su huella (SRI), así que si se pisa el
+ * archivo un marcador viejo deja de cargar al recargar la pestaña. Así el marcador v2 de la planta sigue andando hasta
+ * que se actualice. No borrar ni editar los archivos viejos.
+ */
+export function rutaScript(version: number): string {
+  return version >= 3 ? `/puente/indumix-v${Math.floor(version)}.js` : "/puente/indumix.js"
+}
 
 /** Orígenes de la pestaña de Indumix que pueden hablar con /api/carga/puente/* (variable PUENTE_ORIGENES, separada por comas). */
 export const ORIGENES_INDUMIX = ["http://192.168.0.10"]
@@ -21,10 +31,16 @@ export function origenesPermitidos(env: string | null | undefined): string[] {
   return l.length ? l : ORIGENES_INDUMIX
 }
 
-/** Cada cuánto lee Indumix el puente (ms): de la configuración, entre 2 y 5 s. */
+/** Cada cuánto lee Indumix el puente en reposo (ms): de la configuración, entre 2 y 5 s. */
 export const INTERVALO_MS = 3000
 export const INTERVALO_MIN_MS = 2000
 export const INTERVALO_MAX_MS = 5000
+/** Desde el script v3: mientras la planta carga, lee y manda cada 1 s (entre 1 y 5 s). Un script v2 no lo usa. */
+export const INTERVALO_CARGA_MS = 1000
+export const INTERVALO_CARGA_MIN_MS = 1000
+export const INTERVALO_CARGA_MAX_MS = 5000
+/** Desde el script v3: en reposo, sin cambios ni eventos, el puente manda un latido cada 60 s (v2: cada 15 s). */
+export const LATIDO_MS = 60_000
 
 /** Nombres de variables que el puente puede LEER (6.1). Nunca se usa para escribir. */
 export const RE_VARIABLE = /^(@GV|Receta)\.[A-Za-z0-9_.\[\]]{1,60}$/
@@ -164,6 +180,7 @@ export const CANDIDATAS_DIAGNOSTICO = [
 export function configPuente(o: { puesto: { id: string; nombre: string; etapa: string }; lee_reportes: boolean }) {
   const base = {
     intervalo_ms: INTERVALO_MS,
+    intervalo_carga_ms: INTERVALO_CARGA_MS,
     variables_estado: [...VARIABLES_ESTADO],
     variables_reporte: variablesReporte(),
     variable_tiempo_carga: VARIABLE_TIEMPO_CARGA,
@@ -608,14 +625,28 @@ export function textoHuellaReporte(puestoId: string, crudo: Record<string, strin
 
 export type Senal = { nivel: "ok" | "demorada" | "sin_senal" | "indumix"; segundos: number | null }
 
-/** ≤ 20 s verde; 20–60 s ámbar; > 60 s o sin datos rojo; con señal pero Indumix sin responder, rojo aparte. */
-export function estadoSenal(vivoAt: string | null | undefined, ahora: number, indumixOk?: boolean | null): Senal {
+/** En reposo (último estado no «cargando») el puente v3 manda solo un latido cada 60 s: la señal se juzga con ese margen. */
+export const SENAL_REPOSO_OK_S = 75
+export const SENAL_REPOSO_MAX_S = 90
+
+/**
+ * Cargando (o sin saber): ≤ 20 s verde; 20–60 s ámbar; > 60 s o sin datos rojo. En reposo (`enReposo`, el puente solo
+ * manda el latido de 60 s): ≤ 75 s verde; 75–90 s ámbar; > 90 s rojo. Con señal pero Indumix sin responder, rojo aparte.
+ */
+export function estadoSenal(vivoAt: string | null | undefined, ahora: number, indumixOk?: boolean | null, enReposo = false): Senal {
   const t = vivoAt ? Date.parse(vivoAt) : NaN
   if (!Number.isFinite(t)) return { nivel: "sin_senal", segundos: null }
   const s = Math.max(0, Math.round((ahora - t) / 1000))
-  if (s > 60) return { nivel: "sin_senal", segundos: s }
+  const [ok, max] = enReposo ? [SENAL_REPOSO_OK_S, SENAL_REPOSO_MAX_S] : [20, 60]
+  if (s > max) return { nivel: "sin_senal", segundos: s }
   if (indumixOk === false) return { nivel: "indumix", segundos: s }
-  return { nivel: s <= 20 ? "ok" : "demorada", segundos: s }
+  return { nivel: s <= ok ? "ok" : "demorada", segundos: s }
+}
+
+/** «hace N s» de la última señal: con menos de 5 s, «al instante» (llega cada 1 s mientras carga); desde 2 min, en minutos. */
+export function textoUltimaSenal(segundos: number): string {
+  if (segundos < 5) return "al instante"
+  return segundos < 120 ? `hace ${segundos} s` : `hace ${Math.round(segundos / 60)} min`
 }
 
 /**
@@ -632,6 +663,56 @@ export function pesosDesdeVivo(vivo: Pick<Vivo, "valores"> | null | undefined): 
     if (real != null || objetivo != null) out.push({ salida: s, real: real ?? 0, objetivo: objetivo ?? 0 })
   }
   return out.length ? out : null
+}
+
+/**
+ * Qué está haciendo la planta según el texto de «Proceso» de Indumix (libre, p. ej. «Cargando Agua ANTICIPADA»):
+ * solo para resaltar en el dibujo, nunca para decidir nada.
+ */
+export function grupoDeProceso(proceso: string | null | undefined): Grupo | "descarga" | null {
+  const t = String(proceso || "").toLowerCase()
+  if (!t || t.startsWith("fin") || t.startsWith("suspen")) return null
+  if (t.includes("descarg") || t.includes("mezcl") || t.includes("cinta")) return "descarga"
+  if (t.includes("agua")) return "agua"
+  if (t.includes("arid") || t.includes("árid")) return "arido"
+  if (t.includes("cement")) return "cemento"
+  if (t.includes("aditiv")) return "aditivo"
+  return null
+}
+
+/**
+ * El dibujo de la planta (como la pantalla de Indumix) armado con lo que se lee HOY, sin pesos en vivo: el objetivo de
+ * cada salida = receta de Indumix por m³ × m³ por ciclo; los ciclos ya hechos = m³ en el trompo; el «Proceso» marca
+ * qué se está pesando. Los pesos reales, los niveles y las balanzas quedan en 0 (el dibujo los muestra «—»).
+ */
+export function estadoDibujoDesdeVivo(v: Vivo | null | undefined, receta: RecetaPlanta | null | undefined, conectado: boolean): EstadoPlanta | null {
+  if (!v) return null
+  const cargando = v.actividad === "cargando"
+  const suspendida = cargando && String(v.proceso || "").trim().toUpperCase().startsWith("SUSPEN")
+  const m3c = v.m3_ciclo ?? 0, m3 = v.m3 ?? 0
+  const ciclo = v.ciclo ?? 0, ciclos = v.ciclos ?? 0
+  const g = cargando && !suspendida ? grupoDeProceso(v.proceso) : null
+  // «Cargando Arido 2» / «Cargando Cemento 1»: si el proceso dice el número, se marca solo esa salida
+  const nro = g && g !== "descarga" && g !== "agua" ? Number(String(v.proceso || "").match(/(\d+)\s*$/)?.[1] || 0) : 0
+  const salidas = SALIDAS.map((s) => {
+    const porM3 = receta?.salidas.find((x) => x.salida === s)?.valor ?? 0
+    const objetivo = cargando ? porM3 * m3c : 0
+    return { salida: s, real: 0, objetivo, acumulado: 0, total: cargando ? porM3 * m3 : 0, nivel_pct: 0, pesando: g === INFO_SALIDA[s].grupo && objetivo > 0 && (!nro || s.endsWith(`_${nro}`)) }
+  })
+  const est = (grupo: Grupo) => (g === grupo ? "pesando" : g === "descarga" ? "descargando" : "vacia") as "pesando" | "descargando" | "vacia"
+  return {
+    en_linea: conectado, en_ciclo: cargando, suspendida, parada: false, ciclo, ciclos, m3_ciclo: m3c,
+    tiempo_ciclo_s: 0, tiempo_total_s: 0, contador_carga: v.contador ?? 0, seleccion: null, salidas,
+    balanzas: [
+      { id: "aridos", valor: 0, unidad: "kg", estado: est("arido"), max: 0 },
+      { id: "cemento", valor: 0, unidad: "kg", estado: est("cemento"), max: 0 },
+      { id: "aditivo", valor: 0, unidad: "g", estado: est("aditivo"), max: 0 },
+    ],
+    agua: { real: 0, objetivo: cargando ? (receta?.salidas.find((x) => x.salida === "agua")?.valor ?? 0) * m3c : 0, extra: 0 },
+    agua_extra_abierta: false, agua_extra_pulso: 0, agua_extras: [],
+    m3_en_trompo: cargando ? Math.max(0, Math.min(m3, (Math.max(1, ciclo) - 1) * m3c + (g === "descarga" ? m3c : 0))) : 0,
+    cinta_en_marcha: g === "descarga", bocina: false, alarmas: [], reloj_plc: "",
+  } as EstadoPlanta
 }
 
 // ───────────────────────────── Marcador (5.1 y 5.3) ─────────────────────────────
@@ -666,7 +747,7 @@ export function armarMarcador(o: { base: string; huella: string; version: number
     `var org=window.origin&&window.origin!=="null"?window.origin:location.origin;` +
     `if(O.indexOf(org)<0){alert("Puente Rebucret: tocá este marcador en la pestaña de Indumix ("+O[0]+").");return}` +
     `function iny(w,limpia){var d=w.document;if(limpia){d.open();d.write("<!doctype html><meta charset=utf-8><title>Puente Rebucret</title><body></body>");d.close()}` +
-    `w.__PUENTE_CFG={base:B,modo:M,v:V};var s=d.createElement("script");s.src=B+"/puente/indumix.js?v="+V;s.integrity=H;s.crossOrigin="anonymous";` +
+    `w.__PUENTE_CFG={base:B,modo:M,v:V};var s=d.createElement("script");s.src=B+${JSON.stringify(rutaScript(V))}+"?v="+V;s.integrity=H;s.crossOrigin="anonymous";` +
     `s.onerror=function(){w.alert("No se pudo cargar el puente. Si el sistema lo cambió, hay que actualizar el marcador (pedíselo a Bautista). Revisá también internet.")};` +
     `(d.head||d.body||d.documentElement).appendChild(s)}` +
     `if(M==="pestana"||M==="escuchar"){iny(window,false);return}` +

@@ -172,21 +172,42 @@ export function usarDatosCarga(plantId: string, cadaMs: number, preferido: "real
     setCargando(false)
   }, [plantId, preferido])
 
-  // Planta en vivo (puesto real): solo vivo y vivo_at, cada 2 s mientras la pestaña está a la vista
+  // Planta en vivo (puesto real): solo vivo y vivo_at, cada 1 s mientras la planta carga y cada 2 s si no, solo con la
+  // pestaña a la vista. Un solo temporizador que se reprograma después de cada lectura (nunca dos a la vez). Si una
+  // lectura falla o llega una más vieja que la que se ve, queda el último valor (nada se vacía ni parpadea).
   const puestoReal = puesto?.sistema === "indumix" ? puesto.id : null
   useEffect(() => {
     if (!puestoReal) { setVivo(null); return }
     const sb = createClient()
+    setVivo(null) // al cambiar de puesto no queda dibujado el vivo del anterior
     let vivoOk = true
+    let activo = true
+    let t: ReturnType<typeof setTimeout> | null = null
+    let ultimoAt: string | null = null
+    let cargandoAhora = false
+    const programar = () => { if (activo) t = setTimeout(leerVivo, cargandoAhora ? 1000 : 2000) }
     const leerVivo = async () => {
-      if (document.visibilityState !== "visible" || !vivoOk) return
-      const { data, error } = await sb.from("puestos_carga").select("vivo, vivo_at").eq("id", puestoReal).maybeSingle()
-      if (error) { if (/vivo/.test(error.message || "")) { vivoOk = false; setSinMigracionPuente(true) } return }
-      setVivo(data ? { vivo: data.vivo ?? null, vivo_at: data.vivo_at ?? null } : null)
+      t = null
+      if (document.visibilityState === "visible" && vivoOk) {
+        try {
+          const { data, error } = await sb.from("puestos_carga").select("vivo, vivo_at").eq("id", puestoReal).maybeSingle()
+          if (!activo) return
+          if (error) { if (/vivo/.test(error.message || "")) { vivoOk = false; setSinMigracionPuente(true) } }
+          else if (data) {
+            const at: string | null = data.vivo_at ?? null
+            // Misma señal que la que se ve: no se vuelve a dibujar; una más vieja (respuesta atrasada): se ignora
+            if (at !== ultimoAt && !(at && ultimoAt && Date.parse(at) < Date.parse(ultimoAt))) {
+              ultimoAt = at
+              cargandoAhora = data.vivo?.actividad === "cargando"
+              setVivo({ vivo: data.vivo ?? null, vivo_at: at })
+            }
+          }
+        } catch { /* se queda el último valor; se vuelve a probar en la próxima */ }
+      }
+      programar()
     }
     void leerVivo()
-    const t = setInterval(leerVivo, 2000)
-    return () => clearInterval(t)
+    return () => { activo = false; if (t) clearTimeout(t) }
   }, [puestoReal])
 
   // Fórmulas de la planta (con lo que se usaron en 6 meses, para armar las recetas del simulador) y camiones: una vez
