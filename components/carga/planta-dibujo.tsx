@@ -169,9 +169,10 @@ export function PlantaDibujo({ estado, salidas, materiales, conectado, patente, 
     : m3Total ? `Esperando · ${m3t(m3Total)} m³ a cargar` : ""
 
   return (
-    <div className="d3c-card relative mx-auto w-full max-w-[980px] rounded-md border bg-white p-1.5 text-slate-950">
+    <div className="d3c-card relative mx-auto flex min-h-0 w-full max-w-[980px] flex-1 flex-col rounded-md border bg-white p-1.5 text-slate-950">
       <style>{CSS}</style>
-      <svg width="100%" viewBox="0 0 680 440" role="img" className="block h-auto">
+      {/* Se achica al alto disponible (viewBox con meet): entra entero en la columna sin scroll */}
+      <svg width="100%" height="100%" viewBox="0 0 680 440" role="img" className="block min-h-[220px] flex-1">
         <title>Planta en vivo</title>
         <desc>Tolvas de áridos, silos de cemento, aditivo, agua, balanzas, cinta y camión mixer</desc>
         <defs>
@@ -269,7 +270,7 @@ export function PlantaDibujo({ estado, salidas, materiales, conectado, patente, 
           </g>
         )}
       </svg>
-      <p className="mt-1 text-xs leading-snug text-slate-700">
+      <p className="mt-1 shrink-0 text-xs leading-snug text-slate-700">
         O = objetivo del ciclo según la receta de Indumix{sinPesos ? " · R (lo pesado) se verá cuando se lean los pesos" : ""} · en azul lo que se está pesando · gris claro = no se usa en esta receta
       </p>
       {!conectado && (

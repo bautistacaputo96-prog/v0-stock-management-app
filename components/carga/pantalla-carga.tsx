@@ -629,7 +629,8 @@ function PlantaReal({ ctx, cargas, alertas, vivo, puedeCargar, ahora, medio, cad
       </section>
       <section ref={medio} className="d3c-col flex min-h-[420px] flex-col overflow-hidden rounded-md border bg-card md:min-h-0">
         <div className="flex min-h-[31px] items-center gap-1.5 border-b px-2.5 py-1"><h2 className="text-[13px] font-medium">Planta en vivo</h2><span className="text-[11px] text-slate-700">· leída de Indumix</span></div>
-        <div className="min-h-0 flex-1 space-y-1.5 overflow-auto p-1.5">
+        <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-auto p-1.5">
+          <div className="shrink-0 space-y-1.5">
           <QueCamion puestoId={ctx.puesto.id} cargas={sinDesp} puedeCargar={puedeCargar} onCambio={onCambio} />
           {/* Arriba, la línea de estado de la carga; debajo, el dibujo de la planta (maqueta del 18/12). Sin pesos en vivo el objetivo sale de la receta. */}
           <LineaEstadoPlanta estado={estadoReal} numero={enCargaReal ? v?.carga_abierta ?? v?.contador ?? null : v?.contador ?? null}
@@ -639,6 +640,8 @@ function PlantaReal({ ctx, cargas, alertas, vivo, puedeCargar, ahora, medio, cad
             desde={enCargaReal ? abierta?.inicio_at ?? null : null} terminoUltima={!enCargaReal && ultima && ultima.contador_planta === v?.contador ? ultima.fin_at : null}
             unida={abierta?.dispatch_id ? `${abierta.remito_tipo || "R"} ${abierta.remito} · ${abierta.mixers?.license_plate || "—"}${abierta.despacho?.obra ? ` · ${abierta.despacho.obra}` : ""}` : null}
             senalSeg={vivo?.vivo_at ? Math.max(0, Math.round((ahora - new Date(vivo.vivo_at).getTime()) / 1000)) : null} porSubir={Number(v?.por_subir) || 0} ahora={ahora} />
+          </div>
+          {/* El dibujo ocupa el alto que queda en la columna: entra entero sin bajar (18/12) */}
           <PlantaDibujo estado={dibujo} salidas={ctx.salidas} materiales={ctx.materiales} conectado={senalOk} patente={abierta?.mixers?.license_plate || v?.camion || null} m3Total={v?.m3 ?? null} sinPesos={!pesos} />
         </div>
       </section>
