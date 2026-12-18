@@ -55,7 +55,7 @@ export function CartelLectura({ className }: { className?: string }) {
   )
 }
 
-/** Señal del puente (14.1): verde ≤ 20 s, ámbar hasta 60 s, rojo sin señal o con Indumix sin responder. */
+/** Señal del puente (14.1): cargando, verde ≤ 20 s y ámbar hasta 60 s; en reposo (latido de 60 s), verde ≤ 75 s y ámbar hasta 90 s; rojo sin señal o con Indumix sin responder. */
 export function Senal({ vivoAt, indumixOk, ahora, enReposo = false }: { vivoAt: string | null | undefined; indumixOk: boolean | null | undefined; ahora: number; enReposo?: boolean }) {
   const s = estadoSenal(vivoAt, ahora, indumixOk, enReposo)
   if (s.nivel === "ok") return <span className="inline-flex items-center gap-1 text-[11px] text-slate-600"><i className="inline-block h-[7px] w-[7px] rounded-full bg-emerald-500" />Planta en vivo · última señal {textoUltimaSenal(s.segundos ?? 0)}</span>

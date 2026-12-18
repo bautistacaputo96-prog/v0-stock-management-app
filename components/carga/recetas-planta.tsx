@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from "react"
 import { useToast } from "@/hooks/use-toast"
 import { createClient } from "@/lib/supabase/client"
-import { CAMPOS_RECETA, VERSION_SCRIPT, armarMarcador, baseMarcador, textoCambioReceta, type CampoReceta, type ModoMarcador } from "@/lib/carga/indumix"
+import { CAMPOS_RECETA, VERSION_SCRIPT, armarMarcador, rutaScript, baseMarcador, textoCambioReceta, type CampoReceta, type ModoMarcador } from "@/lib/carga/indumix"
 import { cn } from "@/lib/utils"
 import { controlReceta } from "@/lib/carga/receta"
 import type { Contexto, Puesto } from "@/lib/carga/datos"
@@ -150,7 +150,7 @@ function PuentePlanta({ puestoId, vivo }: { puestoId: string; vivo: { vivo: Reco
   // La huella del script publicado (en https hay crypto.subtle)
   useEffect(() => {
     let vivoE = true
-    fetch("/puente/indumix.js", { cache: "no-store" }).then(async (r) => {
+    fetch(rutaScript(VERSION_SCRIPT), { cache: "no-store" }).then(async (r) => {
       const buf = await r.arrayBuffer()
       const txt = new TextDecoder().decode(buf)
       const version = Number(txt.match(/var VERSION = (\d+)/)?.[1] || 0)

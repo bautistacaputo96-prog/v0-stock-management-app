@@ -11,8 +11,18 @@
  */
 import { INFO_SALIDA, SALIDAS, type EstadoPlanta, type Grupo, type RecetaPlanta, type Salida } from "@/lib/carga/tipos"
 
-/** Versión del script publicado (`public/puente/indumix.js`). Tiene que coincidir con la del archivo (lo controla una prueba). */
+/** Versión del script publicado (`public/puente/indumix-v3.js`; ver `rutaScript`). Tiene que coincidir con la del archivo (lo controla una prueba). */
 export const VERSION_SCRIPT = 3
+
+/**
+ * Dónde se publica cada versión del script. Desde la v3 cada versión tiene su propio archivo (`/puente/indumix-v3.js`)
+ * y `/puente/indumix.js` queda CONGELADO en la v2: un marcador fija el script con su huella (SRI), así que si se pisa el
+ * archivo un marcador viejo deja de cargar al recargar la pestaña. Así el marcador v2 de la planta sigue andando hasta
+ * que se actualice. No borrar ni editar los archivos viejos.
+ */
+export function rutaScript(version: number): string {
+  return version >= 3 ? `/puente/indumix-v${Math.floor(version)}.js` : "/puente/indumix.js"
+}
 
 /** Orígenes de la pestaña de Indumix que pueden hablar con /api/carga/puente/* (variable PUENTE_ORIGENES, separada por comas). */
 export const ORIGENES_INDUMIX = ["http://192.168.0.10"]
@@ -735,7 +745,7 @@ export function armarMarcador(o: { base: string; huella: string; version: number
     `var org=window.origin&&window.origin!=="null"?window.origin:location.origin;` +
     `if(O.indexOf(org)<0){alert("Puente Rebucret: tocá este marcador en la pestaña de Indumix ("+O[0]+").");return}` +
     `function iny(w,limpia){var d=w.document;if(limpia){d.open();d.write("<!doctype html><meta charset=utf-8><title>Puente Rebucret</title><body></body>");d.close()}` +
-    `w.__PUENTE_CFG={base:B,modo:M,v:V};var s=d.createElement("script");s.src=B+"/puente/indumix.js?v="+V;s.integrity=H;s.crossOrigin="anonymous";` +
+    `w.__PUENTE_CFG={base:B,modo:M,v:V};var s=d.createElement("script");s.src=B+${JSON.stringify(rutaScript(V))}+"?v="+V;s.integrity=H;s.crossOrigin="anonymous";` +
     `s.onerror=function(){w.alert("No se pudo cargar el puente. Si el sistema lo cambió, hay que actualizar el marcador (pedíselo a Bautista). Revisá también internet.")};` +
     `(d.head||d.body||d.documentElement).appendChild(s)}` +
     `if(M==="pestana"||M==="escuchar"){iny(window,false);return}` +

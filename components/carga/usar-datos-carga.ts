@@ -179,6 +179,7 @@ export function usarDatosCarga(plantId: string, cadaMs: number, preferido: "real
   useEffect(() => {
     if (!puestoReal) { setVivo(null); return }
     const sb = createClient()
+    setVivo(null) // al cambiar de puesto no queda dibujado el vivo del anterior
     let vivoOk = true
     let activo = true
     let t: ReturnType<typeof setTimeout> | null = null
