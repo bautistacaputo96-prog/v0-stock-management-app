@@ -1015,7 +1015,7 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
           <div className="relative rounded-md border">
             {/* Compacta (22/12): entra en una pantalla. Tipo va junto al remito, obra debajo del cliente,
                 finalidad debajo de la fórmula y chofer debajo del camión. "Estado" se sacó: acá todo es Entregado. */}
-            <Table containerClassName="max-h-[600px] overflow-auto" className="text-xs [&_th]:h-8 [&_th]:px-1.5 [&_td]:px-1.5 [&_td]:py-1">
+            <Table containerClassName="max-h-[600px] overflow-auto" className="text-xs [&_th]:h-10 [&_th]:py-1 [&_th]:px-1.5 [&_td]:px-1.5 [&_td]:py-1">
               <TableHeader className="sticky top-0 z-30 bg-card">
                 <TableRow>
                   <TableHead className="sticky left-0 z-40 bg-card">
@@ -1027,12 +1027,8 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
                   <TableHead>Fecha</TableHead>
                   {selectedPlant === ALL_PLANTS && <TableHead>Planta</TableHead>}
                   <TableHead>
-                    <div className="flex items-center gap-0.5">
-                      Cliente
-                      <ColumnFilter column="cliente" label="Cliente" />
-                      <span className="text-muted-foreground font-normal">/ Obra</span>
-                      <ColumnFilter column="obra" label="Obra" />
-                    </div>
+                    <div className="flex items-center gap-0.5 leading-none">Cliente<ColumnFilter column="cliente" label="Cliente" /></div>
+                    <div className="flex items-center gap-0.5 leading-none font-normal text-muted-foreground">Obra<ColumnFilter column="obra" label="Obra" /></div>
                   </TableHead>
                   <TableHead>
                     <div className="flex items-center gap-0.5">
@@ -1041,15 +1037,11 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
                     </div>
                   </TableHead>
                   <TableHead className="text-right">m³</TableHead>
-                  <TableHead className="text-right" title="Agua extra en planta, litros por camión">Agua extra</TableHead>
+                  <TableHead className="text-right leading-none" title="Agua extra en planta, litros por camión">Agua<br />extra (L)</TableHead>
                   <TableHead className="text-right" title="Relación agua/cemento: agua de la fórmula + agua extra, sobre el cemento">A/C</TableHead>
                   <TableHead>
-                    <div className="flex items-center gap-0.5">
-                      Camión
-                      <ColumnFilter column="camion" label="Camion" />
-                      <span className="text-muted-foreground font-normal">/ Chofer</span>
-                      <ColumnFilter column="chofer" label="Chofer" />
-                    </div>
+                    <div className="flex items-center gap-0.5 leading-none">Camión<ColumnFilter column="camion" label="Camion" /></div>
+                    <div className="flex items-center gap-0.5 leading-none font-normal text-muted-foreground">Chofer<ColumnFilter column="chofer" label="Chofer" /></div>
                   </TableHead>
                   <TableHead>
                     <div className="flex items-center gap-0.5">
@@ -1099,7 +1091,7 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
                               el manual se carga con las 12:00 del día elegido) */}
                           {dispatch.scheduled_dispatch_id && dispatch.created_at && Math.abs(new Date(dispatch.created_at).getTime() - new Date(dispatch.scheduled_arrival_time).getTime()) > 10 * 60_000
                             && format(parseISO(dispatch.created_at), "yyyy-MM-dd") === format(parseISO(dispatch.scheduled_arrival_time), "yyyy-MM-dd") && (
-                            <div className="text-[10px] text-muted-foreground">Salió {format(parseISO(dispatch.scheduled_arrival_time), "HH:mm")} · cargado {format(parseISO(dispatch.created_at), "HH:mm")}</div>
+                            <div className="text-[10px] leading-tight text-muted-foreground">Salió {format(parseISO(dispatch.scheduled_arrival_time), "HH:mm")}<br />cargado {format(parseISO(dispatch.created_at), "HH:mm")}</div>
                           )}
                         </TableCell>
                         {selectedPlant === ALL_PLANTS && (
@@ -1107,11 +1099,11 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
                             {plants.find((p) => p.id === dispatch.plant_id)?.name || "-"}
                           </TableCell>
                         )}
-                        <TableCell className="max-w-[220px]">
+                        <TableCell className="max-w-[200px]">
                           <div className="truncate font-medium" title={dispatch.clients?.name || ""}>{dispatch.clients?.name || "-"}</div>
                           <div className="truncate text-[11px] text-muted-foreground" title={dispatch.construction_sites?.name || ""}>{dispatch.construction_sites?.name || "-"}</div>
                         </TableCell>
-                        <TableCell className="max-w-[170px]">
+                        <TableCell className="max-w-[160px]">
                           <div className="truncate" title={dispatch.formulas?.code || ""}>{dispatch.formulas?.code}</div>
                           {dispatch.finalidad && <div className="truncate text-[11px] text-muted-foreground" title={dispatch.finalidad}>{dispatch.finalidad}</div>}
                         </TableCell>
