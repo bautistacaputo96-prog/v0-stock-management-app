@@ -6,7 +6,6 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Badge } from "@/components/ui/badge"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useToast } from "@/hooks/use-toast"
@@ -52,7 +51,20 @@ type ScheduledDispatch = {
   created_at?: string | null;
   is_test_dispatch?: boolean | null;
   scheduled_dispatch_id?: string | null;
+  /** Kg de agua y de cemento de la fórmula descontados en el despacho (dispatch_materials, por tipo) */
+  agua_kg?: number | null;
+  cemento_kg?: number | null;
 }
+
+/** Relación agua/cemento del camión: agua de la fórmula + agua extra en planta, sobre el cemento. */
+function relacionAC(d: { agua_kg?: number | null; cemento_kg?: number | null; extra_water_liters?: number | null }) {
+  const agua = Number(d.agua_kg || 0)
+  const cem = Number(d.cemento_kg || 0)
+  if (!(agua > 0) || !(cem > 0)) return null
+  const extra = Number(d.extra_water_liters || 0)
+  return { formula: agua / cem, real: (agua + (extra > 0 ? extra : 0)) / cem }
+}
+const nf2 = (n: number) => n.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
 const STATUS_LABELS: Record<string, string> = {
   scheduled: "Programado",
@@ -270,6 +282,8 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
             .reduce((s: number, dm: any) => s + Number(dm.quantity || 0), 0) || null,
         // Fibra: por el tipo del material, como registrar_despacho y el remito de Zomatik (lib/fibra.ts)
         fiber_kg: kgFibraDeMateriales(d.dispatch_materials) || null,
+        agua_kg: (d.dispatch_materials || []).filter((dm: any) => dm.materials?.tipo === "agua").reduce((s: number, dm: any) => s + Number(dm.quantity || 0), 0) || null,
+        cemento_kg: (d.dispatch_materials || []).filter((dm: any) => dm.materials?.tipo === "cemento").reduce((s: number, dm: any) => s + Number(dm.quantity || 0), 0) || null,
         scheduled_arrival_time: d.dispatch_date,
         scheduled_departure_time: d.dispatch_date,
         actual_departure_time: d.dispatch_date,
@@ -494,6 +508,8 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
       Estado: STATUS_LABELS[d.status] || d.status,
       Responsable: d.created_by || "-",
       "Agua extra (L)": d.extra_water_liters ?? "",
+      "A/C": relacionAC(d) ? Number(relacionAC(d)!.real.toFixed(2)) : "",
+      "A/C fórmula": relacionAC(d) ? Number(relacionAC(d)!.formula.toFixed(2)) : "",
       "Superfluidificante (L)": d.superplasticizer_liters ?? "",
       "Fibra (kg)": d.fiber_kg ?? "",
       Origen: d.source === "manual" ? "Despacho" : "Programado",
@@ -997,74 +1013,72 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
           {/* El scroll debe vivir en el contenedor propio de <Table> (containerClassName):
               si el scroll está en un div externo, el thead sticky no se pega. */}
           <div className="relative rounded-md border">
-            <Table containerClassName="max-h-[600px] overflow-auto">
+            {/* Compacta (22/12): entra en una pantalla. Tipo va junto al remito, obra debajo del cliente,
+                finalidad debajo de la fórmula y chofer debajo del camión. "Estado" se sacó: acá todo es Entregado. */}
+            <Table containerClassName="max-h-[600px] overflow-auto" className="text-xs [&_th]:h-8 [&_th]:px-1.5 [&_td]:px-1.5 [&_td]:py-1">
               <TableHeader className="sticky top-0 z-30 bg-card">
                 <TableRow>
-                  <TableHead className="sticky left-0 z-40 bg-card w-[90px]">
-                    <div className="flex items-center gap-1">
+                  <TableHead className="sticky left-0 z-40 bg-card">
+                    <div className="flex items-center gap-0.5">
                       Remito
                       <ColumnFilter column="remito" label="Remito" />
                     </div>
                   </TableHead>
-                  <TableHead>Tipo</TableHead>
                   <TableHead>Fecha</TableHead>
                   {selectedPlant === ALL_PLANTS && <TableHead>Planta</TableHead>}
                   <TableHead>
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-0.5">
                       Cliente
                       <ColumnFilter column="cliente" label="Cliente" />
-                    </div>
-                  </TableHead>
-                  <TableHead>
-                    <div className="flex items-center gap-1">
-                      Obra
+                      <span className="text-muted-foreground font-normal">/ Obra</span>
                       <ColumnFilter column="obra" label="Obra" />
                     </div>
                   </TableHead>
                   <TableHead>
-                    <div className="flex items-center gap-1">
-                      Formula
+                    <div className="flex items-center gap-0.5">
+                      Fórmula
                       <ColumnFilter column="formula" label="Formula" />
                     </div>
                   </TableHead>
-                  <TableHead>Finalidad</TableHead>
-                  <TableHead className="text-right">m3</TableHead>
+                  <TableHead className="text-right">m³</TableHead>
+                  <TableHead className="text-right" title="Agua extra en planta, litros por camión">Agua extra</TableHead>
+                  <TableHead className="text-right" title="Relación agua/cemento: agua de la fórmula + agua extra, sobre el cemento">A/C</TableHead>
                   <TableHead>
-                    <div className="flex items-center gap-1">
-                      Camion
+                    <div className="flex items-center gap-0.5">
+                      Camión
                       <ColumnFilter column="camion" label="Camion" />
-                    </div>
-                  </TableHead>
-                  <TableHead>
-                    <div className="flex items-center gap-1">
-                      Chofer
+                      <span className="text-muted-foreground font-normal">/ Chofer</span>
                       <ColumnFilter column="chofer" label="Chofer" />
                     </div>
                   </TableHead>
-                  <TableHead>Estado</TableHead>
                   <TableHead>
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-0.5">
                       Responsable
                       <ColumnFilter column="responsable" label="Responsable" />
                     </div>
                   </TableHead>
-                  <TableHead className="w-[50px]"></TableHead>
+                  <TableHead className="w-[36px]"></TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {filteredDispatches.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={selectedPlant === ALL_PLANTS ? 14 : 13} className="text-center text-muted-foreground py-8">
+                    <TableCell colSpan={selectedPlant === ALL_PLANTS ? 11 : 10} className="text-center text-muted-foreground py-8">
                       No hay despachos en el periodo seleccionado
                     </TableCell>
                   </TableRow>
                 ) : (
                   filteredDispatches.map((dispatch) => {
+                    const ac = relacionAC(dispatch)
+                    const conExtra = !!dispatch.extra_water_liters && dispatch.extra_water_liters > 0
                     return (
                       <TableRow key={dispatch.id}>
-                        <TableCell className="sticky left-0 z-10 bg-card font-mono font-medium w-[90px] truncate">
+                        <TableCell className="sticky left-0 z-10 bg-card font-mono font-medium">
                           <span className="flex items-center gap-1">
                             {dispatch.remito || "-"}
+                            {dispatch.remito_tipo ? (
+                              <span title={dispatch.remito_tipo === "R" ? "Con factura" : "Sin factura"} className={dispatch.remito_tipo === "R" ? "rounded px-1 text-[10px] font-extrabold bg-green-100 text-green-800" : "rounded px-1 text-[10px] font-extrabold bg-amber-100 text-amber-800"}>{dispatch.remito_tipo}</span>
+                            ) : !dispatch.is_test_dispatch && <span className="text-muted-foreground text-[10px] font-sans font-normal">sin tipo</span>}
                             {!!dispatch.superplasticizer_liters && (
                               <Beaker
                                 className="h-3.5 w-3.5 text-purple-600 shrink-0"
@@ -1080,17 +1094,12 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
                           </span>
                         </TableCell>
                         <TableCell>
-                          {dispatch.remito_tipo ? (
-                            <span title={dispatch.remito_tipo === "R" ? "Con factura" : "Sin factura"} className={dispatch.remito_tipo === "R" ? "rounded px-1.5 py-0.5 text-[11px] font-extrabold bg-green-100 text-green-800" : "rounded px-1.5 py-0.5 text-[11px] font-extrabold bg-amber-100 text-amber-800"}>{dispatch.remito_tipo}</span>
-                          ) : <span className="text-muted-foreground text-xs">{dispatch.is_test_dispatch ? "" : "sin tipo"}</span>}
-                        </TableCell>
-                        <TableCell>
-                          {format(parseISO(dispatch.scheduled_arrival_time), "dd/MM/yyyy")}
+                          {format(parseISO(dispatch.scheduled_arrival_time), "dd/MM/yy")}
                           {/* Fase 3: "Salió a las" corregida: la hora real de carga queda aparte (solo despachos de pedido:
                               el manual se carga con las 12:00 del día elegido) */}
                           {dispatch.scheduled_dispatch_id && dispatch.created_at && Math.abs(new Date(dispatch.created_at).getTime() - new Date(dispatch.scheduled_arrival_time).getTime()) > 10 * 60_000
                             && format(parseISO(dispatch.created_at), "yyyy-MM-dd") === format(parseISO(dispatch.scheduled_arrival_time), "yyyy-MM-dd") && (
-                            <div className="text-[11px] text-muted-foreground">Salió {format(parseISO(dispatch.scheduled_arrival_time), "HH:mm")} · cargado {format(parseISO(dispatch.created_at), "HH:mm")}</div>
+                            <div className="text-[10px] text-muted-foreground">Salió {format(parseISO(dispatch.scheduled_arrival_time), "HH:mm")} · cargado {format(parseISO(dispatch.created_at), "HH:mm")}</div>
                           )}
                         </TableCell>
                         {selectedPlant === ALL_PLANTS && (
@@ -1098,23 +1107,31 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
                             {plants.find((p) => p.id === dispatch.plant_id)?.name || "-"}
                           </TableCell>
                         )}
-                        <TableCell className="font-medium">{dispatch.clients?.name || "-"}</TableCell>
-                        <TableCell>{dispatch.construction_sites?.name}</TableCell>
-                        <TableCell>{dispatch.formulas?.code}</TableCell>
-                        <TableCell className="text-sm text-muted-foreground">{dispatch.finalidad || "-"}</TableCell>
-                        <TableCell className="text-right">{dispatch.quantity_m3}</TableCell>
-                        <TableCell>{dispatch.mixers?.license_plate || "-"}</TableCell>
-                        <TableCell className="text-sm">{nombreChofer(dispatch.chofer_id)}</TableCell>
-                        <TableCell>
-                          <Badge variant={dispatch.status === "delivered" ? "default" : dispatch.status === "cancelled" ? "destructive" : "secondary"}>
-                            {STATUS_LABELS[dispatch.status]}
-                          </Badge>
+                        <TableCell className="max-w-[220px]">
+                          <div className="truncate font-medium" title={dispatch.clients?.name || ""}>{dispatch.clients?.name || "-"}</div>
+                          <div className="truncate text-[11px] text-muted-foreground" title={dispatch.construction_sites?.name || ""}>{dispatch.construction_sites?.name || "-"}</div>
                         </TableCell>
-                        <TableCell className="text-sm">{dispatch.created_by || "-"}</TableCell>
+                        <TableCell className="max-w-[170px]">
+                          <div className="truncate" title={dispatch.formulas?.code || ""}>{dispatch.formulas?.code}</div>
+                          {dispatch.finalidad && <div className="truncate text-[11px] text-muted-foreground" title={dispatch.finalidad}>{dispatch.finalidad}</div>}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">{dispatch.quantity_m3}</TableCell>
+                        <TableCell className="text-right tabular-nums">{conExtra ? dispatch.extra_water_liters : <span className="text-muted-foreground">-</span>}</TableCell>
+                        <TableCell
+                          className={cn("text-right tabular-nums", ac && conExtra && "text-amber-700 font-medium")}
+                          title={ac ? (conExtra ? `Fórmula ${nf2(ac.formula)} · con ${dispatch.extra_water_liters} L de agua extra ${nf2(ac.real)}` : `Fórmula ${nf2(ac.formula)} (sin agua extra)`) : "Sin agua o cemento en la fórmula"}
+                        >
+                          {ac ? nf2(ac.real) : <span className="text-muted-foreground">-</span>}
+                        </TableCell>
+                        <TableCell className="max-w-[150px]">
+                          <div className="truncate">{dispatch.mixers?.license_plate || "-"}</div>
+                          {dispatch.chofer_id && <div className="truncate text-[11px] text-muted-foreground">{nombreChofer(dispatch.chofer_id)}</div>}
+                        </TableCell>
+                        <TableCell className="max-w-[120px] truncate" title={dispatch.created_by || ""}>{dispatch.created_by || "-"}</TableCell>
                         <TableCell>
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
-                              <Button variant="ghost" size="icon" className="h-8 w-8">
+                              <Button variant="ghost" size="icon" className="h-7 w-7">
                                 <MoreHorizontal className="h-4 w-4" />
                               </Button>
                             </DropdownMenuTrigger>
