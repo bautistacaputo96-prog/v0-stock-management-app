@@ -118,6 +118,8 @@
     return isFinite(n) ? n : null
   }
   function entero(x) { var n = numero(x); return n != null && Math.floor(n) === n ? n : null }
+  /** Un índice de pantalla leído: entero 1..max; si no (vacío, no numérico, fuera de rango, sin la variable), null. */
+  function indiceValido(x, max) { var n = entero(x); return n != null && n >= 1 && n <= max ? n : null }
 
   /** Rótulos por defecto de Indumix («Cliente», «Camion», «Observación») y vacío → null. */
   function textoPlanta(t) {
@@ -857,10 +859,17 @@
         if (!v.idx && vez === 0) return Promise.resolve(dep.esperar(1000)).then(function () { return escribir(1) })
       })
     }
-    return Promise.resolve().then(function () { return dep.leer([variable]) }).then(function (x) {
-      var v = entero(x[variable])
-      if (conocidos.indexOf(v) < 0) r.persona = true
-    }, function () { /* no se pudo leer: se restaura igual */ }).then(function () {
+    // Es de una persona SOLO si se lee un índice válido (entero 1..máx) que no es ninguno de los conocidos. Vacío, no
+    // numérico o sin la variable = lectura fallida: se vuelve a leer y, si sigue, se restaura igual (I-A).
+    var max = ESCRITURAS[variable] ? ESCRITURAS[variable][1] : 0
+    var mirar = function (intento) {
+      return Promise.resolve().then(function () { return dep.leer([variable]) }).then(function (x) { return indiceValido(x && x[variable], max) }, function () { return null })
+        .then(function (v) {
+          if (v == null) return intento < 2 ? Promise.resolve(dep.esperar(300)).then(function () { return mirar(intento + 1) }) : null
+          if (conocidos.indexOf(v) < 0) r.persona = true
+        })
+    }
+    return mirar(0).then(function () {
       if (r.persona) { r.restaurado = null; r.verificado = null; return }
       return escribir(0)
     }).then(function () { return r })
@@ -889,7 +898,12 @@
     var leerPar = function (n, antes, intento) {
       return Promise.resolve(dep.esperar(intento === 0 ? 700 : 300)).then(function () { return dep.leer(todas) }).then(function (a) {
         return Promise.resolve(dep.esperar(300)).then(function () { return dep.leer(todas) }).then(function (b) {
-          var ia = entero(a[op.variable]), ib = entero(b[op.variable])
+          var ia = indiceValido(a[op.variable], op.max), ib = indiceValido(b[op.variable], op.max)
+          // Vacío, no numérico o sin la variable: lectura fallida (NO es una persona): reintenta y, si sigue, corta y restaura
+          if (ia == null || ib == null) {
+            if (intento < 2) return leerPar(n, antes, intento + 1)
+            throw new Error("lectura")
+          }
           if (ia !== n || ib !== n) {
             // Ni lo pedido ni lo de antes: lo movió una persona. Lo de antes: no se aplicó (todavía)
             if ((ia !== n && ia !== antes) || (ib !== n && ib !== antes)) { persona = true; throw new Error("persona") }
@@ -912,8 +926,19 @@
       if (m) return Promise.reject(new Error("reposo: " + m))
       if (!pantallaPermite(dep.pantalla())) return Promise.reject(new Error("pantalla"))
       var antes = ultimo
-      return Promise.resolve(dep.leer([op.variable])).then(function (x) {
-        if (entero(x[op.variable]) !== antes) { persona = true; throw new Error("persona") }
+      // El índice tiene que seguir en lo que dejó el puente. Persona solo con un índice válido distinto; una lectura
+      // fallida (vacío, no numérico, sin la variable) se reintenta y, si sigue, corta y restaura (I-A)
+      var mirar = function (intento) {
+        return Promise.resolve(dep.leer([op.variable])).then(function (x) {
+          var v = indiceValido(x && x[op.variable], op.max)
+          if (v == null) {
+            if (intento < 2) return Promise.resolve(dep.esperar(300)).then(function () { return mirar(intento + 1) })
+            throw new Error("lectura")
+          }
+          if (v !== antes && v !== pedido) { persona = true; throw new Error("persona") }
+        })
+      }
+      return mirar(0).then(function () {
         anotar({ variable: op.variable, original: o, escrito: n })
         pedido = n
         res.escritas++ // salió (o puede salir) el pedido: desde acá, siempre se restaura
@@ -931,7 +956,7 @@
         return Promise.resolve(dep.esperar(1000)).then(paso)
       })
     }
-    var MOTIVOS = ["persona", "nucleo", "inestable", "tope", "tiempo", "pantalla", "no_aplicada"]
+    var MOTIVOS = ["persona", "nucleo", "inestable", "tope", "tiempo", "pantalla", "no_aplicada", "lectura"]
     return Promise.resolve().then(function () { return dep.leer(todas) }).then(function (v) {
       S0 = v
       o = entero(v[op.variable])
@@ -1012,9 +1037,9 @@
   }
 
   /** Los eventos de un recorrido (sin hora: la pone quien los encola): `indices` si se escribió algo y `barrido_cortado` si además se cortó. */
-  function eventosDeRecorrido(res, aMano) {
+  function eventosDeRecorrido(res, aMano, pendiente) {
     var ev = []
-    if (!(res.escritas > 0)) return ev
+    if (!(res.escritas > 0) && !pendiente) return ev
     ev.push({ tipo: "indices", contador: null, at: null, datos: {
       variable: res.variable, original: res.original, escritas: res.escritas, restaurado: res.restaurado, verificado: res.verificado,
       cortado_por: res.cortado_por, duracion_s: Math.min(3600, res.duracion_s), tope: !!res.tope, leidas: Math.min(20, res.leidos.length), a_mano: !!aMano,
@@ -1425,10 +1450,11 @@
   function tic() {
     // Con el código rechazado igual se vuelve a probar cada ~5 min (un rechazo pudo ser un problema pasajero del sistema)
     if (S.frenado && !S.ocupado && S.codigo && Date.now() >= (S.reintentoFrenado || 0)) { S.reintentoFrenado = Date.now() + 5 * 60000; void bajarConfig(true) }
-    // Con una llave prendida, la configuración se vuelve a bajar cada 30 s (apagar una llave frena las escrituras en ≤ 60 s).
+    // Con una llave prendida (o un índice movido pendiente de restaurar, M-2), la configuración se vuelve a bajar cada
+    // 30 s (apagar una llave frena las escrituras en ≤ 60 s; restaurar exige configuración de < 2 min).
     // Corre aunque el tic esté ocupado (un barrido mira S.config en cada paso).
     var ultConfig = Math.max(S.configAt, S.configIntento || 0)
-    if (S.config && (S.config.lee_recetas || S.config.lee_reportes) && Date.now() - ultConfig > 30000) void bajarConfig()
+    if (S.config && (S.config.lee_recetas || S.config.lee_reportes || S.pendiente) && Date.now() - ultConfig > 30000) void bajarConfig()
     else if (S.config && Date.now() - ultConfig > 10 * 60000) void bajarConfig()
     if (S.ocupado || S.otro || !S.codigo || S.frenado) return
     var ahora = Date.now()
@@ -1702,8 +1728,9 @@
         try { limitador.pedir(mono(), restaurar) } catch (e) { return Promise.reject(noEnviada(String((e && e.message) || e))) }
         // En el mismo turno: se vuelven a leer Proceso y PB_INICIO y recién ahí se escribe (2,5 s como mucho cada uno).
         // Restaurar es la ÚNICA escritura que sale aunque la planta esté arrancando: deja la pantalla como estaba.
+        // Al restaurar no se relee nada (M-1): sale aunque la planta esté arrancando
         return turnero.pedir(prioridad, null, 1, function () {
-          return leerArranque().then(function (v) {
+          return (restaurar ? Promise.resolve(null) : leerArranque()).then(function (v) {
             if (!restaurar) {
               if (!v) throw noEnviada("reposo: Indumix sin responder")
               if (normalProceso(v[V.proceso]) !== "FIN") throw noEnviada("reposo: planta en proceso")
@@ -1737,19 +1764,20 @@
     if (res.cortado_por === "persona") { if (res.variable === V_RECETA.abierta) S.ajenoReceta = mono(); else S.ajenoReporte = mono() }
   }
 
-  // Un índice que quedó movido de antes (M4): con la llave de esa pantalla y la planta quieta, se deja como estaba.
-  // Devuelve true si sigue pendiente (mientras tanto no se mueve ningún otro índice).
+  // Un índice que quedó movido de antes (M4): con la planta quieta, se deja como estaba. AUNQUE LA LLAVE ESTÉ APAGADA
+  // (M-2): restaurar deja la pantalla como la tenía la persona; el resto del reposo seguro vale igual (configuración
+  // fresca, planta quieta, pantalla INICIO o cerrada). Devuelve true si sigue pendiente (no se mueve ningún otro índice).
   function indicePendiente() {
     var p = S.pendiente
     if (!p) return Promise.resolve(false)
     var deRecetas = p.variable === V_RECETA.abierta
-    var llave = function () { return S.config && (deRecetas ? S.config.lee_recetas : S.config.lee_reportes) }
+    var llave = function () { return !!S.config }
     if (!llave() || Date.now() < S.pendienteNoAntes) return Promise.resolve(true)
     S.pendienteNoAntes = Date.now() + 60000
     limitador.nuevaPasada(3)
     return restaurarPendiente(depEscritura(deRecetas ? "recetas" : "reporte", llave, 3), p).then(function (res) {
       if (res.restaurado || res.cortado_por === "persona" || res.cortado_por === "original_desconocido") anotarPendiente(null)
-      if (res.escritas > 0 || res.cortado_por === "persona") despuesDeRecorrido(res, eventosDeRecorrido(res, false))
+      if (res.escritas > 0 || res.cortado_por === "persona" || res.cortado_por === "original_desconocido") despuesDeRecorrido(res, eventosDeRecorrido(res, false, true))
       return !!S.pendiente
     })
   }
