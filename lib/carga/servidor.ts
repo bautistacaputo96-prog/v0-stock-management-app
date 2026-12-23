@@ -10,7 +10,7 @@
 import { NextResponse } from "next/server"
 import { exigirSesion, respuestaModoLocal, sbServicio, type Sesion } from "@/lib/auth/servidor"
 import { puedeCon, type Accion, type SeccionClave } from "@/lib/permisos"
-import { bloqueoDe, cargarContexto, cargarFormulas, controlDeFormula, type Contexto, type Puesto } from "@/lib/carga/datos"
+import { bloqueoDe, cargarContexto, cargarFormulas, controlDeFormula, mandaOrdenes, type Contexto, type Puesto } from "@/lib/carga/datos"
 
 type Exigido = { sesion: Sesion; usuario: string; respuesta?: undefined } | { sesion?: undefined; usuario?: undefined; respuesta: NextResponse }
 
@@ -64,6 +64,9 @@ export async function yaProcesado(pedido: string | null | undefined): Promise<bo
  * Tolva 1 o resolver una alerta) y las pasa a "bloqueada" o "pendiente".
  */
 export async function recalcularBloqueos(ctx: Contexto): Promise<number> {
+  // En la etapa A (solo lectura) o apagado el sistema no manda órdenes: no hay nada que frenar. Sin esto, cambiar la
+  // Tolva 1 o resolver una alerta pasaba la «Próxima carga» a "bloqueada" y el puente ya no la tomaba (revisión 23/12).
+  if (!mandaOrdenes(ctx.puesto)) return 0
   const sb = sbServicio()
   const { data } = await sb.from("cargas").select("id, estado, formula_id, autorizacion").eq("puesto_id", ctx.puesto.id).in("estado", ["pendiente", "bloqueada", "lista"])
   const cargas = (data || []) as { id: string; estado: string; formula_id: string | null; autorizacion: { por: string; motivo?: string } | null }[]
