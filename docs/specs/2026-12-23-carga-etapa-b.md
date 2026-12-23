@@ -639,3 +639,19 @@ Si 1 o 6 no se pueden capturar, B no se programa con suposiciones: se vuelve a p
 
 Además, para planificar: **hacen falta dos días con alguien de la planta en la PC (Bautista presente o por teléfono)** (captura con la prueba
 del v4, y la prueba de B con el v5), porque el v5 se programa con lo que salga de la captura.
+
+## 20. Decisiones de Bautista (23/12/2026) — mandan sobre lo anterior
+
+1. **«Mandar a Indumix»:** desde cualquier equipo con Carga · cargar, oficina incluida (opción a).
+2. **Rotativas sin «NO USAR».** Cuando se elige una fórmula que no está entre las fijas, el sistema elige un lugar
+   rotativo (7, 18, 19; nunca el seleccionado para cargar, uno con carga u orden viva, ni uno editado hace < 2 h),
+   **reemplaza lo que hay escrito** (valores y nombre real) y listo. Se sacan de E7, 7.x, prueba 10–11, B8–B9 y la tabla
+   de riesgos los pasos «NO USAR» / «Habilitado 0/1». Lo que **queda igual** (no es un paso para el plantista, es la
+   seguridad): la relectura kilo por kilo antes de habilitar CARGAR; si queda a medio (corte), el control de receta
+   frena ese número y sale `receta_a_medio` con campanita.
+3. **Agua:** el sistema **nunca corrige el agua**. En la rotativa copia el agua de la fórmula tal cual; la corrección
+   por humedad la sigue haciendo Indumix. Las fijas no se tocan.
+4. **Rotativas automáticas desde el arranque de B** (sin la semana «a mano»): el sistema las escribe al «Mandar a
+   Indumix». La llave `escribe_recetas` sigue siendo apagable aparte, para volver a «a mano» si algo no da.
+5. **Obra de arranque:** la elige Bautista (fórmula fija, mucho volumen, camiones propios con GPS).
+6. **Tolva 1:** **solo aviso**, no frena («la tolva 1 tiene 6/20 y esta fórmula pide 6/12»; decide el plantista).
