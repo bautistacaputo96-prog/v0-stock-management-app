@@ -58,10 +58,14 @@ export function SombraCarga({ puestoId, dia, buscar, puedeEditar }: { puestoId: 
   const [abierta, setAbierta] = useState<Fila | null>(null)
   const leer = useCallback(async () => {
     setError(null)
-    const r = await fetch(`/api/carga/sombra?puesto_id=${encodeURIComponent(puestoId)}&desde=${restarDias(dia, 13)}&hasta=${dia}&dia=${dia}`)
-    const j = await r.json().catch(() => ({}))
-    if (!r.ok) { setError(j?.error || `Error ${r.status}`); return }
-    setDatos(j)
+    try {
+      const r = await fetch(`/api/carga/sombra?puesto_id=${encodeURIComponent(puestoId)}&desde=${restarDias(dia, 13)}&hasta=${dia}&dia=${dia}`)
+      const j = await r.json().catch(() => ({}))
+      if (!r.ok) { setError(j?.error || `Error ${r.status}`); return }
+      setDatos(j)
+    } catch {
+      setError("Sin conexión. Probá de nuevo.")
+    }
   }, [puestoId, dia])
   useEffect(() => { setDatos(null); void leer() }, [leer])
 
@@ -156,12 +160,17 @@ function DetalleSombra({ f, puedeEditar, onCerrar, onCambio }: { f: Fila; puedeE
   async function explicar() {
     if (!campo || !causa) return
     setOcupado(true)
-    const r = await fetch(`/api/carga/${f.carga_id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accion: "sombra_explicar", campo, causa, nota }) })
-    const j = await r.json().catch(() => ({}))
-    setOcupado(false)
-    if (!r.ok) { toast({ title: "No se pudo", description: j?.error }); return }
-    toast({ title: "Diferencia explicada" })
-    onCambio()
+    try {
+      const r = await fetch(`/api/carga/${f.carga_id}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ accion: "sombra_explicar", campo, causa, nota }) })
+      const j = await r.json().catch(() => ({}))
+      if (!r.ok) { toast({ title: "No se pudo", description: j?.error || `Error ${r.status}` }); return }
+      toast({ title: "Diferencia explicada" })
+      onCambio()
+    } catch {
+      toast({ title: "No se pudo", description: "Sin conexión. Probá de nuevo." })
+    } finally {
+      setOcupado(false)
+    }
   }
   const lista = (t: FilaSombra["textos"]["camion"]) => t.valores.length
     ? t.valores.map((x, i) => <span key={i} className={cn("mr-2 whitespace-nowrap", x.corrido && "text-slate-400 line-through")} title={x.corrido ? `era de la N° ${f.contador != null ? f.contador + 1 : "siguiente"}` : undefined}>{hms(x.at)} «{x.valor}»{x.corrido ? <span className="ml-0.5 no-underline"> (era de la N° {f.contador != null ? f.contador + 1 : "siguiente"})</span> : null}</span>)
@@ -171,7 +180,7 @@ function DetalleSombra({ f, puedeEditar, onCerrar, onCambio }: { f: Fila; puedeE
       <DialogContent className="d3c max-h-[94vh] overflow-y-auto sm:max-w-[880px]">
         <DialogHeader><DialogTitle>Modo sombra · carga N° {f.contador ?? "—"} · {hhmm(f.inicio_at)}</DialogTitle></DialogHeader>
         <div className="space-y-2 text-xs">
-          {f.grupo !== "medida" && <div className="rounded-md bg-muted/50 px-2 py-1">{NOMBRE_GRUPO[f.grupo] || "Sin orden"}{f.motivo ? `: ${f.motivo}` : ""}</div>}
+          {(f.grupo !== "medida" || f.orden === "sin_orden") && <div className="rounded-md bg-muted/50 px-2 py-1">{NOMBRE_GRUPO[f.grupo] || "Sin orden"}{f.motivo ? `: ${f.motivo}` : ""}</div>}
           <div className="grid gap-2 md:grid-cols-2">
             <div className="rounded-md border px-2 py-1">
               <div className="mb-0.5 text-[11px] text-slate-500">El sistema hubiera escrito{o && o !== f.s ? " (la orden que tomaba B)" : ""}</div>

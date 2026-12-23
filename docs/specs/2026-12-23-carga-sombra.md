@@ -427,3 +427,26 @@ Bautista aceptó todas las recomendaciones de la sección 12. Quedan cerradas as
 
 Además: **armar el mapa fórmula → número de receta** (con sugerencia por historial y confirmación de una persona)
 **entra en esta rama** (6.2).
+
+## Ajustes de la revisión (23/12/2026)
+
+Reglas que se agregan o cambian después de la primera revisión de la rama (mandan sobre lo anterior):
+
+- **El GPS solo no verifica contra lo tipeado.** El GPS ve que el camión estaba en la planta, pero puede ser el que
+  esperaba en el playón. Si el camión o el remito tipeados en Indumix (sin los corridos) contradicen la verdad y la
+  única evidencia es el GPS, la verdad queda **sin verificar** y el campo que contradice queda **«a explicar»** (no
+  «?»). Con otra evidencia (el otro texto tipeado bien, una persona, la auditoría), vale lo de 4.4.
+- **«Una persona unió»** cuenta solo con la última unión `modo = "unir"` a ESE despacho (`detalle.a` = el despacho
+  unido), hecha por una persona después del arranque. «Desunir», «programado» y las uniones del puente no cuentan.
+- **«Sin orden» solo si el despacho se creó después de arrancar.** Si el remito no estaba en la foto y el despacho
+  existía antes del arranque (o no se sabe cuándo se creó), es **«a explicar»** (cuenta como del sistema hasta que
+  alguien lo explique, en el campo Remito). Si la foto se recortó, la carga queda **«sin datos»**.
+- **La foto guarda órdenes compactas** (los controles como código: «f», «a» o «n», con texto solo si lleva números o
+  nombres; el id del despacho no se repite; lo que es igual para toda la foto, como «el puente no lee las recetas» o
+  «sin mapa de la Tolva 1», no se guarda en cada orden). Tope: **32 KB** (entran las 40 órdenes de la cola).
+- **La foto se saca antes de grabar el evento del puente**, con corte de **2 s**. Si el arranque fue hace más de 60 s
+  (cola sin internet), no se calcula: se guarda solo la marca «tardía».
+- **Segunda tanda**: también es «Partida» la carga unida con «completar» (`completa_carga_id`). Los m³ que se suman son
+  los de la selección de Indumix, no los cargados.
+- **Cliente**: nunca frena ni es «✕ sistema» solo. Si se acorta, se avisa; si cambió en el despacho después del
+  arranque, es «proceso».

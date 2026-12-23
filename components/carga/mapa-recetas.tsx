@@ -26,23 +26,38 @@ export function MapaRecetas({ puestoId, plantaNombre, formulas, puedeEditar, onC
   const [error, setError] = useState<string | null>(null)
   const [ocupado, setOcupado] = useState<number | null>(null)
   const leer = useCallback(async () => {
-    const r = await fetch(`/api/carga/mapa-recetas?puesto_id=${encodeURIComponent(puestoId)}`)
-    const j = await r.json().catch(() => ({}))
-    if (!r.ok) { setError(j?.error || `Error ${r.status}`); return }
-    setError(null)
-    setD(j)
+    try {
+      const r = await fetch(`/api/carga/mapa-recetas?puesto_id=${encodeURIComponent(puestoId)}`)
+      const j = await r.json().catch(() => ({}))
+      if (!r.ok) { setError(j?.error || `Error ${r.status}`); return }
+      setError(null)
+      setD(j)
+    } catch {
+      setError("Sin conexión. Probá de nuevo.")
+    }
   }, [puestoId])
   useEffect(() => { void leer() }, [leer])
 
   async function asignar(numero: number, formulaId: string | null) {
+    // Reemplazar o sacar una fórmula ya asignada: confirmar
+    const actual = d?.asignaciones.find((x) => x.numero === numero && x.formula_id) || null
+    if (actual && actual.formula_id !== formulaId) {
+      const nueva = formulaId ? formulas.find((x) => x.id === formulaId)?.code || "otra fórmula" : null
+      if (!window.confirm(nueva ? `La receta ${numero} tiene ${actual.formula || "una fórmula"}. ¿Cambiarla por ${nueva}?` : `¿Sacar ${actual.formula || "la fórmula"} de la receta ${numero}?`)) return
+    }
     setOcupado(numero)
-    const r = await fetch("/api/carga/mapa-recetas", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ puesto_id: puestoId, numero, formula_id: formulaId }) })
-    const j = await r.json().catch(() => ({}))
-    setOcupado(null)
-    if (!r.ok) { toast({ title: "No se pudo", description: j?.error || `Error ${r.status}` }); return }
-    toast({ title: formulaId ? `Receta ${numero} asignada` : `Receta ${numero} sin fórmula` })
-    await leer()
-    onCambio?.()
+    try {
+      const r = await fetch("/api/carga/mapa-recetas", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ puesto_id: puestoId, numero, formula_id: formulaId }) })
+      const j = await r.json().catch(() => ({}))
+      if (!r.ok) { toast({ title: "No se pudo", description: j?.error || `Error ${r.status}` }); return }
+      toast({ title: formulaId ? `Receta ${numero} asignada` : `Receta ${numero} sin fórmula` })
+      await leer()
+      onCambio?.()
+    } catch {
+      toast({ title: "No se pudo", description: "Sin conexión. Probá de nuevo." })
+    } finally {
+      setOcupado(null)
+    }
   }
 
   if (error) return <div className="px-3 py-2 text-xs text-red-700">No se pudo leer el mapa de recetas: {error}</div>

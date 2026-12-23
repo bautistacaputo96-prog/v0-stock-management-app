@@ -1102,12 +1102,15 @@ cambia: el puente v2 de la planta sigue tal cual.
 - **Foto al arrancar** (`lib/carga/sombra-servidor.ts`): por cada `carga_nueva` del puesto real en A, antes de procesarla
   (antes de que se consuma la «Próxima carga»), la cola de ese momento (despachos de las 3 h anteriores sin carga viva y
   lo programado hasta 2 h después) con lo que B escribiría por cada orden y sus controles (4.3), la «Próxima carga»
-  elegida, cómo terminó la carga anterior y las recetas editadas en 24 h. Solo lecturas, con su propio `try/catch` y un
-  corte de 5 s: si falla, la carga se procesa igual (queda «sin datos»). Se guarda como evento `sombra` en
-  `cargas_eventos` (≤ 8 KB, `pedido = sombra:<id>`; con el puente falso, `falso-sombra-…`).
+  elegida, cómo terminó la carga anterior y las recetas editadas en 24 h. Solo lecturas, **antes de grabar el evento del
+  puente**, sin tirar error y con un corte de 2 s: si falla, la carga se procesa igual (queda «sin datos»); si el
+  arranque fue hace más de 60 s, solo se anota «tardía». Se guarda como evento `sombra` en `cargas_eventos` con las
+  órdenes compactas (controles como código, ≤ 32 KB, `pedido = sombra:<id>`; con el puente falso, `falso-sombra-…`).
 - **Veredicto al vuelo** (`lib/carga/sombra.ts`, puro): sistema · Indumix · verdad, campo por campo, con la causa
   (✓, ✎ planta, ✕ sistema, «a explicar», proceso, ?). La verdad se verifica solo con evidencia independiente de la
-  «Próxima carga» (remito o patente tipeados, GPS de `viajes_gps`, una persona). Camión y remito de Indumix: el último
+  «Próxima carga» (remito o patente tipeados, GPS de `viajes_gps`, una persona que lo unió a ese despacho). El GPS solo
+  no alcanza si lo tipeado lo contradice («a explicar»). «Sin orden» solo si el despacho se creó después de arrancar
+  (si existía antes, «a explicar»; con la foto recortada, «sin datos»). Camión y remito de Indumix: el último
   tipeado que no es corrido (`textosEfectivos`). Segunda tanda = «Partida». Resumen por día y criterio para la prueba
   con planta parada (5 días que cuentan seguidos sin diferencias del sistema y ≥ 60 cargas medidas).
 - **Pantalla**: `/carga/auditoria` › selector «Auditoría · Modo sombra» (solo con la planta real): resumen del día,
@@ -1134,7 +1137,12 @@ cambia: el puente v2 de la planta sigue tal cual.
 **Base:** sin migración (`cargas_eventos.tipo` es texto libre; `puesto_recetas` ya existe). Las cargas anteriores al
 deploy salen «sin datos».
 
-**Pruebas:** `npm run test:carga` (las de antes + 17 de `lib/__tests__/carga-sombra.test.mjs`).
+**Pruebas:** `npm run test:carga` (las de antes + 22 de `lib/__tests__/carga-sombra.test.mjs`).
+
+**Revisión 1 (23/12):** arreglados B1 (fotos compactas de 32 KB; recortada → «sin datos»), I1 (foto antes del evento,
+2 s, tardía sin calcular), I2 (Sin orden solo después de arrancar), I3 (persona que unió), I4 (GPS contra lo tipeado) y
+M1–M8. Reglas nuevas en la spec, «Ajustes de la revisión». I5 (bloqueo de la «Próxima carga» por la Tolva 1) va en
+otra rama.
 
 **Fuera de esta rama:** la lectura de las 20 recetas (puente v4), el arreglo del corrimiento en el emparejador de la
 etapa A (12.8) y la etapa B en sí.
