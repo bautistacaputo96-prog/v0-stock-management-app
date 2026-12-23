@@ -1137,7 +1137,7 @@ cambia: el puente v2 de la planta sigue tal cual.
 **Base:** sin migración (`cargas_eventos.tipo` es texto libre; `puesto_recetas` ya existe). Las cargas anteriores al
 deploy salen «sin datos».
 
-**Pruebas:** `npm run test:carga` (las de antes + 22 de `lib/__tests__/carga-sombra.test.mjs`).
+**Pruebas:** `npm run test:carga` (las de antes + 23 de `lib/__tests__/carga-sombra.test.mjs`).
 
 **Revisión 1 (23/12):** arreglados B1 (fotos compactas de 32 KB; recortada → «sin datos»), I1 (foto antes del evento,
 2 s, tardía sin calcular), I2 (Sin orden solo después de arrancar), I3 (persona que unió), I4 (GPS contra lo tipeado) y

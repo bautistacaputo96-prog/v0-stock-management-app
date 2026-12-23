@@ -19,8 +19,8 @@ import { digitos, normalizarPatente, patenteParaPlanta, type FormulaSistema, typ
 const MIN = 60_000
 const HORA = 60 * MIN
 
-/** Versión de las reglas de la foto */
-export const VERSION_SOMBRA = 1
+/** Versión de las reglas de la foto (2: controles como código). Las de una versión anterior cuentan «sin datos». */
+export const VERSION_SOMBRA = 2
 /** m³: diferencia que todavía es «igual» */
 export const TOL_M3 = 0.05
 /** Segundos mínimos entre «se puede escribir» y el arranque */
@@ -406,6 +406,15 @@ export function expandirOrden(o: OrdenSombra): OrdenSombra {
 
 export const compactarFoto = (f: FotoSombra): FotoSombra => ({ ...f, cola: f.cola.map(compactarOrden) })
 export const expandirFoto = (f: FotoSombra): FotoSombra => ({ ...f, cola: (f.cola || []).map(expandirOrden) })
+/**
+ * ¿La foto guardada se puede leer con estas reglas? Versión 2 o más y todos los controles como código (texto). Una
+ * foto vieja (controles como objeto) daría «B escribe» sin sus frenos: cuenta «sin datos».
+ */
+export function fotoVigente(f: FotoSombra): boolean {
+  if (!(Number(f?.v) >= VERSION_SOMBRA)) return false
+  return (f.cola || []).every((o) => Object.values(o?.c || {}).every((x) => typeof x === "string"))
+}
+
 export const largoFoto = (f: FotoSombra) => new TextEncoder().encode(JSON.stringify(compactarFoto(f))).length
 
 /**
@@ -524,6 +533,8 @@ export type EntradaVeredicto = {
   foto: FotoSombra | null
   /** la foto llegó más de 60 s después del arranque (no se calculó) */
   fotoTardia?: boolean
+  /** la foto es de una versión anterior (no se puede leer con estas reglas) */
+  fotoVieja?: boolean
   /** sin hora (visto_tarde) */
   vistaTarde?: boolean
   camion: TextosEfectivos
@@ -646,6 +657,7 @@ export function veredictoSombra(e: EntradaVeredicto): FilaSombra {
 
   if (e.vistaTarde) return { ...base, motivo: "vista tarde (sin hora)" }
   if (e.fotoTardia) return { ...base, motivo: "foto tardía (llegó más de 60 s después del arranque)" }
+  if (e.fotoVieja) return { ...base, motivo: "foto de una versión anterior del modo sombra" }
   if (!foto) return { ...base, motivo: "sin foto (antes del modo sombra o el puente no la sacó)" }
   if (foto.tardia) return { ...base, motivo: "foto tardía (llegó más de 60 s después del arranque)" }
   if (c.sin_despacho) return { ...base, grupo: "no_despacho", motivo: "No es de un despacho" }

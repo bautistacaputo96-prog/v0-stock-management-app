@@ -16,7 +16,7 @@ import { programadosDeHoy, registrarEventoSb, USUARIO_FALSO, USUARIO_PUENTE, typ
 import { diaAR, textoPlanta, type EventoPuente } from "@/lib/carga/indumix"
 import {
   COLA_ANTES_MS, MAX_COLA, PROGRAMADO_HASTA_MS, TARDIA_S, VERSION_SOMBRA, CAMPOS, CAUSAS,
-  compactarFoto, criterioPrueba, esSegundaTanda, expandirFoto, ordenDesdeDespacho, ordenDesdeProgramado, primerValor, recortarFoto, resumenDia, textosEfectivos, veredictoSombra, ventanaS, EDITADA_MS,
+  compactarFoto, criterioPrueba, esSegundaTanda, expandirFoto, fotoVigente, ordenDesdeDespacho, ordenDesdeProgramado, primerValor, recortarFoto, resumenDia, textosEfectivos, veredictoSombra, ventanaS, EDITADA_MS,
   type ContextoOrden, type Explicacion, type FilaSombra, type FotoGuardada, type FotoSombra, type OrdenSombra, type ResumenDia, type ValorTipeado, type Verdad, type ViajeGps,
 } from "@/lib/carga/sombra"
 import type { MaterialSistema, RecetaPlanta, SalidaMapa, UnidadPlanta, Salida } from "@/lib/carga/tipos"
@@ -261,7 +261,8 @@ export async function cargarSombra(sb: SB, puesto: PuestoMin, desde: number, has
     const fotoEv = evs.filter((e) => e.tipo === "sombra").sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))[0]
     const det = (fotoEv?.detalle as FotoGuardada) || null
     const fotoTardia = !!det?.tardia
-    const foto = det && !det.tardia ? expandirFoto(det as FotoSombra) : null
+    const fotoVieja = !!det && !det.tardia && !fotoVigente(det as FotoSombra)
+    const foto = det && !det.tardia && !fotoVieja ? expandirFoto(det as FotoSombra) : null
     // 2ª tanda: esta completa la anterior («completar» de una persona, o sin despacho por la regla); y la anterior
     // compara m³ con la suma
     const tandaDe = (a: Fila, n: Fila) => {
@@ -270,7 +271,9 @@ export async function cargarSombra(sb: SB, puesto: PuestoMin, desde: number, has
     }
     const partida = !!c.completa_carga_id || (!!ant && tandaDe(ant, c))
     const despC = c.dispatch_id ? despPor.get(c.dispatch_id) : null
-    const tanda = !!sig && tandaDe(c, sig)
+    // Las que la completan: unidas con «completar» a esta (estén donde estén) o, por la regla, la siguiente
+    const completas = cargas.filter((x: Fila) => x.completa_carga_id === c.id)
+    const tandas = completas.length ? completas : sig && !sig.completa_carga_id && tandaDe(c, sig) ? [sig] : []
     if (!(t >= desde && t < hasta)) continue
     const verdad: Verdad | null = despC ? {
       dispatch_id: despC.id, remito: despC.remito ?? null, remito_tipo: despC.remito_tipo ?? null, m3: num(despC.quantity_m3), mixer_id: despC.mixer_id ?? null, patente: despC.mixers?.license_plate || null,
@@ -291,10 +294,10 @@ export async function cargarSombra(sb: SB, puesto: PuestoMin, desde: number, has
         id: c.id, contador: num(c.contador_planta), inicio_at: c.inicio_at, fin_at: c.fin_at, m3: num(c.m3_cargados) ?? num(c.m3), receta: c.receta_numero ?? null, dispatch_id: c.dispatch_id ?? null,
         sin_despacho: c.resolucion?.modo === "sin_despacho", revisada: c.estado_auditoria === "revisada" || evs.some((e) => e.tipo === "revisada"), viaje_id: c.viaje_id ?? null, created_at: c.created_at,
       },
-      foto, fotoTardia, vistaTarde: !c.inicio_at && !c.fin_at,
+      foto, fotoTardia, fotoVieja, vistaTarde: !c.inicio_at && !c.fin_at,
       camion: textosEfectivos(sec(c, "camion"), sig ? primerValor(sec(sig, "camion")) : null, "patente"),
       remito: textosEfectivos(sec(c, "observacion"), sig ? primerValor(sec(sig, "observacion")) : null, "remito"),
-      verdad, personaUnio, partida, m3ConTanda: tanda && sig ? (m3Sel(c) || 0) + (m3Sel(sig) || 0) : null, explicaciones,
+      verdad, personaUnio, partida, m3ConTanda: tandas.length ? tandas.reduce((s: number, x: Fila) => s + (m3Sel(x) || 0), m3Sel(c) || 0) : null, explicaciones,
       gps: dia && gpsPorDia.has(dia) ? gpsPorDia.get(dia)! : null, conGps,
     }))
   }
