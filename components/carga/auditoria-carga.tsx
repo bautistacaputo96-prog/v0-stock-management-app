@@ -25,6 +25,7 @@ import { INFO_SALIDA, SALIDAS, nf, type Salida } from "@/lib/carga/tipos"
 import { Btn, CartelLectura, CartelSimulada, Tag, hhmm, m3t, minTxt, mmss } from "./comun"
 import { ReporteDialog, type FilaReporte } from "./dialogos-carga"
 import { Buscador, coincide } from "@/components/despacho/buscador"
+import { SombraCarga } from "./sombra-carga"
 
 type Planta = { id: string; name: string }
 const CATS: Bandera[] = ["sinRemito", "esperaRemito", "sinCarga", "difVol", "desv", "receta", "aguaDist", "aguaExtra", "indumix", "parada", "noDespacho"]
@@ -58,6 +59,9 @@ function Auditoria({ plants }: { plants: Planta[] }) {
   const [hayDos, setHayDos] = useState(false)
   const [unir, setUnir] = useState<{ id: string; contador_planta: number | null } | null>(null)
   const [extraInfo, setExtraInfo] = useState<Record<string, { formula: string; plantista: string | null; remitoTipo: string | null }>>({})
+  // «Auditoría · Modo sombra» (spec 2026-12-23, 6.1): solo con el puesto real
+  const [vista, setVista] = useState<"auditoria" | "sombra">("auditoria")
+  const sombra = vista === "sombra" && puesto?.sistema === "indumix"
 
   const leer = useCallback(async () => {
     if (!planta) return
@@ -200,12 +204,19 @@ function Auditoria({ plants }: { plants: Planta[] }) {
       <div className="sticky top-0 z-30 -mx-3 flex flex-wrap items-center gap-x-2.5 gap-y-1 border-b bg-background/95 px-3 py-1 backdrop-blur">
         <h1 className="text-base font-medium">Auditoría de carga</h1>
         <NuevoBadge />
+        {puesto?.sistema === "indumix" && (
+          <div className="inline-flex rounded-md border p-0.5">
+            {([["auditoria", "Auditoría"], ["sombra", "Modo sombra"]] as const).map(([k, l]) => (
+              <button key={k} onClick={() => setVista(k)} className={cn("h-[26px] rounded px-2 text-xs", (k === "sombra") === sombra ? "bg-muted font-medium" : "text-slate-500")}>{l}</button>
+            ))}
+          </div>
+        )}
         <div className="inline-flex rounded-md border p-0.5">
           {plants.map((p) => <button key={p.id} onClick={() => setPlanta(p.id)} className={cn("h-[26px] rounded px-2.5 text-xs", planta === p.id ? "bg-muted font-medium" : "text-slate-500")}>{p.name}</button>)}
         </div>
         <input type="date" className="h-7 rounded-md border bg-card px-1.5 text-xs" value={dia} onChange={(e) => setDia(e.target.value || diaHoy())} />
-        <label className="inline-flex items-center gap-1 text-xs"><input type="checkbox" checked={soloProblemas} onChange={(e) => setSoloProblemas(e.target.checked)} />Solo con problemas</label>
-        <label className="inline-flex items-center gap-1 text-xs" title="Despachos del día sin carga unida"><input type="checkbox" checked={conSinCarga} onChange={(e) => setConSinCarga(e.target.checked)} />Incluir despachos sin carga</label>
+        {!sombra && <label className="inline-flex items-center gap-1 text-xs"><input type="checkbox" checked={soloProblemas} onChange={(e) => setSoloProblemas(e.target.checked)} />Solo con problemas</label>}
+        {!sombra && <label className="inline-flex items-center gap-1 text-xs" title="Despachos del día sin carga unida"><input type="checkbox" checked={conSinCarga} onChange={(e) => setConSinCarga(e.target.checked)} />Incluir despachos sin carga</label>}
         <span className="flex-1" />
         {hayDos && (
           <div className="inline-flex rounded-md border p-0.5">
@@ -216,13 +227,18 @@ function Auditoria({ plants }: { plants: Planta[] }) {
           </div>
         )}
         <Link href="/carga" className="text-xs text-blue-800 underline">Carga de planta</Link>
-        <Btn onClick={exportar} disabled={!vis.length}>Exportar a Excel</Btn>
+        {!sombra && <Btn onClick={exportar} disabled={!vis.length}>Exportar a Excel</Btn>}
       </div>
       {puesto?.sistema === "simulador" && <CartelSimulada />}
       {puesto?.sistema === "indumix" && <CartelLectura />}
       {sinMigracion && <div className="rounded-md border border-l-[3px] border-l-red-600 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700">Falta aplicar en la base la migración de la carga de planta. Avisale a Bautista.</div>}
       {!sinMigracion && !cargando && !puesto && <div className="rounded-md border px-2.5 py-1 text-xs">Esa planta no tiene un puesto de carga.</div>}
-      {cargando ? <div className="py-10 text-center text-slate-500">Cargando…</div> : puesto && (
+      {sombra && puesto ? (
+        <>
+          <div className="-mx-1.5 max-w-md"><Buscador valor={buscar} onCambio={setBuscar} /></div>
+          <SombraCarga puestoId={puesto.id} dia={dia} buscar={buscar} puedeEditar={puede("carga", "editar")} />
+        </>
+      ) : cargando ? <div className="py-10 text-center text-slate-500">Cargando…</div> : puesto && (
         <>
           <div className="flex flex-wrap gap-x-4 gap-y-0.5 rounded-md border px-2.5 py-1 text-xs">
             <span><span className="text-slate-500">Remitos </span><b className="font-medium">{filas.filter((f) => f.despacho).length}{conSinCarga ? ` (+${sinCargaFilas.length} sin carga)` : ""}</b></span>

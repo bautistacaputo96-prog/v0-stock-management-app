@@ -208,7 +208,8 @@ export async function cargarSombra(sb: SB, puesto: PuestoMin, desde: number, has
   const despPor = new Map(desps.map((x) => [x.id, x]))
   const viajePor = new Map(viajes.map((x) => [x.dispatch_id, x.id]))
   // GPS de la planta en esos días (viajes_gps se arma a la mañana siguiente)
-  const dDesde = diaAR(desde), dHasta = diaAR(hasta)
+  // `hasta` es exclusivo (las 00:00 del día siguiente): el último día es el de un instante antes
+  const dDesde = diaAR(desde), dHasta = diaAR(hasta - 1)
   const [gpsF, mixers] = await Promise.all([
     leerTodo(() => sb.from("viajes_gps").select("mixer_id, fecha, llegada_planta_previa, salida_planta").eq("plant_id_salida", puesto.plant_id).gte("fecha", dDesde).lte("fecha", dHasta).order("salida_planta")),
     leer<Fila[]>(sb.from("mixers").select("id, gps_unit_id")),

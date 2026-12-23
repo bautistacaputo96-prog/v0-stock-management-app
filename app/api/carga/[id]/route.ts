@@ -8,6 +8,7 @@ import { SALIDAS, grupoDeSalida, type Salida } from "@/lib/carga/tipos"
 import { puedeCon, type Accion } from "@/lib/permisos"
 import { UNION, accionParaUnir } from "@/lib/carga/asignar"
 import { asignarProgramado, desunirCarga, marcarSinDespacho, unirCarga } from "@/lib/carga/emparejar-servidor"
+import { CAMPOS, CAUSAS } from "@/lib/carga/sombra"
 
 export const dynamic = "force-dynamic"
 
@@ -35,6 +36,9 @@ export const dynamic = "force-dynamic"
  *                          Escribe solo en la carga (y su alerta): nunca en Indumix, el despacho ni el stock.
  * - programado             (17/12) lo programado de hoy que todavía no tiene remito: {viaje_id} o {pedido_id}. La
  *                          carga se une sola al remito de ese pedido cuando se carga. Mismos permisos que unir.
+ * - sombra_explicar        modo sombra (spec 2026-12-23, 4.4 y 6.1): una persona con carga.editar explica una
+ *                          diferencia que el sistema no puede atribuir solo. {campo, causa, nota}. Evento
+ *                          `sombra_revision` y Actividad; no cambia la carga.
  *
  * MODO SIMULADO: nunca se toca el despacho real ni el stock (lib/carga/cierre.ts). Queda escrito qué se haría.
  */
@@ -48,6 +52,7 @@ const PERMISO: Record<string, Accion> = {
   revisar: "editar",
   // la de días anteriores pide además carga.editar (se controla con la carga cargada)
   unir: "cargar", desunir: "cargar", sin_despacho: "cargar", programado: "cargar",
+  sombra_explicar: "editar",
 }
 /** Los botones de la planta (suspender, reanudar, bocina) piden cargar; el resto de los eventos los sube el puente. */
 const permisoDe = (accion: string, tipo: unknown): Accion =>
@@ -90,6 +95,19 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           : accion === "desunir" ? { "Deshizo la unión de la carga": carga.remito || (carga.resolucion?.modo === "sin_despacho" ? "No es de un despacho" : carga.pedido_id ? "Programado (sin remito)" : "—") }
           : accion === "programado" ? { "Eligió lo programado (sin remito todavía)": body?.viaje_id ? `Viaje ${String(body.viaje_id)}` : `Pedido ${String(body?.pedido_id || "")}` }
           : { "No es de un despacho": String(body?.motivo || "") || "sin motivo" },
+      })
+      return NextResponse.json({ ok: true })
+    }
+    if (accion === "sombra_explicar") {
+      if (puesto.sistema !== "indumix" || carga.simulada) return error("El modo sombra es solo para la planta real.")
+      const campo = String(body?.campo || ""), causa = String(body?.causa || "")
+      if (!(CAMPOS as string[]).includes(campo)) return error("Campo desconocido.")
+      if (!(CAUSAS as string[]).includes(causa)) return error("Elegí la causa: Planta, Sistema, Proceso u Otro.")
+      const nota = String(body?.nota || "").trim().slice(0, 200) || null
+      await registrarEvento({ carga_id: carga.id, puesto_id: puesto.id, tipo: "sombra_revision", at: new Date().toISOString(), detalle: { campo, causa, nota }, usuario: r.usuario })
+      await registrarActividad({
+        usuario: r.usuario, action: "editar", entity: "carga", entityId: carga.id, reference: carga.contador_planta ? `Carga N° ${carga.contador_planta}` : null,
+        details: { "Modo sombra · explicó una diferencia": `${campo}: ${causa}`, ...(nota ? { Nota: nota } : {}) },
       })
       return NextResponse.json({ ok: true })
     }

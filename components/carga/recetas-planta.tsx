@@ -11,15 +11,18 @@ import type { Contexto, Puesto } from "@/lib/carga/datos"
 import { INFO_SALIDA, SALIDAS, type FormulaSistema } from "@/lib/carga/tipos"
 import { Btn, Tag, hhmm } from "./comun"
 import { TablaComparacion } from "./dialogos-carga"
+import { MapaRecetas } from "./mapa-recetas"
 
 const ETAPAS: [Puesto["etapa"], string][] = [["arranque", "C · Cargar desde el sistema"], ["orden", "B · Orden preparada"], ["lectura", "A · Solo lectura"], ["apagado", "Apagado"]]
 /** La planta real, por ahora, solo Apagado o A (spec 2026-12-17, D15) */
 const ETAPAS_REAL: [Puesto["etapa"], string][] = [["lectura", "A · Solo lectura"], ["apagado", "Apagado"]]
 
-export function RecetasPlanta({ ctx, formulas, puedeEditar, enPlanta, ultimaLectura, onLeer, onCambiarTolva, onArmar, onEtapa, vivo }: {
+export function RecetasPlanta({ ctx, formulas, puedeEditar, enPlanta, ultimaLectura, onLeer, onCambiarTolva, onArmar, onEtapa, vivo, onCambioMapa }: {
   ctx: Contexto; formulas: (FormulaSistema & { usos?: number })[]; puedeEditar: boolean; enPlanta: boolean; ultimaLectura: number | null
   vivo?: { vivo: Record<string, any> | null; vivo_at: string | null } | null
   onLeer: () => void; onCambiarTolva: (() => void) | null; onArmar: () => Promise<void>; onEtapa: (e: Puesto["etapa"]) => void
+  /** después de cambiar el mapa de recetas de la planta real (para releer las asignaciones) */
+  onCambioMapa?: () => void
 }) {
   const [abierta, setAbierta] = useState<number | null>(13)
   const [armando, setArmando] = useState(false)
@@ -39,7 +42,7 @@ export function RecetasPlanta({ ctx, formulas, puedeEditar, enPlanta, ultimaLect
         <div className="flex flex-wrap items-center gap-2 border-b px-2.5 py-1">
           <h2 className="text-[13px] font-medium">Las {ctx.puesto.max_recetas} recetas de la planta · {ctx.puesto.nombre}</h2>
           <span className="flex-1" />
-          {real ? <span className="text-[11px] text-slate-500">Las recetas de Indumix todavía no se leen (próximo paso)</span>
+          {real ? <span className="text-[11px] text-slate-500">{ctx.recetas.length ? "contenido leído de Indumix" : "el contenido de las recetas todavía no se lee"}</span>
             : <span className="text-[11px] text-slate-500">el puente las lee cada 5 min y antes de cada carga · última {hhmm(ultimaLectura || ultima)}</span>}
           {enPlanta && !real && <Btn className="h-[26px] text-xs" onClick={onLeer}>Leer ahora</Btn>}
           {puedeEditar && (
@@ -51,7 +54,7 @@ export function RecetasPlanta({ ctx, formulas, puedeEditar, enPlanta, ultimaLect
           )}
         </div>
         {!ctx.recetas.length && real ? (
-          <div className="px-3 py-4 text-xs text-slate-500">Las recetas de Indumix todavía no se leen (próximo paso). Hasta entonces la planta real no frena nada y no tiene recetas asociadas.</div>
+          <MapaRecetas puestoId={ctx.puesto.id} plantaNombre={ctx.puesto.nombre.split(" ·")[0]} formulas={formulas} puedeEditar={puedeEditar} onCambio={onCambioMapa} />
         ) : !ctx.recetas.length ? (
           <div className="space-y-1.5 px-3 py-4 text-xs">
             <p>La planta simulada todavía no tiene recetas. Se arman con las fórmulas de {ctx.puesto.nombre.split(" ·")[0]}: 1 a 16 las más usadas en 6 meses, 17 y 18 rotativas, 19 una receta sin fórmula y 20 vacía. La <b className="font-medium">13</b> es la H30-612-15 B con los valores reales de la foto de Indumix (CP 40 = 350 y Agua = 110), para ver el problema de verdad.</p>
@@ -93,6 +96,7 @@ export function RecetasPlanta({ ctx, formulas, puedeEditar, enPlanta, ultimaLect
               </tbody>
             </table>
             <div className="px-2 py-1 text-[11px] text-slate-500">Se comparan solo los materiales que pasan por la planta (el aditivo de obra y la fibra, no). El agua se compara sobre la receta base. A confirmar el jueves: ¿las fórmulas de 6/20 usan la Tolva 1 o la 4?</div>
+            {real && <div className="border-t"><MapaRecetas puestoId={ctx.puesto.id} plantaNombre={ctx.puesto.nombre.split(" ·")[0]} formulas={formulas} puedeEditar={puedeEditar} onCambio={onCambioMapa} /></div>}
           </div>
         )}
       </div>
