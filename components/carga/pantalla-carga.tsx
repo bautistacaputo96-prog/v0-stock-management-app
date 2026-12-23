@@ -197,14 +197,14 @@ function Pantalla({ plants, puedeCargar, puedeEditar, puedeResolver, puedeMuestr
     const sb = createClient()
     // Lo que se hizo a mano (eventos unidos a la carga y agua extra), el remito que dice el reporte de Indumix y la
     // humedad medida del acopio de ese día (para el A/C con humedad medida)
-    const [{ data }, ev, ag, rep, hum] = await Promise.all([
+    const [{ data }, ev, rep, hum] = await Promise.all([
       sb.from("cargas_materiales").select("*").eq("carga_id", k.id).eq("ciclo", 0),
       sb.from("cargas_eventos").select("tipo, at, detalle").eq("carga_id", k.id).in("tipo", [...TIPOS_INTERVENCION]),
-      sb.from("cargas_agua_extra").select("litros, at, despues_de_terminar").eq("carga_id", k.id),
       sb.from("cargas_eventos").select("detalle").eq("carga_id", k.id).eq("tipo", "reporte").order("at", { ascending: false }).limit(1),
       sb.from("daily_stockpile_humidity").select("material_id, humidity_percent, created_at").eq("plant_id", planta).eq("reading_date", diaAR(k.fin_at || k.inicio_at || k.created_at)).order("created_at", { ascending: false }),
     ])
-    const it = intervencionesDeCarga((ev.data || []) as any[], ((ag.data || []) as any[]).map((a) => ({ litros: Number(a.litros), at: a.at, despues_de_terminar: !!a.despues_de_terminar })))
+    // Sin el agua extra: el reporte ya la muestra con su bandera (no duplicar «Intervención manual» con «Agua extra»)
+    const it = intervencionesDeCarga((ev.data || []) as any[])
     const medidaMat: Record<string, number> = {}
     for (const h of (hum.data || []) as any[]) if (medidaMat[h.material_id] == null && h.humidity_percent != null) medidaMat[h.material_id] = Number(h.humidity_percent)
     const orden = (s: string) => SALIDAS.indexOf(s as Salida)
@@ -946,7 +946,7 @@ function ComparacionCompacta({ cmp, numero }: { cmp: NonNullable<ReturnType<type
 }
 
 function ReporteCarga({ k, filas, extras, ahora, onCerrar, intervencion, remitoReporte, medida }: {
-  k: CargaFila; filas: FilaReporte[]; extras: { litros: number; at: string; despues_de_terminar: boolean; usuario: string | null }[]; ahora: number; onCerrar: () => void
+  k: CargaFila; filas: FilaReporte[]; extras: { litros: number; at: string; despues_de_terminar: boolean; usuario: string | null; origen?: string | null; carga_id?: string | null }[]; ahora: number; onCerrar: () => void
   intervencion?: string | null; remitoReporte?: string | null; medida?: Partial<Record<Salida, number>> | null
 }) {
   const fila: FilaAuditoria = {

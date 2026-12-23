@@ -15,11 +15,11 @@ import { cargarFormulas, tolerancias as toleranciasPuesto } from "@/lib/carga/da
 import { programadosDeHoy, registrarEventoSb, USUARIO_FALSO, USUARIO_PUENTE, type PuestoMin } from "@/lib/carga/emparejar-servidor"
 import { diaAR, textoPlanta, type EventoPuente } from "@/lib/carga/indumix"
 import {
-  COLA_ANTES_MS, MAX_COLA, PROGRAMADO_HASTA_MS, TARDIA_S, VERSION_SOMBRA, CAMPOS, CAUSAS, conManual,
+  COLA_ANTES_MS, MAX_COLA, PROGRAMADO_HASTA_MS, TARDIA_S, VERSION_SOMBRA, CAMPOS, CAUSAS, conIntervencion,
   compactarFoto, criterioPrueba, esSegundaTanda, expandirFoto, fotoVigente, ordenDesdeDespacho, ordenDesdeProgramado, primerValor, recortarFoto, resumenDia, textosEfectivos, veredictoSombra, ventanaS, EDITADA_MS,
   type ContextoOrden, type Explicacion, type FilaSombra, type FotoGuardada, type FotoSombra, type OrdenSombra, type ResumenDia, type ValorTipeado, type Verdad, type ViajeGps,
 } from "@/lib/carga/sombra"
-import { intervencionesDeCarga, TIPOS_INTERVENCION } from "@/lib/carga/manual"
+import { efectoEnSombra, intervencionesDeCarga, TIPOS_INTERVENCION } from "@/lib/carga/manual"
 import type { MaterialSistema, RecetaPlanta, SalidaMapa, UnidadPlanta, Salida } from "@/lib/carga/tipos"
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -63,6 +63,22 @@ async function proximaDeLectura(sb: SB, puestoId: string, ahora: number): Promis
 }
 
 /**
+ * Las recetas actuales sin las versiones del puente falso (I5): si la última versión de un número es del falso, va la
+ * anterior que no lo es (o ninguna). Las del falso son las `ids_nuevas` de sus eventos `recetas_leidas`. Sin falso, no
+ * hace ninguna consulta más.
+ */
+async function sinVersionesDelFalso(sb: SB, puestoId: string, actuales: Fila[], lecturasFalso: Fila[]): Promise<Fila[]> {
+  const delFalso = new Set(lecturasFalso.flatMap((e) => (Array.isArray(e.detalle?.ids_nuevas) ? (e.detalle.ids_nuevas as string[]) : [])))
+  if (!delFalso.size || !actuales.some((r) => delFalso.has(r.id))) return actuales
+  const numeros = actuales.filter((r) => delFalso.has(r.id)).map((r) => Number(r.numero))
+  const todas = await leer(sb.from("recetas_planta").select("id, numero, nombre, valores, primera_lectura_at, ultima_lectura_at").eq("puesto_id", puestoId).in("numero", numeros)
+    .order("ultima_lectura_at", { ascending: false }).limit(500)) as Fila[]
+  const previa = new Map<number, Fila>()
+  for (const r of todas) if (!delFalso.has(r.id) && !previa.has(Number(r.numero))) previa.set(Number(r.numero), r)
+  return actuales.flatMap((r) => (delFalso.has(r.id) ? (previa.has(Number(r.numero)) ? [previa.get(Number(r.numero))!] : []) : [r]))
+}
+
+/**
  * La foto de una carga que arranca (`carga_nueva` del puesto real). `at` = hora del arranque ya corregida. Solo lee.
  * Tira error si alguna lectura falla (el que llama la atrapa y sigue sin foto).
  */
@@ -70,7 +86,7 @@ export async function fotoSombra(sb: SB, puesto: PuestoMin, ev: EventoPuente, at
   const inicio = Date.parse(at)
   const desdeCola = new Date(inicio - COLA_ANTES_MS).toISOString()
   const d = ev.datos || {}
-  const [prox, despachos, programados, mapa, editadas, anteriores, salidasF, materiales, recetasF] = await Promise.all([
+  const [prox, despachos, programados, mapa, editadas, anteriores, salidasF, materiales, recetasV, lecturasFalso] = await Promise.all([
     proximaDeLectura(sb, puesto.id, ahora),
     leer(sb.from("dispatches").select("id, remito, remito_tipo, created_at, quantity_m3, mixer_id, formula_id, scheduled_dispatch_id, mixers(license_plate, capacity_m3), clients(name)")
       .eq("plant_id", puesto.plant_id).eq("is_test_dispatch", false).gte("created_at", desdeCola).lte("created_at", at).order("created_at").limit(200)),
@@ -81,8 +97,11 @@ export async function fotoSombra(sb: SB, puesto: PuestoMin, ev: EventoPuente, at
       .gte("inicio_at", new Date(inicio - 12 * HORA).toISOString()).order("inicio_at", { ascending: false }).limit(5)),
     leer(sb.from("puesto_salidas").select("salida, nombre_planta, material_id, unidad_planta, factor_a_unidad_sistema, alternativas").eq("puesto_id", puesto.id).is("vigente_hasta", null)),
     leer(sb.from("materials").select("id, name, tipo, unit").eq("plant_id", puesto.plant_id)),
-    leer(sb.from("recetas_planta_actual").select("numero, nombre, valores, primera_lectura_at, ultima_lectura_at").eq("puesto_id", puesto.id)),
+    leer(sb.from("recetas_planta_actual").select("id, numero, nombre, valores, primera_lectura_at, ultima_lectura_at").eq("puesto_id", puesto.id)),
+    // Las versiones que subió el puente falso (I5): no cuentan como recetas de la planta
+    leer(sb.from("cargas_eventos").select("detalle").eq("puesto_id", puesto.id).eq("tipo", "recetas_leidas").eq("usuario", USUARIO_FALSO).limit(200)),
   ])
+  const recetasF = await sinVersionesDelFalso(sb, puesto.id, recetasV as Fila[], lecturasFalso as Fila[])
 
   // Despachos sin carga viva (la «Próxima carga» pendiente no cuenta como carga viva)
   const dIds = (despachos as Fila[]).map((x) => x.id)
@@ -210,7 +229,7 @@ export async function guardarSombra(sb: SB, puesto: PuestoMin, foto: FotoGuardad
 
 export type RespuestaSombra = { filas: FilaSombra[]; dias: ResumenDia[]; criterio: ReturnType<typeof criterioPrueba>; recetas_leidas: boolean }
 
-// + las intervenciones manuales y cortes (puente v4): una carga con intervención no es error del sistema (`conManual`)
+// + las intervenciones manuales y cortes (puente v4): etiqueta y, con corte/PARAR/balanza, el m³ fuera del % (`conIntervencion`)
 const TIPOS_EV = ["carga_nueva", "datos_carga", "fin_sospechado", "union", "revisada", "sombra", "sombra_revision", ...TIPOS_INTERVENCION]
 
 /**
@@ -234,7 +253,7 @@ export async function cargarSombra(sb: SB, puesto: PuestoMin, desde: number, has
   const manualDe = (id: string) => {
     const x = intervencionesDeCarga((evDe.get(id) || []).filter((e) => (TIPOS_INTERVENCION as readonly string[]).includes(e.tipo)),
       agua.filter((a) => a.carga_id === id).map((a) => ({ litros: Number(a.litros), at: a.at, despues_de_terminar: !!a.despues_de_terminar })))
-    return x.manual ? x.texto : null
+    return x.manual ? efectoEnSombra(x.items) : null
   }
 
   // Los despachos unidos (con sus datos de ahora) y los viajes que terminaron en ellos
@@ -307,7 +326,7 @@ export async function cargarSombra(sb: SB, puesto: PuestoMin, desde: number, has
     const explicaciones: Explicacion[] = evs.filter((e) => e.tipo === "sombra_revision" && CAMPOS.includes(e.detalle?.campo) && CAUSAS.includes(e.detalle?.causa))
       .map((e) => ({ campo: e.detalle.campo, causa: e.detalle.causa, nota: e.detalle.nota ?? null, usuario: e.usuario ?? null, at: e.at }))
     const dia = inicioC ? diaAR(inicioC) : null
-    filas.push(conManual(veredictoSombra({
+    filas.push(conIntervencion(veredictoSombra({
       carga: {
         id: c.id, contador: num(c.contador_planta), inicio_at: c.inicio_at, fin_at: c.fin_at, m3: num(c.m3_cargados) ?? num(c.m3), receta: c.receta_numero ?? null, dispatch_id: c.dispatch_id ?? null,
         sin_despacho: c.resolucion?.modo === "sin_despacho", revisada: c.estado_auditoria === "revisada" || evs.some((e) => e.tipo === "revisada"), viaje_id: c.viaje_id ?? null, created_at: c.created_at,

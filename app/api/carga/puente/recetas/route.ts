@@ -3,7 +3,7 @@ import { derivaMs, horaCorregida, LIMITE_RECETAS, validarRecetas } from "@/lib/c
 import { errorPuente, exigirPuente, json, leerCuerpo, opciones } from "@/lib/carga/puente-servidor"
 import { AVISO_RECETA_EDITADA, USUARIO_FALSO, USUARIO_PUENTE, registrarEventoSb } from "@/lib/carga/emparejar-servidor"
 import { procesarRecetasPuente } from "@/lib/carga/recetas-servidor"
-import { cargarPuestoPorId } from "@/lib/carga/datos"
+import { cargarPuestoPorId, mandaOrdenes } from "@/lib/carga/datos"
 import { contextoServidor, recalcularBloqueos, sincronizarAlertasReceta } from "@/lib/carga/servidor"
 import { notificar } from "@/lib/avisos-servidor"
 
@@ -39,14 +39,15 @@ export async function POST(req: Request) {
       ahora, leida, falso, aQuien: AVISO_RECETA_EDITADA, usuario: falso ? USUARIO_FALSO : USUARIO_PUENTE,
       registrar: (e) => registrarEventoSb(sb, e),
       avisar: (nombres, aviso) => notificar(sb, nombres, aviso),
-      // Recomparar con las fórmulas (abre o cierra las alertas de receta). Con el puesto real en lectura, sin
-      // recalcular la cola (V9: no se toca la «Próxima carga»).
-      despues: async () => {
+      // Recomparar con las fórmulas (abre o cierra las alertas de receta). Con el puesto en lectura NO se recalcula la
+      // cola (V9: no se toca la «Próxima carga»; M9). Con el puente falso, nada: sus recetas son de prueba y no pueden
+      // abrir ni cerrar alertas de las recetas reales (I5; `--limpiar` recompara al borrarlas)
+      despues: falso ? undefined : async () => {
         const p = await cargarPuestoPorId(sb, x.puesto.id)
         if (!p) return
         const ctx = await contextoServidor(p)
         await sincronizarAlertasReceta(ctx, leida)
-        await recalcularBloqueos(ctx) // en etapa A no hace nada (la guarda está adentro, mandaOrdenes)
+        if (mandaOrdenes(p)) await recalcularBloqueos(ctx)
       },
     })
     if (!r.ok) return json({ error: r.error }, r.status, origen, r.status === 429 ? { "Retry-After": "300" } : {})

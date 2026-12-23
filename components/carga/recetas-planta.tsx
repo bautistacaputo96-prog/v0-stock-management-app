@@ -369,11 +369,13 @@ function LecturaRecetas({ puestoId }: { puestoId: string }) {
   const completa = ev.find((e) => e.detalle?.completo)
   const editor = ev.find((e) => e.detalle?.origen === "editor")
   const dia = (t: string) => (diaLocal(t) === diaLocal(Date.now()) ? hhmm(t) : new Date(t).toLocaleString("es-AR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }))
+  // Lo que subió el puente falso (scripts/puente-falso.mjs) se marca: no son las recetas de la planta
+  const falso = (e: { detalle: any }) => (e.detalle?.falso ? ", puente falso: prueba" : "")
   return (
     <div className="rounded-md border px-2.5 py-1 text-[11px] text-slate-600">
       {!ev.length ? "El puente todavía no leyó las recetas de Indumix."
-        : <>{completa ? `Última lectura completa ${dia(completa.at)} (${completa.detalle?.origen === "barrido" ? "barrido" : completa.detalle?.origen || "—"})` : "Sin lectura completa todavía"}
-          {editor ? ` · receta ${(editor.detalle?.numeros || []).join(", ") || "?"} leída ${dia(editor.at)} (editor)` : ""}</>}
+        : <>{completa ? `Última lectura completa ${dia(completa.at)} (${completa.detalle?.origen === "barrido" ? "barrido" : completa.detalle?.origen || "—"}${falso(completa)})` : "Sin lectura completa todavía"}
+          {editor ? ` · receta ${(editor.detalle?.numeros || []).join(", ") || "?"} leída ${dia(editor.at)} (editor${falso(editor)})` : ""}</>}
     </div>
   )
 }

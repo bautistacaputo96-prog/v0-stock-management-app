@@ -19,7 +19,7 @@ type Datos = { filas: Fila[]; dias: ResumenDia[]; criterio: { racha: number; med
 const NOMBRE_CAMPO: Record<Campo, string> = { receta: "Receta", m3: "m³", camion: "Camión", remito: "Remito", cliente: "Cliente" }
 const NOMBRE_CAUSA: Record<CausaExplicada, string> = { planta: "Planta", sistema: "Sistema", proceso: "Proceso", otro: "Otro" }
 const NOMBRE_ORDEN: Record<string, string> = { elegida: "Elegida", elegida_otra: "Elegida ✕", cola: "Cola", programado: "Programado", sin_orden: "Sin orden" }
-const NOMBRE_GRUPO: Record<string, string> = { sin_datos: "Sin datos", no_despacho: "No es de un despacho", partida: "Partida", sin_verdad: "Sin remito unido", sin_orden: "Sin orden", medida: "", manual: "Manual" }
+const NOMBRE_GRUPO: Record<string, string> = { sin_datos: "Sin datos", no_despacho: "No es de un despacho", partida: "Partida", sin_verdad: "Sin remito unido", sin_orden: "Sin orden", medida: "" }
 
 const restarDias = (dia: string, n: number) => { const d = new Date(`${dia}T12:00:00`); d.setDate(d.getDate() - n); return d.toLocaleDateString("en-CA") }
 const diaCorto = (dia: string) => new Date(`${dia}T12:00:00`).toLocaleDateString("es-AR", { weekday: "short", day: "2-digit", month: "2-digit" })
@@ -46,6 +46,7 @@ function Celda({ f, k }: { f: Fila; k: Campo }) {
   const x = f.campos[k]
   if (!x) return <span className="text-slate-400">—</span>
   const tip = [`Sistema: ${x.s ?? "—"}`, `Indumix: ${x.i ?? "—"}`, `Verdad: ${x.v ?? "—"} (${f.verificada ? `verificada: ${f.evidencias.join(", ")}` : "sin verificar"})`, x.nota, x.explicada ? `Explicada por ${x.explicada.usuario || "—"}: ${NOMBRE_CAUSA[x.explicada.causa]}${x.explicada.nota ? ` · ${x.explicada.nota}` : ""}` : null].filter(Boolean).join("\n")
+  if (x.fuera) return <span title={`${tip}\nFuera del %: ${x.fuera}`} className="whitespace-nowrap text-slate-400">{x.s ?? "—"}·{x.i ?? "—"} <span className="text-[11px]">fuera</span></span>
   return <span title={tip} className="whitespace-nowrap">{x.s ?? "—"}<span className="text-slate-400">·</span>{x.i ?? "—"}<Sim r={x.r} /></span>
 }
 
@@ -80,8 +81,10 @@ export function SombraCarga({ puestoId, dia, buscar, puedeEditar }: { puestoId: 
         <div className="text-slate-600">Modo sombra: el sistema no escribe en Indumix. Calcula qué hubiera escrito en la etapa B.</div>
         {!datos.recetas_leidas && <div className="text-amber-800">⚠ Falta el control de receta: el puente v2 no lee las recetas.</div>}
         {hoy && <>
-          <div>{hoy.total} cargas · {hoy.medidas} medidas · {hoy.sinOrden} sin orden · {hoy.sinDatos} sin datos · {hoy.partidas} partida{hoy.partidas === 1 ? "" : "s"}{hoy.sinVerdad ? ` · ${hoy.sinVerdad} sin remito unido` : ""}{hoy.noDespacho ? ` · ${hoy.noDespacho} no es de un despacho` : ""}{hoy.manual ? ` · ${hoy.manual} con intervención manual (fuera del %)` : ""}</div>
-          <div><button className="text-blue-800 underline" onClick={() => setVerDias((x) => !x)}>Acierto</button>{" "}{CAMPOS.map((k) => `${NOMBRE_CAMPO[k]} ${frac(hoy.acierto[k])}`).join(" · ")}</div>
+          <div>{hoy.total} cargas · {hoy.medidas} medidas · {hoy.sinOrden} sin orden · {hoy.sinDatos} sin datos · {hoy.partidas} partida{hoy.partidas === 1 ? "" : "s"}{hoy.sinVerdad ? ` · ${hoy.sinVerdad} sin remito unido` : ""}{hoy.noDespacho ? ` · ${hoy.noDespacho} no es de un despacho` : ""}{hoy.manual ? ` · ${hoy.manual} con intervención manual${hoy.sinM3 ? ` (${hoy.sinM3} sin el m³ en el %)` : ""}` : ""}</div>
+          <div><button className="text-blue-800 underline" onClick={() => setVerDias((x) => !x)}>Acierto</button>{" "}{CAMPOS.map((k) => `${NOMBRE_CAMPO[k]} ${frac(hoy.acierto[k])}`).join(" · ")}
+            {hoy.manual ? <span className="text-slate-500"> · sin las {hoy.manual} con intervención: {CAMPOS.map((k) => `${NOMBRE_CAMPO[k]} ${frac(hoy.aciertoSinManual[k])}`).join(" · ")}</span> : null}
+            <span className="ml-1 cursor-help text-slate-500" title={"Con intervención manual (suspender, agua extra, PARAR, corte de Indumix, balanza a mano) la carga sigue en el %.\nCon corte, PARAR o balanza fuera de ciclo, el m³ de esa carga queda fuera del % (y de «del sistema»)."}>(?)</span></div>
           <div>Del sistema <span className={cn(hoy.delSistema ? "text-red-700" : "text-emerald-800")}>{hoy.delSistema}</span>{hoy.aExplicar ? ` (${hoy.aExplicar} a explicar)` : ""} · Planta (B lo corregía) {hoy.planta} · B: escribe {hoy.b.escribe}, frena {hoy.b.frena}{hoy.b.otra ? <>, <span className="text-red-700">otra orden {hoy.b.otra}</span></> : null} · Selección {frac(hoy.seleccion)} · Primera de la cola {frac(hoy.fifo)}{hoy.conOrdenPct != null ? ` · Con orden ${Math.round(hoy.conOrdenPct * 100)} %` : ""}</div>
         </>}
         <div>
@@ -127,7 +130,8 @@ export function SombraCarga({ puestoId, dia, buscar, puedeEditar }: { puestoId: 
                 <td className={cn("max-w-[260px] truncate border-b px-1.5 py-0.5", tonoB(f.b))} title={f.b?.motivos.join(" · ")}>{f.grupo === "sin_datos" ? "—" : textoB(f.b)}</td>
                 <td className="whitespace-nowrap border-b px-1.5 py-0.5">
                   {f.grupo === "medida" ? (f.aExplicar ? <Tag tono="bad">a explicar</Tag> : f.delSistema ? <Tag tono="bad">del sistema</Tag> : f.planta ? <Tag tono="warn">planta</Tag> : <Tag tono="ok">✓</Tag>)
-                    : f.grupo === "sin_orden" ? <Tag tono="slate">proceso</Tag> : f.grupo === "manual" ? <Tag tono="warn" title={f.manual || undefined}>manual</Tag> : f.grupo === "sin_datos" ? <span className="text-[11px] text-slate-500">{f.motivo?.split(" (")[0]}</span> : null}
+                    : f.grupo === "sin_orden" ? <Tag tono="slate">proceso</Tag> : f.grupo === "sin_datos" ? <span className="text-[11px] text-slate-500">{f.motivo?.split(" (")[0]}</span> : null}
+                  {f.manual ? <Tag tono="warn" title={f.manual} className="ml-1">manual</Tag> : null}
                 </td>
               </tr>
             ))}
@@ -181,6 +185,7 @@ function DetalleSombra({ f, puedeEditar, onCerrar, onCambio }: { f: Fila; puedeE
         <DialogHeader><DialogTitle>Modo sombra · carga N° {f.contador ?? "—"} · {hhmm(f.inicio_at)}</DialogTitle></DialogHeader>
         <div className="space-y-2 text-xs">
           {(f.grupo !== "medida" || f.orden === "sin_orden") && <div className="rounded-md bg-muted/50 px-2 py-1">{NOMBRE_GRUPO[f.grupo] || "Sin orden"}{f.motivo ? `: ${f.motivo}` : ""}</div>}
+          {f.manual && <div className="rounded-md border border-amber-300 bg-amber-50/50 px-2 py-1">Intervención manual: {f.manual}{f.campos.m3?.fuera ? <span className="text-slate-500"> · el m³ de esta carga queda fuera del %</span> : <span className="text-slate-500"> · la carga sigue en el %</span>}</div>}
           <div className="grid gap-2 md:grid-cols-2">
             <div className="rounded-md border px-2 py-1">
               <div className="mb-0.5 text-[11px] text-slate-500">El sistema hubiera escrito{o && o !== f.s ? " (la orden que tomaba B)" : ""}</div>
@@ -203,9 +208,9 @@ function DetalleSombra({ f, puedeEditar, onCerrar, onCambio }: { f: Fila; puedeE
           <div className="rounded-md border px-2 py-1">
             <div className="mb-0.5 text-[11px] text-slate-500">Remito final</div>
             {f.v ? <div>{f.v.remito_tipo || "R"} {f.v.remito || "s/n"} · {f.v.patente || "sin camión"} · {f.v.formula || "—"} · {f.v.m3 ?? "—"} m³ · {f.v.cliente || "—"} · {f.verificada ? <span className="text-emerald-800">verificada: {f.evidencias.join(", ")}</span> : <span className="text-slate-500">sin verificar (solo la «Próxima carga» o el emparejador)</span>}</div> : <div className="text-slate-500">Sin despacho unido todavía.</div>}
-            {(f.grupo === "medida" || f.grupo === "manual") && <table className="mt-1 w-full text-xs">
+            {f.grupo === "medida" && <table className="mt-1 w-full text-xs">
               <thead><tr className="text-left text-[11px] text-slate-500">{["", "Sistema", "Indumix", "Verdad", "Resultado"].map((h) => <th key={h} className="font-medium">{h}</th>)}</tr></thead>
-              <tbody>{CAMPOS.map((k) => { const x = f.campos[k]; return x ? <tr key={k}><td className="text-slate-500">{NOMBRE_CAMPO[k]}</td><td>{x.s ?? "—"}</td><td>{x.i ?? "—"}</td><td>{x.v ?? "—"}</td><td><Sim r={x.r} />{x.nota ? <span className="ml-1 text-slate-500">{x.nota}</span> : null}{x.explicada ? <span className="ml-1 text-slate-500">· explicada por {x.explicada.usuario || "—"} ({hhmm(x.explicada.at)}){x.explicada.nota ? `: ${x.explicada.nota}` : ""}</span> : null}</td></tr> : null })}</tbody>
+              <tbody>{CAMPOS.map((k) => { const x = f.campos[k]; return x ? <tr key={k}><td className="text-slate-500">{NOMBRE_CAMPO[k]}</td><td>{x.s ?? "—"}</td><td>{x.i ?? "—"}</td><td>{x.v ?? "—"}</td><td>{x.fuera ? <span className="text-slate-500">fuera del % ·</span> : null}<Sim r={x.r} />{x.nota ? <span className="ml-1 text-slate-500">{x.nota}</span> : null}{x.explicada ? <span className="ml-1 text-slate-500">· explicada por {x.explicada.usuario || "—"} ({hhmm(x.explicada.at)}){x.explicada.nota ? `: ${x.explicada.nota}` : ""}</span> : null}</td></tr> : null })}</tbody>
             </table>}
           </div>
           {f.b && <div className="rounded-md border px-2 py-1">

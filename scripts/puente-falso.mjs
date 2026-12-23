@@ -41,7 +41,14 @@
 //   --si               mandar (o borrar) de verdad
 //   --limpiar          lista lo que creó el puente falso (cargas, eventos, alertas, recetas) y, con --si, lo borra. Usa la
 //                      base directo: PGCONN = POSTGRES_URL_NON_POOLING de .env.rebucret (sin imprimirla), como
-//                      scripts/probar-seguridad-rls.mjs. No necesita el código del puesto.
+//                      scripts/probar-seguridad-rls.mjs. No necesita el código del puesto. Si borró versiones de
+//                      recetas, vuelve a comparar las recetas que quedan con las fórmulas (abre o cierra «no coincide»,
+//                      como la ruta de recetas): para eso corré el script con el cargador del repo y la clave de servicio
+//                      (NEXT_PUBLIC_SUPABASE_URL y SUPABASE_SERVICE_ROLE_KEY de .env.rebucret):
+//                        node --experimental-strip-types --no-warnings --import ./lib/__tests__/alias.mjs \
+//                          scripts/puente-falso.mjs --limpiar --si
+//                      Sin eso borra igual y te dice que falta recomparar (se puede volver a correr solo eso con
+//                      --recomparar).
 // Si el preview está protegido: PUENTE_BYPASS=<token de "Protection Bypass" de Vercel> (va en x-vercel-protection-bypass).
 // El código del puesto va por variable de entorno (no queda en el historial de la consola) o con --codigo.
 import { randomBytes } from "node:crypto"
@@ -78,6 +85,36 @@ if (flag("--limpiar")) {
   await limpiar()
   process.exit(0)
 }
+if (flag("--recomparar")) {
+  await recomparar(arg("--puesto") ? [arg("--puesto")] : null)
+  process.exit(0)
+}
+
+/**
+ * Vuelve a comparar las recetas leídas con las fórmulas (sincronizarAlertasReceta, la misma función que la ruta de
+ * recetas) en los puestos dados (o en todos los de Indumix). Hace falta después de borrar versiones del falso: mientras
+ * existieron, eran «la receta actual» de esos números. Necesita el cargador del repo y la clave de servicio.
+ */
+async function recomparar(puestos) {
+  const aviso = "Falta recomparar las recetas con las fórmulas: corré con el cargador del repo y la clave de servicio (ver el encabezado del script) y --recomparar."
+  if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) { console.log(aviso); return }
+  try {
+    const { cargarPuestoPorId } = await import("../lib/carga/datos.ts")
+    const { contextoServidor, sincronizarAlertasReceta } = await import("../lib/carga/servidor.ts")
+    const { sbServicio } = await import("../lib/auth/servidor.ts")
+    const sb = sbServicio()
+    let ids = puestos
+    if (!ids) ids = ((await sb.from("puestos_carga").select("id").eq("sistema", "indumix")).data || []).map((p) => p.id)
+    for (const id of ids) {
+      const p = await cargarPuestoPorId(sb, id)
+      if (!p) continue
+      const r = await sincronizarAlertasReceta(await contextoServidor(p), new Date().toISOString())
+      console.log(`Recetas recomparadas en ${p.nombre}: ${r.abiertas} alertas «no coincide» abiertas, ${r.cerradas} cerradas.`)
+    }
+  } catch (e) {
+    console.log(`${aviso} (${String((e && e.message) || e).slice(0, 120)})`)
+  }
+}
 
 /** Lista (y con --si borra) SOLO lo que creó el puente falso. Todo en una transacción. */
 async function limpiar() {
@@ -99,13 +136,15 @@ async function limpiar() {
     for (const c of cargas) console.log(`  N° ${c.contador_planta ?? "—"} · ${new Date(c.created_at).toLocaleString("es-AR")}${c.dispatch_id ? " · unida a un despacho (se borra solo la carga)" : ""}`)
     console.log(`Eventos: ${eventos} (fotos del modo sombra: ${fotos}) · Alertas: ${alertas} · Versiones de recetas: ${rIds.length}`)
     if (!SI) { await cli.query("ROLLBACK"); console.log("Sin --si no se borró nada."); return }
+    const puestosRecetas = rIds.length ? (await cli.query("SELECT DISTINCT puesto_id FROM public.recetas_planta WHERE id = ANY($1::uuid[])", [rIds])).rows.map((r) => r.puesto_id) : []
     await cli.query("DELETE FROM public.alertas_carga WHERE carga_id = ANY($1::uuid[]) OR receta_planta_id::text = ANY($2::text[]) OR (detalle->>'anterior_id') = ANY($2::text[]) OR (tipo = 'humedad' AND detalle->>'falso' = 'true')", [ids, rIds])
     await cli.query("DELETE FROM public.recetas_planta WHERE id = ANY($1::uuid[])", [rIds]) // vuelve a quedar la versión anterior
     await cli.query("DELETE FROM public.cargas_eventos WHERE pedido LIKE $1 OR carga_id = ANY($2::uuid[])", [PREFIJO_FALSO + "%", ids])
     await cli.query("DELETE FROM public.cargas WHERE id = ANY($1::uuid[])", [ids]) // materiales y agua extra se van en cascada
     await cli.query("COMMIT")
     console.log("Borrado.")
-    if (rIds.length) console.log("Si quedó abierta alguna alerta «no coincide» de esas recetas, se cierra sola con la próxima lectura real.")
+    // Las versiones borradas fueron «la receta actual» mientras existieron: se vuelve a comparar con las fórmulas
+    if (puestosRecetas.length) await recomparar(puestosRecetas)
   } catch (e) {
     await cli.query("ROLLBACK").catch(() => {})
     throw e

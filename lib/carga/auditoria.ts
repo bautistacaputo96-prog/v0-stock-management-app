@@ -74,7 +74,7 @@ export type DespachoAuditoria = {
 export type FilaAuditoria = {
   despacho: DespachoAuditoria | null
   cargas: CargaAuditoria[]
-  extras: { litros: number; at: string; despues_de_terminar: boolean; usuario: string | null }[]
+  extras: { litros: number; at: string; despues_de_terminar: boolean; usuario: string | null; origen?: string | null; carga_id?: string | null }[]
   salida_gps: string | null
   union: "por id" | "por remito (Observación)" | "por camión y hora" | "por hora y m³" | "elegido en la planta" | "por el programado" | "programado, espera remito" | "por reporte de Indumix" | "a mano" | "sin despacho" | null
 }
@@ -131,9 +131,26 @@ export function banderas(f: FilaAuditoria, ahora: number, tol?: Record<Grupo, nu
   return b
 }
 
+type AguaExtraFila = { litros: number; origen?: string | null; carga_id?: string | null; despues_de_terminar?: boolean | null }
+
+/**
+ * El agua extra sin contarla dos veces (revisión del puente v4, M7): la misma agua puede estar anotada por el sistema
+ * (origen «sistema», la pulsada de /carga) y por el reporte de Indumix (`CAguaExt`, origen «indumix_reporte»). Si una
+ * carga tiene la del reporte, vale esa (la pesó Indumix) y de las otras solo queda la de después de terminar (el reporte
+ * se lee al terminar la carga). Sin `carga_id` se toma como una sola carga.
+ */
+export function aguaExtraSinDoble<T extends AguaExtraFila>(extras: T[]): T[] {
+  const conReporte = new Set(extras.filter((x) => x.origen === "indumix_reporte").map((x) => x.carga_id ?? ""))
+  return extras.filter((x) => x.origen === "indumix_reporte" || !conReporte.has(x.carga_id ?? "") || !!x.despues_de_terminar)
+}
+
+/** Litros de agua extra de una lista, sin contar dos veces la del sistema y la del reporte (`aguaExtraSinDoble`). */
+export const litrosAguaExtra = (extras: AguaExtraFila[]): number => aguaExtraSinDoble(extras).reduce((s, x) => s + Math.max(0, Number(x.litros) || 0), 0)
+
 /**
  * Agua real y A/C de una carga con los materiales del reporte (spec 2026-12-23, 9.4):
- * - agua dosificada = C del agua + agua extra (`CAguaExt` del reporte y la cargada a mano, todo en `cargas_agua_extra`);
+ * - agua dosificada = C del agua + agua extra (`CAguaExt` del reporte o la cargada a mano, en `cargas_agua_extra`; sin
+ *   contarla dos veces: `aguaExtraSinDoble`);
  * - agua de los áridos según Indumix = Σ C_árido × H/(100 + H), con la humedad de Indumix de cada árido;
  * - cemento real = C de las roscas;
  * - A/C de planta = (agua dosificada + agua de los áridos) / cemento real;
@@ -143,13 +160,13 @@ export function banderas(f: FilaAuditoria, ahora: number, tol?: Record<Grupo, nu
  */
 export function aguaDeCarga(
   materiales: Pick<MaterialAuditoria, "salida" | "grupo" | "real" | "humedad_pct">[],
-  extras: { litros: number }[],
+  extras: AguaExtraFila[],
   medida?: Partial<Record<Salida, number | null>> | null,
 ): { agua: number; extra: number; dosificada: number; aridos: number | null; cemento: number; ac_planta: number | null; ac_medida: number | null } | null {
   const ag = materiales.filter((m) => m.grupo === "agua" && m.real != null)
   if (!ag.length) return null
   const agua = ag.reduce((s, m) => s + Number(m.real), 0)
-  const extra = extras.reduce((s, x) => s + (Math.max(0, Number(x.litros) || 0)), 0)
+  const extra = litrosAguaExtra(extras)
   const dosificada = agua + extra
   const cemento = materiales.filter((m) => m.grupo === "cemento" && m.real != null).reduce((s, m) => s + Number(m.real), 0)
   const ar = materiales.filter((m) => m.grupo === "arido" && Number(m.real) > 0)
@@ -267,7 +284,7 @@ export function emparejarPorHora(
 /** Resumen del agua extra (19.5): total, camiones, después de terminar, y por fórmula, camión y plantista. */
 export function resumenAguaExtra(filas: FilaAuditoria[]) {
   const con = filas.filter((f) => f.extras.length)
-  const litros = (f: FilaAuditoria) => f.extras.reduce((s, e) => s + Number(e.litros || 0), 0)
+  const litros = (f: FilaAuditoria) => litrosAguaExtra(f.extras)
   const agrupar = (clave: (f: FilaAuditoria) => string) => {
     const m = new Map<string, number>()
     for (const f of con) m.set(clave(f), (m.get(clave(f)) || 0) + litros(f))
@@ -276,7 +293,7 @@ export function resumenAguaExtra(filas: FilaAuditoria[]) {
   return {
     total: con.reduce((s, f) => s + litros(f), 0),
     camiones: new Set(con.map((f) => f.despacho?.patente || f.cargas[0]?.patente_planta || "?")).size,
-    despues: con.reduce((s, f) => s + f.extras.filter((e) => e.despues_de_terminar).reduce((a, e) => a + Number(e.litros || 0), 0), 0),
+    despues: con.reduce((s, f) => s + aguaExtraSinDoble(f.extras).filter((e) => e.despues_de_terminar).reduce((a, e) => a + Number(e.litros || 0), 0), 0),
     porFormula: agrupar((f) => f.despacho?.formula || "—"),
     porCamion: agrupar((f) => f.despacho?.patente || f.cargas[0]?.patente_planta || "—"),
     porPlantista: agrupar((f) => f.cargas[0]?.plantista || "—"),

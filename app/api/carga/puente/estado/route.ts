@@ -55,7 +55,7 @@ export async function POST(req: Request) {
       ultimoReintento.set(x.puesto.id, ahora)
       await reintentarAuto(sb, x.puesto, ahora)
     }
-    // Humedad de Indumix contra la medida del día (campanita a Juan, una vez por día y material); nunca frena el estado
+    // Humedad de Indumix contra la medida del día (campanita a los de Carga · editar, una vez por día y material); nunca frena el estado
     const hayHumedad = c.eventos.some((e) => e.tipo === "humedad")
     if (vivo.humedad && vivo.confirmados?.humedad && (hayHumedad || ahora - (ultimaHumedad.get(x.puesto.id) ?? 0) >= HUMEDAD_CADA_MS)) {
       ultimaHumedad.set(x.puesto.id, ahora)

@@ -8,8 +8,9 @@
  * Se calcula al vuelo con los eventos de la carga (`cargas_eventos` con su `carga_id`) y el agua extra
  * (`cargas_agua_extra`): sin columnas nuevas.
  *
- * Punto de enganche para el modo sombra (otra rama): `intervencionesDeCarga(eventos, agua).manual` — una carga con
- * intervención manual no se cuenta como error del sistema.
+ * Modo sombra: `efectoEnSombra(items)` (decisión de la revisión del 23/12): suspender/reanudar y el agua extra son solo
+ * una etiqueta (la carga sigue en el %); un corte, PARAR o una balanza que se movió fuera de un ciclo sacan del % solo el
+ * campo m³ de esa carga (los m³ de Indumix pueden no ser los de la orden), no la carga entera.
  *
  * Puro: sin React, sin Supabase (se prueba con `node --test`).
  */
@@ -27,6 +28,8 @@ export type Intervencion = {
   texto: string
   /** kg o L, si se sabe */
   cantidad: number | null
+  /** cambio manual de una balanza (fuera de un ciclo: el puente no lo manda cargando) */
+  balanza?: boolean
 }
 
 const hhmm = (t: string) => new Date(t).toLocaleTimeString("es-AR", { timeZone: "America/Argentina/Buenos_Aires", hour: "2-digit", minute: "2-digit", hour12: false })
@@ -56,7 +59,7 @@ export function intervencionesDeCarga(eventos: EventoIntervencion[], agua: AguaE
       const dif = de != null && a != null ? a - de : null
       const que = String(d.texto || d.variable || "cambio")
       const momento = d.momento === "suspendida" ? " con la carga suspendida" : d.momento === "libre" ? " fuera de un ciclo" : ""
-      items.push({ que: "manual", at: e.at, texto: `${que}${momento} ${hhmm(e.at)}${de != null && a != null ? `: ${nf(de, de % 1 ? 1 : 0)} → ${nf(a, a % 1 ? 1 : 0)}` : ""}`, cantidad: dif })
+      items.push({ que: "manual", at: e.at, texto: `${que}${momento} ${hhmm(e.at)}${de != null && a != null ? `: ${nf(de, de % 1 ? 1 : 0)} → ${nf(a, a % 1 ? 1 : 0)}` : ""}`, cantidad: dif, ...(d.texto === "Balanza" ? { balanza: true } : {}) })
     }
   }
   for (const x of agua) {
@@ -65,4 +68,13 @@ export function intervencionesDeCarga(eventos: EventoIntervencion[], agua: AguaE
   }
   items.sort((a, b) => a.at.localeCompare(b.at))
   return { manual: items.length > 0, items, texto: items.map((i) => i.texto).join(" · ") }
+}
+
+/**
+ * Lo que hace el modo sombra con las intervenciones de una carga: `etiqueta` (todo lo que pasó, se muestra; la carga
+ * sigue en el %) y `sacaM3` (por qué el campo m³ queda fuera del %: corte, PARAR o balanza fuera de ciclo), o null.
+ */
+export function efectoEnSombra(items: Intervencion[]): { etiqueta: string | null; sacaM3: string | null } {
+  const m3 = items.filter((i) => i.que === "corte" || i.que === "parar" || (i.que === "manual" && i.balanza))
+  return { etiqueta: items.length ? items.map((i) => i.texto).join(" · ") : null, sacaM3: m3.length ? m3.map((i) => i.texto).join(" · ") : null }
 }

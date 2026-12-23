@@ -7,7 +7,7 @@ import { CampoMotivo, motivoValido } from "@/components/motivo"
 import { cn } from "@/lib/utils"
 import { cantidadPorM3, type Comparacion } from "@/lib/carga/receta"
 import { INFO_SALIDA, nf, type Salida } from "@/lib/carga/tipos"
-import { NOMBRE_BANDERA, aguaDeCarga, desvio, type Bandera } from "@/lib/carga/auditoria"
+import { NOMBRE_BANDERA, aguaDeCarga, desvio, aguaExtraSinDoble, litrosAguaExtra, type Bandera } from "@/lib/carga/auditoria"
 import { Btn, hhmm, hms, minTxt, mmss } from "./comun"
 import { nombreCorto } from "./planta-vivo"
 
@@ -167,11 +167,12 @@ export type FilaReporte = {
  * (spec 2026-12-23, 9.4 y 10.2): la línea del agua real y los dos A/C, y lo que se hizo a mano (`intervencion`).
  */
 export function ReporteDialog({ titulo, cabecera, filas, extras, tiempos, banderas, nota, onCerrar, pie, intervencion, humedadMedida }: {
-  titulo: string; cabecera: React.ReactNode; filas: FilaReporte[]; extras: { litros: number; at: string; despues_de_terminar: boolean; usuario: string | null }[]
+  titulo: string; cabecera: React.ReactNode; filas: FilaReporte[]; extras: { litros: number; at: string; despues_de_terminar: boolean; usuario: string | null; origen?: string | null; carga_id?: string | null }[]
   tiempos: { despachado: string | null; inicio: string | null; fin: string | null; salida: string | null }; banderas: Bandera[]; nota?: string | null; onCerrar: () => void; pie?: React.ReactNode
   intervencion?: string | null; humedadMedida?: Partial<Record<Salida, number>> | null
 }) {
-  const ex = extras.reduce((s, e) => s + Number(e.litros || 0), 0)
+  const ex = litrosAguaExtra(extras)
+  const contadas = aguaExtraSinDoble(extras)
   const ag = aguaDeCarga(filas.map((f) => ({ salida: f.salida, grupo: INFO_SALIDA[f.salida].grupo, real: f.real, humedad_pct: f.humedad_pct })), extras, humedadMedida)
   const desp = tiempos.despachado ? new Date(tiempos.despachado).getTime() : null
   const ini = tiempos.inicio ? new Date(tiempos.inicio).getTime() : null, fin = tiempos.fin ? new Date(tiempos.fin).getTime() : null, sal = tiempos.salida ? new Date(tiempos.salida).getTime() : null
@@ -218,7 +219,7 @@ export function ReporteDialog({ titulo, cabecera, filas, extras, tiempos, bander
                 })}
                 <tr>
                   <td className="border-b px-1.5 py-0.5">Agua extra</td>
-                  <td colSpan={5} className="border-b px-1.5 py-0.5 text-slate-500">{extras.map((e) => `${nf(e.litros)} L ${hhmm(e.at)}${e.despues_de_terminar ? " (después de terminar)" : ""} · ${e.usuario || "—"}`).join(" · ") || "no se agregó"}</td>
+                  <td colSpan={5} className="border-b px-1.5 py-0.5 text-slate-500">{extras.map((e) => `${nf(e.litros)} L ${hhmm(e.at)}${e.despues_de_terminar ? " (después de terminar)" : ""} · ${e.origen === "indumix_reporte" ? "reporte de Indumix" : e.usuario || "—"}${contadas.includes(e) ? "" : " (no se suma: ya está en el reporte)"}`).join(" · ") || "no se agregó"}</td>
                   <td className="border-b px-1.5 py-0.5 text-right font-medium tabular-nums">{nf(ex)} L</td>
                   <td className="border-b px-1.5 py-0.5 text-right text-[11px] text-slate-500">{ag ? `agua total ${nf(ag.dosificada)} L` : "sin agua pesada"}</td>
                 </tr>

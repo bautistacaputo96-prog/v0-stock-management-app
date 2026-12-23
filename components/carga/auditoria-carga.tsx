@@ -106,7 +106,8 @@ function Auditoria({ plants }: { plants: Planta[] }) {
     for (const h of (hum.data || []) as any[]) if (mm[h.material_id] == null && h.humidity_percent != null) mm[h.material_id] = Number(h.humidity_percent)
     setMedidaMat(mm)
     const intervencionDe = (c: any): string | null => {
-      const x = intervencionesDeCarga(eventos.filter((e) => e.carga_id === c.id && e.tipo !== "reporte"), ((ex.data || []) as any[]).filter((a) => a.carga_id === c.id).map((a) => ({ litros: Number(a.litros), at: a.at, despues_de_terminar: !!a.despues_de_terminar })))
+      // Sin el agua extra: ya tiene su bandera y su columna (M7, no duplicar «Intervención manual» con «Agua extra»)
+      const x = intervencionesDeCarga(eventos.filter((e) => e.carga_id === c.id && e.tipo !== "reporte"))
       return x.manual ? x.texto : null
     }
     const remitoReporte = (c: any): string | null => eventos.filter((e) => e.carga_id === c.id && e.tipo === "reporte").sort((a, b) => String(b.at).localeCompare(String(a.at)))[0]?.detalle?.observacion ?? null

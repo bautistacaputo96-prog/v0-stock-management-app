@@ -69,7 +69,7 @@ export function AlertasCarga({ alertas, ctx, formulas, cargas, puedeResolver, pu
               )}
               {a.detalle?.autorizadas?.length > 0 && <div className="mt-px text-[11px] text-amber-800">Autorizada solo esa carga: {a.detalle?.autorizadas.map((x: any) => `remito ${x.remito || "—"} por ${x.por} («${x.motivo}»)`).join(" · ")}</div>}
               {(a.resuelta_por || a.motivo) && <div className="mt-px text-[11px] text-slate-500"><b className="font-medium">Hecho:</b> {[a.motivo, a.resuelta_por].filter(Boolean).join(" · ")}</div>}
-              <div className="mt-px text-[11px] text-slate-500">{hhmm(a.created_at)}{a.detalle?.simulada ? " · planta simulada" : ""}</div>
+              <div className="mt-px text-[11px] text-slate-500">{hhmm(a.created_at)}{a.detalle?.simulada ? " · planta simulada" : ""}{a.detalle?.falso ? " · puente falso (prueba, se borra con --limpiar)" : ""}</div>
             </div>
             <Tag tono={a.estado === "resuelta" || a.estado === "cerrada_sola" ? "ok" : a.estado === "esperando_planta" ? "blue" : a.tipo === "humedad" ? "warn" : frena || a.tipo !== "receta_no_coincide" ? "bad" : "warn"}>{ETQ[a.estado]}</Tag>
             {a.tipo === "receta_no_coincide" && ["abierta", "esperando_planta"].includes(a.estado) && puedeResolver && <Btn tono="pri" className="h-[26px] text-xs" onClick={() => setResolver(a)}>Resolver</Btn>}
