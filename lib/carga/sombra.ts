@@ -13,7 +13,7 @@
  */
 import { mismaPatente } from "@/lib/carga/auditoria"
 import { diaAR, textoPlanta } from "@/lib/carga/indumix"
-import { controlReceta, recetaPorContenido, type AsignacionReceta, type RecetaPorContenido } from "@/lib/carga/receta"
+import { controlReceta, recetaFresca, recetaPorContenido, type AsignacionReceta, type RecetaPorContenido } from "@/lib/carga/receta"
 import { digitos, normalizarPatente, patenteParaPlanta, type FormulaSistema, type MaterialSistema, type RecetaPlanta, type SalidaMapa, type Tolerancias } from "@/lib/carga/tipos"
 
 const MIN = 60_000
@@ -147,7 +147,7 @@ export type ContextoOrden = {
   /** recetas editadas en Indumix: número y hora */
   editadas: { receta: number; at: string }[]
   /** recetas leídas de la planta (vacío con el puente v2) */
-  recetas: (Pick<RecetaPlanta, "numero" | "salidas"> & { nombre?: string | null })[]
+  recetas: (Pick<RecetaPlanta, "numero" | "salidas"> & { nombre?: string | null; primera_lectura_at?: string; ultima_lectura_at?: string })[]
   formulas: Map<string, FormulaSistema>
   salidas: SalidaMapa[]
   materiales: MaterialSistema[]
@@ -236,6 +236,7 @@ export function controlesOrden(o: {
   if (ctx.recetas.length && n != null) {
     const receta = ctx.recetas.find((r) => r.numero === n) || null
     if (!receta) c.receta_huella = "n"
+    else if (noFresca(receta, n, ctx)) c.receta_huella = cod("no_evaluable", noFresca(receta, n, ctx)!)
     else if (!formula) c.receta_huella = cod("no_evaluable", "No se encontró la fórmula")
     else {
       const ctl = controlReceta({ numero: n, receta, formula, salidas: ctx.salidas, materiales: ctx.materiales, tolerancias: ctx.tolerancias })
@@ -262,6 +263,17 @@ export function controlesOrden(o: {
   else if (t.r === "aviso") c.textos = "a"
   // GPS: se evalúa al vuelo con los viajes del GPS (veredicto)
   return c
+}
+
+/**
+ * Puente v4 (spec 2026-12-23, 16): la receta leída cuenta para `receta_huella` solo si está fresca a la hora del arranque
+ * (`recetaFresca`: leída ≤ 60 min antes y sin editar después). Si no, el motivo («no evaluable»). Sin horas de lectura
+ * (pruebas viejas), cuenta como fresca.
+ */
+function noFresca(receta: ContextoOrden["recetas"][number], n: number, ctx: ContextoOrden): string | null {
+  if (!receta.primera_lectura_at || !receta.ultima_lectura_at) return null
+  const r = recetaFresca([{ numero: n, primera_lectura_at: receta.primera_lectura_at, ultima_lectura_at: receta.ultima_lectura_at }], ctx.editadas.map((e) => ({ numero: e.receta, at: e.at })), n, new Date(ctx.inicio).toISOString())
+  return r.fresca ? null : r.motivo || "Receta sin leer hace poco"
 }
 
 const m3t = (x: number) => String(r2(x)).replace(".", ",")
@@ -576,7 +588,7 @@ export type EntradaVeredicto = {
 
 export type ResultadoCampo = { r: ResCampo; s: string | null; i: string | null; v: string | null; nota?: string; explicada?: Explicacion }
 export type ResultadoB = { r: "escribe" | "frena" | "otra" | "sin_orden"; motivos: string[]; orden: string | null; controles: Partial<Record<ClaveControl, Control>> }
-export type Grupo = "sin_datos" | "no_despacho" | "partida" | "sin_verdad" | "sin_orden" | "medida"
+export type Grupo = "sin_datos" | "no_despacho" | "partida" | "sin_verdad" | "sin_orden" | "medida" | "manual"
 export type EtiquetaOrden = "elegida" | "elegida_otra" | "cola" | "programado" | "sin_orden"
 
 export type FilaSombra = {
@@ -603,6 +615,8 @@ export type FilaSombra = {
   planta: boolean
   textos: { camion: TextosEfectivos; remito: TextosEfectivos }
   foto: FotoSombra | null
+  /** el detalle de la intervención manual (grupo «manual») */
+  manual?: string | null
 }
 
 const m3s = (x: number | null | undefined) => (x == null ? null : String(Math.round(x * 100) / 100).replace(".", ","))
@@ -769,6 +783,16 @@ export function veredictoSombra(e: EntradaVeredicto): FilaSombra {
   return base
 }
 
+/**
+ * Una carga con intervención manual o corte (Bautista, 23/12: corte de luz, ciclo interrumpido, compuertas o agua a
+ * mano) no es un error del sistema: si quedó «medida», pasa al grupo «manual», con los campos a la vista pero fuera del
+ * acierto, de «del sistema» y del criterio de la prueba.
+ */
+export function conManual(f: FilaSombra, manual: string | null | undefined): FilaSombra {
+  if (!manual || f.grupo !== "medida") return manual ? { ...f, manual } : f
+  return { ...f, grupo: "manual", motivo: `Intervención manual: ${manual}`, manual, delSistema: false, aExplicar: false }
+}
+
 /** La última explicación de una persona para un campo «a explicar» (lo demás no se toca). */
 function aplicarExplicacion(k: Campo, x: ResultadoCampo, explicaciones: Explicacion[]): ResultadoCampo {
   if (x.r !== "a_explicar") return x
@@ -802,6 +826,8 @@ export type ResumenDia = {
   partidas: number
   sinVerdad: number
   noDespacho: number
+  /** con intervención manual (fuera del %) */
+  manual: number
   acierto: Record<Campo, { ok: number; n: number; duda: number }>
   delSistema: number
   aExplicar: number
@@ -832,6 +858,7 @@ export function resumenDia(dia: string, filas: FilaSombra[]): ResumenDia {
   const r: ResumenDia = {
     dia, total: fs.length, medidas: med.length, sinOrden, sinDatos,
     partidas: fs.filter((f) => f.grupo === "partida").length, sinVerdad: fs.filter((f) => f.grupo === "sin_verdad").length, noDespacho: fs.filter((f) => f.grupo === "no_despacho").length,
+    manual: fs.filter((f) => f.grupo === "manual").length,
     acierto, delSistema: med.filter((f) => f.delSistema).length, aExplicar: med.filter((f) => f.aExplicar).length, planta: med.filter((f) => f.planta).length,
     b: { escribe: conB.filter((f) => f.b!.r === "escribe").length, frena: conB.filter((f) => f.b!.r === "frena").length, otra: conB.filter((f) => f.b!.r === "otra").length },
     seleccion: { ok: sel.filter((f) => f.seleccion.elegida).length, n: sel.length },

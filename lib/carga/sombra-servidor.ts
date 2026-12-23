@@ -15,10 +15,11 @@ import { cargarFormulas, tolerancias as toleranciasPuesto } from "@/lib/carga/da
 import { programadosDeHoy, registrarEventoSb, USUARIO_FALSO, USUARIO_PUENTE, type PuestoMin } from "@/lib/carga/emparejar-servidor"
 import { diaAR, textoPlanta, type EventoPuente } from "@/lib/carga/indumix"
 import {
-  COLA_ANTES_MS, MAX_COLA, PROGRAMADO_HASTA_MS, TARDIA_S, VERSION_SOMBRA, CAMPOS, CAUSAS,
+  COLA_ANTES_MS, MAX_COLA, PROGRAMADO_HASTA_MS, TARDIA_S, VERSION_SOMBRA, CAMPOS, CAUSAS, conManual,
   compactarFoto, criterioPrueba, esSegundaTanda, expandirFoto, fotoVigente, ordenDesdeDespacho, ordenDesdeProgramado, primerValor, recortarFoto, resumenDia, textosEfectivos, veredictoSombra, ventanaS, EDITADA_MS,
   type ContextoOrden, type Explicacion, type FilaSombra, type FotoGuardada, type FotoSombra, type OrdenSombra, type ResumenDia, type ValorTipeado, type Verdad, type ViajeGps,
 } from "@/lib/carga/sombra"
+import { intervencionesDeCarga, TIPOS_INTERVENCION } from "@/lib/carga/manual"
 import type { MaterialSistema, RecetaPlanta, SalidaMapa, UnidadPlanta, Salida } from "@/lib/carga/tipos"
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -80,7 +81,7 @@ export async function fotoSombra(sb: SB, puesto: PuestoMin, ev: EventoPuente, at
       .gte("inicio_at", new Date(inicio - 12 * HORA).toISOString()).order("inicio_at", { ascending: false }).limit(5)),
     leer(sb.from("puesto_salidas").select("salida, nombre_planta, material_id, unidad_planta, factor_a_unidad_sistema, alternativas").eq("puesto_id", puesto.id).is("vigente_hasta", null)),
     leer(sb.from("materials").select("id, name, tipo, unit").eq("plant_id", puesto.plant_id)),
-    leer(sb.from("recetas_planta_actual").select("numero, nombre, valores").eq("puesto_id", puesto.id)),
+    leer(sb.from("recetas_planta_actual").select("numero, nombre, valores, primera_lectura_at, ultima_lectura_at").eq("puesto_id", puesto.id)),
   ])
 
   // Despachos sin carga viva (la «Próxima carga» pendiente no cuenta como carga viva)
@@ -112,7 +113,7 @@ export async function fotoSombra(sb: SB, puesto: PuestoMin, ev: EventoPuente, at
   const pedidoPor = new Map((pedidos as Fila[]).map((p) => [p.id, p]))
   const capPor = new Map((mixers as Fila[]).map((m) => [m.id, num(m.capacity_m3)]))
   // Solo cuentan como leídas las recetas con algún valor (con el puente v2 no hay ninguna)
-  const recetas = (recetasF as Fila[]).map((r) => ({ numero: Number(r.numero), nombre: r.nombre ?? null, salidas: (Array.isArray(r.valores) ? r.valores : []) as RecetaPlanta["salidas"] }))
+  const recetas = (recetasF as Fila[]).map((r) => ({ numero: Number(r.numero), nombre: r.nombre ?? null, salidas: (Array.isArray(r.valores) ? r.valores : []) as RecetaPlanta["salidas"], primera_lectura_at: r.primera_lectura_at ?? undefined, ultima_lectura_at: r.ultima_lectura_at ?? undefined }))
     .filter((r) => r.salidas.some((x) => Number(x.valor) > 0))
   const asignaciones = (mapa as Fila[]).map((x) => ({ numero: Number(x.numero), formula_id: (x.formula_id as string) ?? null, tipo: (x.tipo as string) ?? null }))
   const enMapa = new Set(asignaciones.map((x) => x.formula_id).filter(Boolean))
@@ -209,7 +210,8 @@ export async function guardarSombra(sb: SB, puesto: PuestoMin, foto: FotoGuardad
 
 export type RespuestaSombra = { filas: FilaSombra[]; dias: ResumenDia[]; criterio: ReturnType<typeof criterioPrueba>; recetas_leidas: boolean }
 
-const TIPOS_EV = ["carga_nueva", "datos_carga", "fin_sospechado", "union", "revisada", "sombra", "sombra_revision"]
+// + las intervenciones manuales y cortes (puente v4): una carga con intervención no es error del sistema (`conManual`)
+const TIPOS_EV = ["carga_nueva", "datos_carga", "fin_sospechado", "union", "revisada", "sombra", "sombra_revision", ...TIPOS_INTERVENCION]
 
 /**
  * Las cargas del puesto entre `desde` y `hasta` (ms; por su hora de inicio) con su veredicto, el resumen de cada día y
@@ -227,6 +229,13 @@ export async function cargarSombra(sb: SB, puesto: PuestoMin, desde: number, has
   for (const t of enTandas(ids)) eventos.push(...await leerTodo(() => sb.from("cargas_eventos").select("carga_id, tipo, at, detalle, usuario, created_at").in("carga_id", t).in("tipo", TIPOS_EV).order("at")))
   const evDe = new Map<string, Fila[]>()
   for (const e of eventos) { if (!evDe.has(e.carga_id)) evDe.set(e.carga_id, []); evDe.get(e.carga_id)!.push(e) }
+  const agua: Fila[] = []
+  for (const t of enTandas(ids)) agua.push(...await leer<Fila[]>(sb.from("cargas_agua_extra").select("carga_id, litros, at, despues_de_terminar").in("carga_id", t)))
+  const manualDe = (id: string) => {
+    const x = intervencionesDeCarga((evDe.get(id) || []).filter((e) => (TIPOS_INTERVENCION as readonly string[]).includes(e.tipo)),
+      agua.filter((a) => a.carga_id === id).map((a) => ({ litros: Number(a.litros), at: a.at, despues_de_terminar: !!a.despues_de_terminar })))
+    return x.manual ? x.texto : null
+  }
 
   // Los despachos unidos (con sus datos de ahora) y los viajes que terminaron en ellos
   const dIds = [...new Set(cargas.map((c: Fila) => c.dispatch_id).filter(Boolean))] as string[]
@@ -298,7 +307,7 @@ export async function cargarSombra(sb: SB, puesto: PuestoMin, desde: number, has
     const explicaciones: Explicacion[] = evs.filter((e) => e.tipo === "sombra_revision" && CAMPOS.includes(e.detalle?.campo) && CAUSAS.includes(e.detalle?.causa))
       .map((e) => ({ campo: e.detalle.campo, causa: e.detalle.causa, nota: e.detalle.nota ?? null, usuario: e.usuario ?? null, at: e.at }))
     const dia = inicioC ? diaAR(inicioC) : null
-    filas.push(veredictoSombra({
+    filas.push(conManual(veredictoSombra({
       carga: {
         id: c.id, contador: num(c.contador_planta), inicio_at: c.inicio_at, fin_at: c.fin_at, m3: num(c.m3_cargados) ?? num(c.m3), receta: c.receta_numero ?? null, dispatch_id: c.dispatch_id ?? null,
         sin_despacho: c.resolucion?.modo === "sin_despacho", revisada: c.estado_auditoria === "revisada" || evs.some((e) => e.tipo === "revisada"), viaje_id: c.viaje_id ?? null, created_at: c.created_at,
@@ -308,7 +317,7 @@ export async function cargarSombra(sb: SB, puesto: PuestoMin, desde: number, has
       remito: textosEfectivos(sec(c, "observacion"), sig ? primerValor(sec(sig, "observacion")) : null, "remito"),
       verdad, personaUnio, partida, m3ConTanda: tandas.length ? tandas.reduce((s: number, x: Fila) => s + (m3Sel(x) || 0), m3Sel(c) || 0) : null, explicaciones,
       gps: dia && gpsPorDia.has(dia) ? gpsPorDia.get(dia)! : null, conGps,
-    }))
+    }), manualDe(c.id)))
   }
   // Resumen por día (todos los días del rango, aunque no tengan cargas) y el criterio
   const dias: ResumenDia[] = []

@@ -41,12 +41,12 @@ export async function POST(req: Request) {
       avisar: (nombres, aviso) => notificar(sb, nombres, aviso),
       // Recomparar con las fórmulas (abre o cierra las alertas de receta). Con el puesto real en lectura, sin
       // recalcular la cola (V9: no se toca la «Próxima carga»).
-      despues: async ({ recalcular }) => {
+      despues: async () => {
         const p = await cargarPuestoPorId(sb, x.puesto.id)
         if (!p) return
         const ctx = await contextoServidor(p)
         await sincronizarAlertasReceta(ctx, leida)
-        if (recalcular) await recalcularBloqueos(ctx)
+        await recalcularBloqueos(ctx) // en etapa A no hace nada (la guarda está adentro, mandaOrdenes)
       },
     })
     if (!r.ok) return json({ error: r.error }, r.status, origen, r.status === 429 ? { "Retry-After": "300" } : {})

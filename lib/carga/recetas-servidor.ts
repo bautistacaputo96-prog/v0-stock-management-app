@@ -21,15 +21,6 @@ type SB = { from: (t: string) => any }
 const hhmm = (t: string | null | undefined) =>
   t ? new Date(t).toLocaleTimeString("es-AR", { timeZone: "America/Argentina/Buenos_Aires", hour: "2-digit", minute: "2-digit", hour12: false }) : "?"
 
-/**
- * ¿Hay que recalcular los bloqueos de la cola después de leer recetas? No con un puesto real de Indumix en etapa
- * `lectura` (V9: el sistema no manda órdenes; recalcular podía pasar a «bloqueada» una «Próxima carga» pendiente).
- * (La rama fix/bloqueos-solo-lectura pone la misma guarda adentro de `recalcularBloqueos`; acá se protege en el punto de
- * llamada para no depender de esa rama.)
- */
-export function recalculaBloqueos(puesto: { sistema: string; etapa: string }): boolean {
-  return !(puesto.sistema === "indumix" && puesto.etapa === "lectura")
-}
 
 /** ¿Los números por salida son iguales (solo cambian nombre, nombres de salida u orden)? */
 export function mismosNumeros(a: Pick<RecetaPlanta, "salidas" | "habilitada">, b: Pick<RecetaPlanta, "salidas" | "habilitada">): boolean {
@@ -134,7 +125,7 @@ export async function procesarRecetasPuente(
     aQuien: string[]
     usuario: string
     falso: boolean
-    despues?: (r: { recalcular: boolean }) => Promise<unknown>
+    despues?: () => Promise<unknown>
   },
 ): Promise<{ ok: true; duplicado?: boolean; guardadas: number; apartadas: { numero: number; motivo: string }[]; nuevas: number; cambiadas: number[] } | { ok: false; error: string; status: number }> {
   const desde = new Date(o.ahora - 3600_000).toISOString()
@@ -180,6 +171,6 @@ export async function procesarRecetasPuente(
       })
     }
   }
-  if (o.despues && (buenas.length || apartadas.length)) await o.despues({ recalcular: recalculaBloqueos(puesto) })
+  if (o.despues && (buenas.length || apartadas.length)) await o.despues()
   return { ok: true, guardadas: buenas.length, apartadas, nuevas: r.nuevas, cambiadas: r.cambiadas }
 }

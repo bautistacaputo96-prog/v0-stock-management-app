@@ -3,7 +3,7 @@ import { registrarActividad, respuestaError, sbServicio } from "@/lib/auth/servi
 import { puedeCon } from "@/lib/permisos"
 import { diferenciasReceta, huellaReceta } from "@/lib/carga/receta"
 import { aRecetaLeida, cargarPuestoPorId } from "@/lib/carga/datos"
-import { guardarRecetasLeidas, recalculaBloqueos } from "@/lib/carga/recetas-servidor"
+import { guardarRecetasLeidas } from "@/lib/carga/recetas-servidor"
 import { contextoServidor, error, exigirCarga, hhmmAR, horaPuente, recalcularBloqueos, sincronizarAlertasReceta } from "@/lib/carga/servidor"
 import { INFO_SALIDA, SALIDAS, type RecetaPlanta, type Salida } from "@/lib/carga/tipos"
 
@@ -91,7 +91,7 @@ export async function POST(req: Request) {
 
     const ctx = await contextoServidor(puesto)
     const al = await sincronizarAlertasReceta(ctx, leida)
-    const recalculadas = recalculaBloqueos(puesto) ? await recalcularBloqueos(ctx) : 0
+    const recalculadas = await recalcularBloqueos(ctx)
     return NextResponse.json({ ok: true, nuevas, cambios, mapeo: false, alertas: al, recalculadas })
   } catch (e) {
     return respuestaError(e)
