@@ -162,13 +162,20 @@ function escribirIndice(variable, n, pedir, origen) // única función con "writ
 ### 6.2 «Reposo seguro» (función pura `reposoSeguro`, se evalúa antes de **cada** escritura)
 
 Todo tiene que dar verdadero:
-1. Indumix respondió hace < 5 s y la configuración se bajó hace < 15 min, con la llave que corresponde prendida.
+1. Indumix respondió hace < 5 s y la configuración se bajó hace **< 2 min** (revisión M3), con la llave que corresponde
+   prendida. Las edades se miden con reloj monotónico (`performance.now()`, revisión M2): una hora de la PC corrida no
+   las acorta; una edad negativa o sin dato cuenta como vieja.
 2. `Receta.Proceso` = «Fin», `@GV.PB_INICIO` = 0, el detector en `libre` (sin carga abierta).
 3. **Contador y núcleo quietos ≥ 3 min** y el último fin hace ≥ 3 min (no se cuenta el texto de Camión/Observación,
    que el plantista tipea para el próximo).
 4. Diagnóstico cerrado; un solo puente vivo (el servidor responde `instancias: n` en el estado; con > 1 en 2 min, no
    escribe).
-5. Nadie en esa pantalla (6.3).
+5. Nadie en esa pantalla (6.3). **Lista blanca de pantallas** (revisión I2): escribe solo con la pestaña de Indumix en
+   `inicio` o `cerrada`; `recetas`, `reporte`, `otra`, `desconocida` o sin dato → no escribe.
+
+`Receta.Proceso` y `@GV.PB_INICIO` se vuelven a leer **dentro del mismo turno de la escritura** (revisión M1), justo
+antes del `writeVal`. Con la planta arrancando, la **única** escritura posible es restaurar el valor original (6.4.3):
+dejar el índice como lo tenía la persona es más seguro que dejarlo movido.
 
 Entre receta y receta se vuelve a leer, **en el mismo pedido que `Receta_Editar.*`**, el núcleo (`Cont_Ciclo`, `Proceso`,
 `NaCiclo`, `PB_INICIO`, `@GV.nReceta`). Si algo cambió → **corta, restaura y espera 30 min**.
@@ -178,11 +185,11 @@ Entre receta y receta se vuelve a leer, **en el mismo pedido que `Receta_Editar.
 | Señal | Cómo se ve | Qué hace |
 |---|---|---|
 | La pestaña de Indumix está en RECETAS (para `neReceta`) o en REPORTE (para `neReporte`) | El puente se abrió desde la pestaña de Indumix (`window.opener`, mismo origen): lee su página **sin tocarla** (`pantallaIndumix()` → `inicio` / `recetas` / `reporte` / `otra` / `desconocida`). Cómo se distingue cada pantalla (dirección o título) se confirma en P1 | No escribe; «Recetas: esperando (RECETAS abierta en Indumix)». Reintenta en 5 min |
-| `desconocida` (no se puede leer la otra pestaña) | `opener` inaccesible por error | No escribe |
+| `desconocida`, `otra` o sin dato | `opener` inaccesible o una pantalla que no es INICIO | No escribe (lista blanca: solo `inicio` o `cerrada`) |
 | Pestaña de Indumix cerrada | `opener.closed` | Puede escribir (en esta PC nadie mira Indumix); ver pregunta 18.3 por otros equipos |
 | Alguien movió el índice | `neReceta`/`neReporte` distinto del último valor que dejó o vio el puente, en los últimos 10 min | No escribe por 30 min |
 | Alguien edita recetas | `Receta_Editar.*` cambió o `beReceta` = 1, en los últimos 10 min (lo ve el detector del v2) | No escribe por 30 min |
-| Cambian el índice **en medio** del barrido | Antes de cada paso, `neReceta` ≠ lo que escribió el puente | **Corta sin restaurar** (el valor nuevo es de la persona), evento `barrido_cortado` |
+| Cambian el índice **en medio** del barrido | Después de un paso, `neReceta` no es ni lo que escribió el puente ni el valor de antes | **Corta sin restaurar** (el valor nuevo es de la persona), evento `barrido_cortado`. Si todavía muestra el valor de antes, es «no se aplicó» (`no_aplicada`): reintenta y, si sigue, corta **y restaura** |
 | Entran a RECETAS en medio del barrido | `pantallaIndumix()` cambia | Corta y **restaura ya** (la persona ve la receta que tenía) |
 
 Riesgo que queda (se acepta en 18.1): alguien con RECETAS abierta **en otro equipo** y mirando sin tocar no se puede
@@ -195,18 +202,40 @@ detectar. Por eso la pregunta 18.3.
    → esperar 700 ms → leer `neReceta` + `Receta_Editar.*` + núcleo **dos veces** (300 ms entre las dos). Vale solo si
    `neReceta = n` y las dos lecturas son iguales; si no, hasta 2 reintentos y después corta. Pausa de 1 s antes de la
    siguiente.
-3. Siempre (también al cortar o por error): escribir `o`, esperar 700 ms, leer y **verificar `neReceta = o` y
-   `Receta_Editar.*` = `S0`**. Si no da → evento `indices` con `restaurado: false`, aviso en la campanita a Bautista y a
-   los de `AVISO_RECETA_EDITADA`, y el puente deja de escribir hasta recargar.
+3. Siempre (también al cortar o por error) que se haya **intentado** escribir (revisión B2: cuenta la escritura que
+   salió aunque después falle o se corte por tiempo; solo no cuenta la que el limitador no dejó salir): leer el índice;
+   si es un valor que no es `o` ni uno que escribió el puente, es de una persona y no se toca; si no, escribir `o`,
+   esperar 700 ms y **verificar con dos lecturas** (300 ms entre las dos, hasta 2 reintentos, y una segunda escritura
+   de `o` si no quedó) **`neReceta = o` y `Receta_Editar.*` = `S0`**. Si `restaurado` o `verificado` dan falso
+   (revisión B3) → evento `indices`, aviso en la campanita a los de **Carga · editar** (revisión M10: por permiso, no
+   por nombre) y el puente deja de escribir hasta recargar.
+   - Antes de cada escritura se guarda `{variable, original, escrito}` en `localStorage`
+     (`rebucret_puente_indice_movido`; revisión M4) y se borra al restaurar bien. Si el puente se cierra o se corta la
+     luz con el índice movido, al volver a abrir lo muestra («Quedó la receta N en pantalla…») y lo restaura en reposo.
+   - Cada escritura y cada GET de «Descubrir» se cortan a los **2,5 s** (`AbortController`, revisión I1); una escritura
+     cortada pudo aplicarse → se restaura como cualquier otra.
 4. Sube las recetas leídas (aunque sea un barrido cortado: las que se leyeron bien) a `/api/carga/puente/recetas` y un
    evento `indices` con `{variable, original, escritas, restaurado, verificado, cortado_por, duracion_s}`.
-5. Duración máxima 60 s; si se pasa, corta y restaura.
+5. Duración máxima **90 s** (revisión B1: con la latencia medida en la prueba, 20 recetas tardan 63–80 s); si se pasa,
+   corta y restaura.
+6. **Fuera del tic** (revisión B1): el barrido y la pasada de reportes corren entre lecturas del núcleo, por el turnero
+   (prioridad 3–4); el núcleo se sigue leyendo con prioridad 0 cada tic, el estado se sigue mandando y un corte o un
+   arranque se detecta durante el recorrido. Las lecturas del recorrido también cuentan como respuesta de Indumix.
 
 **Reportes:** el mismo protocolo que el v3 (`pasadaDeReportes`), más 6.2, 6.3 y la verificación al restaurar.
 
 **Lectura pasiva** (sin escribir, siempre prendida): cuando `neReceta` = `n` y `Receta_Editar.*` no cambió durante
 ≥ 6 s (dos lecturas iguales) y nadie la está editando, esa es la receta `n` completa: se sube con origen `editor` (una
-vez por huella). Cubre toda receta que el plantista abra, sin barrido.
+vez por huella). Cubre toda receta que el plantista abra, sin barrido. **Solo lo guardado** (revisión I4): se sube si
+los valores son los mismos que cuando se abrió esa receta (nadie tocó nada) o si se vio GUARDAR (`beReceta` = 1) con
+esos valores. Lo que el plantista está editando y todavía no guardó no se sube. Al arrancar el puente no se sabe con qué
+valores se abrió la receta: hasta ver un GUARDAR, no sube nada del editor.
+
+**«Leer las 20 recetas ahora»** (revisión I3): el pedido se prueba al tocar el botón; si la planta no está en reposo
+queda pendiente con **un solo reintento** y **vence a los 10 min**. No queda encolado para siempre (no se vuelve
+automático, decisión 1).
+
+**Descubrir** (revisión M5): solo baja `.htm`, `.html` y `.js` del propio Indumix, con el mismo corte de 2,5 s.
 
 ### 6.5 Por qué mover estos dos índices es aceptable (y qué no se sabe)
 
@@ -232,7 +261,7 @@ que una segunda pantalla de Indumix abierta.**
 |---|---|---|
 | Reposo (núcleo + extras cada 3–5 s, editor cada 3 s) | ~0,8 | ~25 |
 | Cargando (núcleo + pesos cada 1 s, humedad/alarmas cada 5 s, editor cada 3 s) | ~1,5 | ~50 |
-| Barrido de recetas (solo en reposo, ≤ 60 s) | ≤ 2 | ≤ 70 |
+| Barrido de recetas (solo en reposo, ≤ 90 s) | ≤ 2 | ≤ 70 |
 
 - **Freno por demora:** si la mediana de los últimos 10 pedidos pasa 600 ms o hay 2 tiempos de espera seguidos, se
   pausan barrido, reportes, totales y diagnóstico 5 min y el reposo pasa a 5 s. La demora (mediana y máxima) va en el
@@ -320,7 +349,9 @@ que una segunda pantalla de Indumix abierta.**
 ### 9.4 Agua real y A/C (función pura `aguaDeCarga`, en `lib/carga/auditoria.ts`)
 
 Con los materiales del reporte:
-- Agua dosificada = C agua + agua extra (`CAguaExt` y `cargas_agua_extra`).
+- Agua dosificada = C agua + agua extra (`CAguaExt` y `cargas_agua_extra`). **Sin doble conteo** (revisión M7,
+  `aguaExtraSinDoble`): si la carga tiene el `CAguaExt` del reporte, vale ese (lo pesó Indumix) y del agua cargada desde
+  el sistema solo se suma la de después de terminar. Las filas viejas sin origen se suman como antes.
 - Agua de los áridos según Indumix = Σ C_árido × H/(100 + H).
 - Cemento real = C rosca 1 + C rosca 2.
 - **A/C de planta** = (agua dosificada + agua de los áridos) / cemento real.
@@ -428,7 +459,7 @@ volver a pegar nada. Nunca dos puentes a la vez: el segundo dice «Ya hay otro p
    escrituras.
 6. **Dos lecturas distintas** tres veces → corta y restaura. **Indumix no responde** → corta, intenta restaurar,
    `restaurado: false` y deja de escribir.
-7. **Original desconocido** (0 o 25) → cero escrituras. **Configuración vieja** (> 15 min) o **llave apagada** → cero.
+7. **Original desconocido** (0 o 25) → cero escrituras. **Configuración vieja** (> 2 min) o **llave apagada** → cero.
    **`instancias: 2`** → cero.
 8. **Topes:** forzar más de 26 escrituras en un barrido → se frena y no escribe más hasta recargar.
 9. **Lectura pasiva:** editor quieto 6 s en la receta 4 → una receta subida, origen `editor`; editando (valores que
@@ -504,6 +535,10 @@ volver a pegar nada. Nunca dos puentes a la vez: el segundo dice «Ya hay otro p
 
 ## 16. Coordinación con el modo sombra (no se duplica)
 
+- **Intervenciones manuales** (reemplaza el punto 3 de «Intervenciones manuales y cortes»; revisión I6): ver ese punto.
+- **Receta fresca** (revisión I7): sin horas de lectura la receta es «no evaluable» (no fresca por defecto), y
+  `recetaFresca` se aplica también al número que sale de `recetaPorContenido` («igual a»).
+- **Puente falso** (revisión I5): `fotoSombra` ignora las versiones de recetas que subió el falso (usa la real anterior).
 - El **mapa fórmula ↔ número** (`puesto_recetas`) y su pantalla son del sombra. Esta spec solo **lee** ese mapa para la
   comparación de 10.3 y las alertas de `sincronizarAlertasReceta`.
 - El control `receta_huella` del sombra pasa de «no evaluable» a evaluable usando `recetaFresca` (9.2) con la hora del
@@ -598,8 +633,17 @@ ve movimiento (cualquier variable del núcleo, una balanza, el agua extra), cort
    `lib/carga/manual.ts` (suspensión, PARAR, corte de Indumix, cambio manual, agua extra), con el detalle (qué, cuándo,
    cuánto si se sabe). Se ve en Carga (etiqueta «Manual» en la tarjeta) y en la Auditoría (bandera «Intervención
    manual»).
-3. **Modo sombra:** el dato queda listo; una carga con intervención manual no es error del sistema. Punto de enganche:
-   `intervencionesDeCarga(eventos, agua).manual` (esta rama no toca `lib/carga/sombra*.ts`).
+3. **Modo sombra** (decisión de la revisión, reemplaza lo anterior: esta rama sí toca `lib/carga/sombra*.ts`):
+   - suspender/reanudar y el agua extra son **solo una etiqueta** «manual»: la carga sigue en el % y en «del sistema»;
+   - un **corte de Indumix, PARAR o una balanza que se movió a mano** sacan del % (y de «del sistema») **solo el campo
+     m³** de esa carga (los m³ de Indumix pueden no ser los de la orden), no la carga entera; el resultado se sigue viendo;
+   - el resumen del día muestra el acierto con todas y **sin las cargas con intervención**, para comparar;
+   - `efectoEnSombra()` de `lib/carga/manual.ts` y `conIntervencion()` de `lib/carga/sombra.ts`.
+   - **Efecto sobre las cargas ya medidas con el v2** (prueba en curso): el v2 no manda eventos de intervención, así que
+     no cambian, salvo las que tienen agua extra (del reporte o del sistema): antes quedaban en un grupo «manual» fuera
+     del %, ahora vuelven al % con la etiqueta. Puede bajar o subir el acierto de esos días; ninguna carga queda fuera.
+   En la Auditoría y en el reporte de `/carga`, la bandera «Intervención manual» **no** incluye el agua extra (ya tiene
+   su bandera «Agua extra»; revisión M7).
 4. **Descubrir variables de modo manual o de salidas** (compuertas, roscas, válvula de agua), solo leyendo: «Descubrir»
    del diagnóstico marca aparte los nombres que parecen manuales (`manual`, `compuerta`, `valvula`, `rosca`, `caudal`,
    `extra`…) y «Puente · escuchar» se corre mientras el operario aprieta los botones manuales (en la prueba con planta
@@ -607,3 +651,32 @@ ve movimiento (cualquier variable del núcleo, una balanza, el agua extra), cort
    el script).
 5. **Freno de escrituras:** `reposoSeguro` además exige todos los `PB_*` en 0 y ningún evento `manual` en los últimos
    30 min.
+
+## Revisión del 23/12/2026 (antes de instalar el v4)
+
+El v4 no se puede cambiar una vez instalado (huella): todo lo de la revisión entró antes. Resumen de lo que cambió
+respecto de las secciones de arriba (el detalle está en cada sección):
+
+| Hallazgo | Qué quedó |
+|---|---|
+| B1 | Barrido y reportes fuera del tic (6.4.6); tope del barrido 90 s |
+| B2 / B3 | Restaurar siempre que se intentó escribir, «no se aplicó» ≠ persona, doble verificación; `verificado: false` frena y avisa (6.4.3) |
+| I1 / M5 | Corte a 2,5 s de escrituras y GET de Descubrir; Descubrir solo `.htm`/`.html`/`.js` |
+| I2 / M1 / M2 / M3 | Lista blanca de pantallas, `Proceso` y `PB_INICIO` releídos en el turno, reloj monotónico, configuración < 2 min (6.2) |
+| I3 | «Leer las 20 ahora» vence a los 10 min con 1 reintento |
+| I4 | Lectura pasiva solo de lo guardado |
+| I5 | Puente falso en modo «solo avisar» contra el puesto real (abajo) |
+| I6 / I7 | Sombra: intervenciones como etiqueta, m³ fuera solo con corte/PARAR/balanza; receta sin horas = no evaluable (16) |
+| M4 | Índice movido guardado en `localStorage` y restaurado al volver a abrir |
+| M6 | «Última lectura de recetas» y alertas de humedad del falso marcadas como del falso |
+| M7 | Agua extra sin doble conteo (9.4) y sin bandera «Intervención manual» repetida |
+| M9 | La ruta de recetas no recalcula bloqueos con el puesto en lectura |
+| M10 | Avisos del puente (índice sin restaurar o sin verificar, humedad) a los usuarios con **Carga · editar** (`puedeCon`), no por nombre |
+
+**Puente falso contra el puesto real (I5):** las cargas del falso no escriben `dispatch_id` en despachos reales: dejan
+un evento `union` con `modo: "solo_aviso"` («habría unido a X»); solo se unen de verdad a despachos con
+`is_test_dispatch = true`. El falso no usa ni consume la «Próxima carga» real (anota cuál habría usado), no corre
+`sincronizarAlertasReceta` ni `recalcularBloqueos`, y sus alertas de carga sin despacho salen marcadas y sin posibles.
+`--limpiar` vuelve a comparar las recetas del puesto (`sincronizarAlertasReceta`) después de borrar las del falso; para
+eso necesita el loader de alias y la clave de servicio (lo dice el encabezado del script).
+
