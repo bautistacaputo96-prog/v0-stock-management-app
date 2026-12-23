@@ -49,6 +49,10 @@ export type CargaAuditoria = {
   programado?: boolean
   /** cuándo se creó (para saber si es de hoy cuando no tiene hora) */
   created_at?: string | null
+  /** Intervención manual o corte durante la carga (lib/carga/manual.ts; Bautista, 23/12): el detalle en una línea */
+  intervencion?: string | null
+  /** El remito que dice el reporte de Indumix (Observación), si se leyó (spec 2026-12-23, 9.3) */
+  remito_reporte?: string | null
 }
 
 export type DespachoAuditoria = {
@@ -72,15 +76,16 @@ export type FilaAuditoria = {
   cargas: CargaAuditoria[]
   extras: { litros: number; at: string; despues_de_terminar: boolean; usuario: string | null }[]
   salida_gps: string | null
-  union: "por id" | "por remito (Observación)" | "por camión y hora" | "por hora y m³" | "elegido en la planta" | "por el programado" | "programado, espera remito" | "a mano" | "sin despacho" | null
+  union: "por id" | "por remito (Observación)" | "por camión y hora" | "por hora y m³" | "elegido en la planta" | "por el programado" | "programado, espera remito" | "por reporte de Indumix" | "a mano" | "sin despacho" | null
 }
 
-export type Bandera = "sinRemito" | "sinCarga" | "difVol" | "desv" | "receta" | "aguaDist" | "aguaExtra" | "indumix" | "parada" | "simulada" | "noDespacho" | "esperaRemito"
+export type Bandera = "sinRemito" | "sinCarga" | "difVol" | "desv" | "receta" | "aguaDist" | "aguaExtra" | "indumix" | "parada" | "simulada" | "noDespacho" | "esperaRemito" | "manual" | "reporteOtro"
 
 export const NOMBRE_BANDERA: Record<Bandera, string> = {
   sinRemito: "Sin remito", sinCarga: "Sin carga", difVol: "Dif. volumen", desv: "Desviación", receta: "Receta distinta",
   aguaDist: "Agua distinta", aguaExtra: "Agua extra", indumix: "Desde Indumix", parada: "Parada", simulada: "Simulada",
   noDespacho: "No es de un despacho", esperaRemito: "Programado, espera remito",
+  manual: "Intervención manual", reporteOtro: "Reporte: otro remito",
 }
 
 /** Lo pesado fuera de la tolerancia de pesaje contra el teórico corregido (cemento 1 %, áridos 2 %, agua y aditivos 3 %). */
@@ -120,7 +125,44 @@ export function banderas(f: FilaAuditoria, ahora: number, tol?: Record<Grupo, nu
   if (cs.some((c) => c.origen === "indumix")) b.push("indumix")
   if (cs.some((c) => c.parada)) b.push("parada")
   if (cs.some((c) => c.simulada)) b.push("simulada")
+  if (cs.some((c) => c.intervencion)) b.push("manual")
+  // El reporte de Indumix dice otro remito que el despacho unido (spec 2026-12-23, 9.3)
+  if (f.despacho && cs.some((c) => c.remito_reporte && digitos(c.remito_reporte) && digitos(c.remito_reporte) !== digitos(f.despacho!.remito))) b.push("reporteOtro")
   return b
+}
+
+/**
+ * Agua real y A/C de una carga con los materiales del reporte (spec 2026-12-23, 9.4):
+ * - agua dosificada = C del agua + agua extra (`CAguaExt` del reporte y la cargada a mano, todo en `cargas_agua_extra`);
+ * - agua de los áridos según Indumix = Σ C_árido × H/(100 + H), con la humedad de Indumix de cada árido;
+ * - cemento real = C de las roscas;
+ * - A/C de planta = (agua dosificada + agua de los áridos) / cemento real;
+ * - A/C con la humedad medida (`medida`, la del acopio del día): igual con la humedad medida, solo si todos los áridos
+ *   pesados tienen medición. Es estimado (humedad medida una vez por día, sin absorción).
+ * null si no hay agua pesada (sin reporte o mapa sin confirmar).
+ */
+export function aguaDeCarga(
+  materiales: Pick<MaterialAuditoria, "salida" | "grupo" | "real" | "humedad_pct">[],
+  extras: { litros: number }[],
+  medida?: Partial<Record<Salida, number | null>> | null,
+): { agua: number; extra: number; dosificada: number; aridos: number | null; cemento: number; ac_planta: number | null; ac_medida: number | null } | null {
+  const ag = materiales.filter((m) => m.grupo === "agua" && m.real != null)
+  if (!ag.length) return null
+  const agua = ag.reduce((s, m) => s + Number(m.real), 0)
+  const extra = extras.reduce((s, x) => s + (Math.max(0, Number(x.litros) || 0)), 0)
+  const dosificada = agua + extra
+  const cemento = materiales.filter((m) => m.grupo === "cemento" && m.real != null).reduce((s, m) => s + Number(m.real), 0)
+  const ar = materiales.filter((m) => m.grupo === "arido" && Number(m.real) > 0)
+  const deAridos = (h: (m: (typeof ar)[number]) => number | null | undefined): number | null => {
+    let t = 0
+    for (const m of ar) { const x = h(m); if (x == null || !Number.isFinite(Number(x))) return null; t += Number(m.real) * Number(x) / (100 + Number(x)) }
+    return t
+  }
+  const aridos = deAridos((m) => m.humedad_pct)
+  const r2 = (x: number) => Math.round(x * 100) / 100
+  const ac = (h: number | null) => (cemento > 0 && h != null ? r2((dosificada + h) / cemento) : null)
+  const aridosMedida = medida && ar.length ? deAridos((m) => medida[m.salida]) : null
+  return { agua, extra, dosificada, aridos: aridos == null ? null : Math.round(aridos * 10) / 10, cemento, ac_planta: ac(aridos ?? (ar.length ? null : 0)), ac_medida: aridosMedida == null ? null : ac(aridosMedida) }
 }
 
 /**

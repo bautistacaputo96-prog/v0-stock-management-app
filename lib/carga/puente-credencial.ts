@@ -3,7 +3,7 @@
  *
  * - Formato: `rbp1.<id del puesto>.<43 caracteres base64url>` (32 bytes aleatorios).
  * - Se guarda en `integraciones` (tabla que solo lee el servidor): clave `carga_puente:<id del puesto>`, valor JSON
- *   {hash, creado_at, creado_por, ultimos4, lee_reportes}. Nunca el token.
+ *   {hash, creado_at, creado_por, ultimos4, lee_reportes, lee_recetas}. Nunca el token. Las dos llaves arrancan apagadas.
  * - Se compara sha256(secreto) con `timingSafeEqual`.
  *
  * Sin imports de otros archivos del proyecto (se prueba con `node --test`).
@@ -15,7 +15,7 @@ export const RE_TOKEN = new RegExp(`^rbp1\\.(${RE_UUID})\\.([A-Za-z0-9_-]{43})$`
 
 export const claveIntegracion = (puestoId: string) => `carga_puente:${puestoId}`
 
-export type CredencialGuardada = { hash: string; creado_at: string; creado_por: string; ultimos4: string; lee_reportes: boolean }
+export type CredencialGuardada = { hash: string; creado_at: string; creado_por: string; ultimos4: string; lee_reportes: boolean; lee_recetas: boolean }
 
 export const sha256 = (t: string) => createHash("sha256").update(t, "utf8").digest("hex")
 
@@ -24,7 +24,7 @@ export function generarCredencial(puestoId: string, por: string, ahora: Date = n
   if (!new RegExp(`^${RE_UUID}$`).test(puestoId)) throw new Error("Puesto inválido.")
   const secreto = randomBytes(32).toString("base64url")
   const token = `rbp1.${puestoId}.${secreto}`
-  return { token, guardado: { hash: sha256(secreto), creado_at: ahora.toISOString(), creado_por: por, ultimos4: secreto.slice(-4), lee_reportes: false } }
+  return { token, guardado: { hash: sha256(secreto), creado_at: ahora.toISOString(), creado_por: por, ultimos4: secreto.slice(-4), lee_reportes: false, lee_recetas: false } }
 }
 
 /** El token del encabezado `Authorization: Bearer …` → {puestoId, secreto}, o null si no tiene el formato exacto. */
@@ -39,10 +39,20 @@ export function leerGuardado(valor: unknown): CredencialGuardada | null {
   try {
     const x = typeof valor === "string" ? JSON.parse(valor) : valor
     if (!x || typeof x !== "object" || typeof x.hash !== "string" || !/^[a-f0-9]{64}$/.test(x.hash)) return null
-    return { hash: x.hash, creado_at: String(x.creado_at || ""), creado_por: String(x.creado_por || ""), ultimos4: String(x.ultimos4 || ""), lee_reportes: x.lee_reportes === true }
+    return { hash: x.hash, creado_at: String(x.creado_at || ""), creado_por: String(x.creado_por || ""), ultimos4: String(x.ultimos4 || ""), lee_reportes: x.lee_reportes === true, lee_recetas: x.lee_recetas === true }
   } catch {
     return null
   }
+}
+
+/** Las llaves del puente (spec 2026-12-23, V6): cada una se prende y apaga sola; las dos arrancan apagadas. */
+export const LLAVES_PUENTE = ["lee_reportes", "lee_recetas"] as const
+export type LlavePuente = (typeof LLAVES_PUENTE)[number]
+
+/** Lo guardado con UNA llave cambiada (la otra queda como estaba). */
+export function cambiarLlave(g: CredencialGuardada, llave: LlavePuente, valor: boolean): CredencialGuardada {
+  if (!LLAVES_PUENTE.includes(llave)) throw new Error("Llave desconocida.")
+  return { ...g, [llave]: valor === true }
 }
 
 /** ¿El secreto corresponde a lo guardado? Nunca tira error. */

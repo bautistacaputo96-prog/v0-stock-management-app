@@ -11,8 +11,13 @@
  */
 import { INFO_SALIDA, SALIDAS, type EstadoPlanta, type Grupo, type RecetaPlanta, type Salida } from "@/lib/carga/tipos"
 
-/** Versión del script publicado (`public/puente/indumix-v3.js`; ver `rutaScript`). Tiene que coincidir con la del archivo (lo controla una prueba). */
-export const VERSION_SCRIPT = 3
+/**
+ * Versión del script publicado (`public/puente/indumix-v4.js`; ver `rutaScript`). Tiene que coincidir con la del archivo
+ * (lo controla una prueba). El v3 no se instaló nunca (spec 2026-12-23, decisión 7); el v2 queda de respaldo.
+ */
+export const VERSION_SCRIPT = 4
+/** Versiones que se pueden elegir en «Copiar el marcador» (spec 2026-12-23, 10.5): la 4 recomendada, la 2 para volver atrás. */
+export const VERSIONES_MARCADOR = [4, 3, 2] as const
 
 /**
  * Dónde se publica cada versión del script. Desde la v3 cada versión tiene su propio archivo (`/puente/indumix-v3.js`)
@@ -91,20 +96,34 @@ export const VAR_NE_REPORTE = "Receta.neReporte"
 export const CAMPOS_REPORTE = ["HoraIni", "HoraFin", "Cliente", "Camion", "Observacion", "Receta", "RecetaT", "M3", "NCiclos", "NCarga", "CAguaExt"] as const
 
 /**
- * R = real, T = teórico, C = teórico corregido por humedad, con un índice por salida. SUPOSICIÓN: los nombres y el
- * orden de las salidas no se conocen. Mientras `confirmado` sea false, el reporte se sube SIN materiales.
+ * El mapa del reporte por salida (spec 2026-12-23, 9.3). La captura del 04/11 dice R = receta por m³, T = teórico y
+ * C = REAL (antes se suponía R = real: con eso, confirmar el mapa sin mirar guardaba el real como receta). El índice de
+ * cada salida (R1 = Tolva 1, …) es una SUPOSICIÓN hasta P4 (un reporte leído por el puente igual, campo por campo, a la
+ * pantalla REPORTE). Mientras `confirmado` sea false, el reporte se sube SIN materiales.
  */
-export const MAPA_REPORTE: { confirmado: boolean; salidas: Partial<Record<Salida, { real: string; teorico: string; corregido: string }>> } = {
-  confirmado: false,
-  salidas: Object.fromEntries(SALIDAS.map((s, i) => [s, { real: `R${i + 1}`, teorico: `T${i + 1}`, corregido: `C${i + 1}` }])) as Record<Salida, { real: string; teorico: string; corregido: string }>,
-}
+export type MapaReporte = { confirmado: boolean; salidas: Partial<Record<Salida, { receta: string; teorico: string; real: string }>> }
+const salidasMapa = () => Object.fromEntries(SALIDAS.map((s, i) => [s, { receta: `R${i + 1}`, teorico: `T${i + 1}`, real: `C${i + 1}` }])) as Record<Salida, { receta: string; teorico: string; real: string }>
+export const MAPA_REPORTE: MapaReporte = { confirmado: false, salidas: salidasMapa() }
+/** El mismo mapa, confirmado: solo para el puente falso (instancia «falso…») y las pruebas. */
+export const MAPA_REPORTE_PRUEBA: MapaReporte = { confirmado: true, salidas: salidasMapa() }
+/**
+ * P5 (spec 2026-12-23, 9.3): ¿el reporte guarda el camión y el remito que había AL TERMINAR? Hasta confirmarlo en la
+ * planta, el reporte no desune nada (el corrimiento se arregla solo con el puente falso).
+ */
+export const REPORTE_TEXTOS_CONFIRMADO = false
+/**
+ * Decisión 5 de Bautista (23/12, a explicarle mejor): cuando el reporte contradice una unión AUTOMÁTICA por texto, se
+ * desune y se re-une solo si hay un único despacho con ese remito ("desunir"); "avisar" deja la unión y solo muestra la
+ * bandera «El reporte de Indumix dice otro remito».
+ */
+export const CORRIMIENTO_REPORTE: "desunir" | "avisar" = "desunir"
 
 /** Las variables del reporte que se leen (campos fijos + R/T/C del mapa). */
-export function variablesReporte(mapa = MAPA_REPORTE): string[] {
+export function variablesReporte(mapa: MapaReporte = MAPA_REPORTE): string[] {
   const r = new Set<string>(CAMPOS_REPORTE.map((c) => PREFIJO_REPORTE + c))
   for (const s of SALIDAS) {
     const m = mapa.salidas[s]
-    if (m) for (const n of [m.real, m.teorico, m.corregido]) r.add(PREFIJO_REPORTE + n)
+    if (m) for (const n of [m.receta, m.teorico, m.real]) r.add(PREFIJO_REPORTE + n)
   }
   return [...r]
 }
@@ -174,10 +193,82 @@ export function textoCambioReceta(c: { campo: string; antes: unknown; despues: u
 /** Candidatas para el diagnóstico (7.4): SUPOSICIONES; la que no existe vuelve vacía. */
 export const CANDIDATAS_DIAGNOSTICO = [
   "@GV.Registro.NCarga", "@GV.TiempoCarga", "@GV.Registro.TiempoCarga", "@GV.EnCiclo", "@GV.EN_CICLO", "@GV.Hora", "@GV.Fecha", "@GV.Simulacion",
+  // v4 (spec 2026-12-23): lo que se lee aparte, para confirmarlo una por una con «Leer»
+  "@GV.Caudal_Agua_Extra", "Receta.Parametros.Humedad1", "@GV.I1_PE",
 ]
 
-/** Configuración que baja el puente (GET /api/carga/puente/config): solo listas PARA LEER, intervalos y la llave. */
-export function configPuente(o: { puesto: { id: string; nombre: string; etapa: string }; lee_reportes: boolean }) {
+// ───────────────────────────── Lo que lee además el v4 (spec 2026-12-23, 4 y «Intervenciones manuales») ─────────────────────────────
+
+/**
+ * Variables que lee SOLO el script v4, en pedidos aparte del núcleo (V3): si Indumix rechaza un pedido por una variable
+ * que no existe, el núcleo (VARIABLES_ESTADO, que lee también el v2 instalado) sigue igual y la culpable queda en
+ * cuarentena. Un grupo sin `confirmado` se lee y se guarda, pero NO se muestra en pantalla ni avisa.
+ * Los nombres salen de la captura del 04/11 y son SUPOSICIONES hasta confirmarlos con «Descubrir» y «Leer una lista»
+ * del diagnóstico (5.1). Sumar o corregir una variable es cambiar esta lista y publicar: no cambia el script.
+ * - humedad: H% de cada tolva que usa Indumix para pesar (Receta.Parametros.Humedad*; el sufijo, a confirmar).
+ * - pesos: real/objetivo por salida (Receta.PD_O*): todavía no se sabe cuál es cuál; la lista queda vacía hasta saberlo.
+ * - alarmas: las entradas del PLC vistas en la pantalla ALARMA. `balanza.Falla_Celda`, `Main.Falla_BAC`… no pasan
+ *   RE_VARIABLE (0.1.6): se suman cuando se conozca el nombre completo. Qué valor es «alarma», a confirmar.
+ * - consumos: totales de Indumix (Receta.ConsumoT.* / ConsumoP.*): nombres sin identificar, lista vacía.
+ * - manual: lo que delata una carga a mano (Bautista, 23/12): el agua extra; las compuertas, roscas y válvulas se suman
+ *   cuando aparezcan en «Descubrir» o «Puente · escuchar».
+ */
+export type VariablesExtra = {
+  humedad: { confirmado: boolean; salidas: Partial<Record<Salida, string>> }
+  pesos: { confirmado: boolean; salidas: Partial<Record<Salida, { real: string; objetivo: string }>>; lista: string[] }
+  alarmas: { confirmado: boolean; lista: { variable: string; texto: string; activa: string }[] }
+  consumos: { confirmado: boolean; lista: string[] }
+  manual: { confirmado: boolean; lista: { variable: string; texto: string }[] }
+}
+export const GRUPOS_EXTRA = ["humedad", "pesos", "alarmas", "consumos", "manual"] as const
+export type GrupoExtra = (typeof GRUPOS_EXTRA)[number]
+
+export const VARIABLES_EXTRA: VariablesExtra = {
+  humedad: {
+    confirmado: false,
+    salidas: { arido_1: "Receta.Parametros.Humedad1", arido_2: "Receta.Parametros.Humedad2", arido_3: "Receta.Parametros.Humedad3", arido_4: "Receta.Parametros.Humedad4" },
+  },
+  pesos: { confirmado: false, salidas: {}, lista: [] },
+  alarmas: {
+    confirmado: false,
+    lista: [
+      { variable: "@GV.I1_PE", texto: "Entrada I1_PE", activa: "1" },
+      { variable: "@GV.I8_QF", texto: "Entrada I8_QF", activa: "1" },
+      { variable: "@GV.I6_SP", texto: "Entrada I6_SP", activa: "1" },
+      { variable: "@GV.I7_OKAD", texto: "Entrada I7_OKAD", activa: "1" },
+    ],
+  },
+  consumos: { confirmado: false, lista: [] },
+  manual: { confirmado: false, lista: [{ variable: "@GV.Caudal_Agua_Extra", texto: "Agua extra" }] },
+}
+
+/** Todas las variables extra (sin repetir, con RE_VARIABLE, como mucho 60): la lista que valida el estado v2. */
+export function listaExtras(x: VariablesExtra = VARIABLES_EXTRA): string[] {
+  const out = new Set<string>()
+  for (const v of Object.values(x.humedad.salidas)) if (v) out.add(v)
+  for (const v of Object.values(x.pesos.salidas)) if (v) { out.add(v.real); out.add(v.objetivo) }
+  for (const v of x.pesos.lista) out.add(v)
+  for (const a of x.alarmas.lista) out.add(a.variable)
+  for (const v of x.consumos.lista) out.add(v)
+  for (const m of x.manual.lista) out.add(m.variable)
+  return [...out].filter((v) => RE_VARIABLE.test(v)).slice(0, 60)
+}
+
+/**
+ * Barrido automático de las 20 recetas (decisión 2 de Bautista, 23/12): 0 = solo a mano («Leer las 20 recetas ahora»
+ * en la pestaña del puente), la primera semana después de la prueba con planta parada. Después, 60 (al abrir el puente
+ * y cada 60 min en reposo). Es un cambio de esta constante y un deploy: el script lo baja de la configuración.
+ */
+export const BARRIDO_CADA_MIN = 0
+
+/**
+ * Presupuesto de pedidos a Indumix (7). El script tiene estos mismos topes fijos y solo acepta de la configuración
+ * valores MÁS conservadores (nunca más pedidos).
+ */
+export const PRESUPUESTO = { min_entre_ms: 250, max_por_ventana: 20, ventana_ms: 10_000, max_vars: 60, freno_mediana_ms: 600, freno_min: 5 } as const
+
+/** Configuración que baja el puente (GET /api/carga/puente/config): solo listas PARA LEER, intervalos y las llaves. */
+export function configPuente(o: { puesto: { id: string; nombre: string; etapa: string }; lee_reportes: boolean; lee_recetas?: boolean }) {
   const base = {
     intervalo_ms: INTERVALO_MS,
     intervalo_carga_ms: INTERVALO_CARGA_MS,
@@ -188,6 +279,13 @@ export function configPuente(o: { puesto: { id: string; nombre: string; etapa: s
     contador_sube_al: CONTADOR_SUBE_AL,
     lee_reportes: o.lee_reportes === true,
     version_script: VERSION_SCRIPT,
+    // Desde el v4 (los v2/v3 no las usan)
+    variables_extra: VARIABLES_EXTRA,
+    lee_recetas: o.lee_recetas === true,
+    recetas_directas: null as string | null,
+    reportes_directos: null as string | null,
+    barrido_cada_min: BARRIDO_CADA_MIN,
+    presupuesto: PRESUPUESTO,
   }
   return { puesto: o.puesto, ...base, config_v: huellaTexto(JSON.stringify(base)) }
 }
@@ -293,11 +391,21 @@ function valoresValidos(x: unknown, permitidas: Set<string> | null, largo: numbe
 export const TIPOS_EVENTO = [
   "carga_nueva", "carga_terminada", "visto_tarde", "fin_sospechado", "contador_reinicio", "proceso", "pb_inicio", "pb_parada",
   "reloj_reinicio", "puente_arranco", "contador_salto", "datos_carga", "suspendida", "reanudada", "receta_editada",
+  // v4 (spec 2026-12-23): sin carga propia; validación cerrada en validarDatosV4
+  "humedad", "alarma", "alarma_fin", "consumos", "indices", "barrido_cortado", "manual", "indumix_corte", "indumix_vuelve",
 ] as const
 export type TipoEvento = (typeof TIPOS_EVENTO)[number]
 export const EVENTOS_DE_CARGA: TipoEvento[] = ["carga_nueva", "carga_terminada", "visto_tarde", "fin_sospechado", "datos_carga"]
 /** Los que crean una carga (cuentan para el tope por hora) */
 export const EVENTOS_QUE_CREAN: TipoEvento[] = ["carga_nueva", "carga_terminada", "visto_tarde"]
+/**
+ * Lo que hace el operario a mano o lo que corta la carga (Bautista, 23/12): con contador, el servidor los une a la carga
+ * de ese contador (cargas_eventos.carga_id). Ver lib/carga/manual.ts.
+ */
+export const EVENTOS_INTERVENCION: TipoEvento[] = ["suspendida", "reanudada", "pb_parada", "manual", "indumix_corte", "indumix_vuelve", "alarma", "alarma_fin"]
+/** Las únicas escrituras que puede hacer el script v4 en Indumix (6.1), con su rango. Igual que ESCRITURAS del script. */
+export const ESCRITURAS_INDUMIX: Readonly<Record<string, readonly [number, number]>> = Object.freeze({ "Receta.neReceta": [1, 20] as const, "Receta.neReporte": [1, 10] as const })
+const V4_SIN_CONTADOR: TipoEvento[] = ["humedad", "indices", "barrido_cortado"]
 
 export type EventoPuente = {
   id: string
@@ -351,6 +459,77 @@ export function validarDatosReceta(d: unknown): { ok: true; datos: EventoPuente[
   return { ok: true, datos }
 }
 
+const numEn = (v: unknown, min: number, max: number) => typeof v === "number" && Number.isFinite(v) && v >= min && v <= max
+const textoCorto = (v: unknown, max = 80) => typeof v === "string" && v.length <= max
+
+/**
+ * Datos de los eventos nuevos del v4 (spec 2026-12-23, 9.1): claves conocidas y números en rango. Devuelve el mensaje
+ * del error o null si está bien.
+ */
+export function validarDatosV4(tipo: TipoEvento, d: Record<string, unknown>): string | null {
+  const ks = Object.keys(d)
+  const solo = (permitidas: string[]) => { const e = ks.find((k) => !permitidas.includes(k)); return e ? `Dato desconocido en ${tipo}: ${e.slice(0, 30)}` : null }
+  if (tipo === "humedad") {
+    const e = solo(["arido_1", "arido_2", "arido_3", "arido_4", "salida", "de", "a"])
+    if (e) return e
+    for (const k of ["arido_1", "arido_2", "arido_3", "arido_4", "de", "a"]) if (d[k] != null && !numEn(d[k], 0, 100)) return `Humedad fuera de rango: ${k}`
+    if (d.salida != null && !["arido_1", "arido_2", "arido_3", "arido_4"].includes(String(d.salida))) return "Salida de la humedad inválida."
+    return null
+  }
+  if (tipo === "alarma" || tipo === "alarma_fin") {
+    const e = solo(["variable", "texto", "valor"])
+    if (e) return e
+    if (typeof d.variable !== "string" || !RE_VARIABLE.test(d.variable)) return "Variable de la alarma inválida."
+    if (d.texto != null && !textoCorto(d.texto)) return "Texto de la alarma inválido."
+    if (d.valor != null && !textoCorto(d.valor)) return "Valor de la alarma inválido."
+    return null
+  }
+  if (tipo === "consumos") {
+    for (const k of ks) {
+      if (k === "por") { if (!["fin", "reposo"].includes(String(d.por))) return "Origen de los consumos inválido."; continue }
+      if (!/^[a-z_0-9]{1,30}$/.test(k) || (d[k] != null && !numEn(d[k], -1e9, 1e9))) return `Consumo inválido: ${k.slice(0, 30)}`
+    }
+    return null
+  }
+  if (tipo === "indices") {
+    const e = solo(["variable", "original", "escritas", "restaurado", "verificado", "cortado_por", "duracion_s", "tope", "leidas", "a_mano"])
+    if (e) return e
+    if (!Object.prototype.hasOwnProperty.call(ESCRITURAS_INDUMIX, String(d.variable))) return "Variable de la escritura inválida."
+    if (d.original != null && !numEn(d.original, 0, 100)) return "Original inválido."
+    if (!numEn(d.escritas, 0, 200)) return "Escrituras inválidas."
+    for (const k of ["restaurado", "verificado", "tope", "a_mano"]) if (d[k] != null && typeof d[k] !== "boolean") return `Dato inválido: ${k}`
+    if (d.cortado_por != null && !textoCorto(d.cortado_por, 40)) return "Motivo del corte inválido."
+    if (d.duracion_s != null && !numEn(d.duracion_s, 0, 3600)) return "Duración inválida."
+    if (d.leidas != null && !numEn(d.leidas, 0, 20)) return "Leídas inválidas."
+    return null
+  }
+  if (tipo === "barrido_cortado") {
+    const e = solo(["variable", "motivo", "en"])
+    if (e) return e
+    if (!Object.prototype.hasOwnProperty.call(ESCRITURAS_INDUMIX, String(d.variable))) return "Variable del barrido inválida."
+    if (!textoCorto(d.motivo, 40)) return "Motivo del barrido inválido."
+    if (d.en != null && !numEn(d.en, 0, 100)) return "Número del barrido inválido."
+    return null
+  }
+  if (tipo === "manual") {
+    const e = solo(["variable", "texto", "de", "a", "momento"])
+    if (e) return e
+    if (typeof d.variable !== "string" || !RE_VARIABLE.test(d.variable)) return "Variable del cambio manual inválida."
+    if (d.texto != null && !textoCorto(d.texto)) return "Texto del cambio manual inválido."
+    for (const k of ["de", "a"]) if (d[k] != null && !numEn(d[k], -1e9, 1e9)) return `Valor del cambio manual inválido: ${k}`
+    if (!["cargando", "suspendida", "libre", "desconocido"].includes(String(d.momento))) return "Momento del cambio manual inválido."
+    return null
+  }
+  if (tipo === "indumix_corte" || tipo === "indumix_vuelve") {
+    const e = solo(["duracion_s", "error"])
+    if (e) return e
+    if (d.duracion_s != null && !numEn(d.duracion_s, 0, 7 * 86400)) return "Duración del corte inválida."
+    if (d.error != null && !textoCorto(d.error)) return "Error del corte inválido."
+    return null
+  }
+  return null
+}
+
 export function validarEvento(x: unknown): { ok: true; evento: EventoPuente } | Malo {
   if (!esObjeto(x)) return malo("Evento inválido.")
   const extra = clavesExtra(x, ["id", "tipo", "at_pc", "contador", "fin_estimado", "datos"])
@@ -369,6 +548,7 @@ export function validarEvento(x: unknown): { ok: true; evento: EventoPuente } | 
     if (!r.ok) return r
     return { ok: true, evento: { id: x.id, tipo: "receta_editada", at_pc: x.at_pc as string, contador: null, fin_estimado: false, datos: r.datos } }
   }
+  if (V4_SIN_CONTADOR.includes(x.tipo as TipoEvento) && contador != null) return malo("Ese evento no lleva contador.")
   const datos: EventoPuente["datos"] = {}
   if (x.datos != null) {
     if (!esObjeto(x.datos)) return malo("Datos del evento inválidos.")
@@ -383,7 +563,19 @@ export function validarEvento(x: unknown): { ok: true; evento: EventoPuente } | 
       else return malo(`Dato del evento inválido: ${k}`)
     }
   }
+  const e4 = validarDatosV4(x.tipo as TipoEvento, datos)
+  if (e4) return malo(e4)
   return { ok: true, evento: { id: x.id, tipo: x.tipo as TipoEvento, at_pc: (x.at_pc as string) ?? null, contador, fin_estimado: x.fin_estimado === true, datos } }
+}
+
+/** Estado de las lecturas de recetas que manda el v4 (para «Puente de la planta» y la pestaña del puente). */
+export type EstadoRecetasPuente = {
+  ultimo_barrido_pc: string | null
+  resultado: string | null
+  proximo_pc: string | null
+  esperando: string | null
+  bloqueado: string | null
+  escritas_hora: number
 }
 
 export type CuerpoEstado = {
@@ -399,17 +591,28 @@ export type CuerpoEstado = {
   por_subir: number
   eventos: EventoPuente[]
   config_v: string | null
+  /** v2 (script v4): lo leído aparte del núcleo, la demora de Indumix, la cuarentena y el estado de las recetas */
+  extras?: Record<string, string>
+  latencia_ms?: { mediana: number; maxima: number } | null
+  cuarentena?: string[]
+  recetas?: EstadoRecetasPuente | null
 }
 
-/** POST /api/carga/puente/estado (6.4). `texto` ya viene cortado en el límite. */
-export function validarEstado(texto: string, variables: readonly string[] = VARIABLES_ESTADO): { ok: true; cuerpo: CuerpoEstado } | Malo {
+const CLAVES_V1 = ["v", "version", "instancia", "pc_at", "indumix_ok", "indumix_error", "valores", "actividad", "carga_abierta", "por_subir", "eventos", "config_v"]
+const CLAVES_V2 = [...CLAVES_V1, "extras", "latencia_ms", "cuarentena", "recetas"]
+
+/**
+ * POST /api/carga/puente/estado (6.4). `texto` ya viene cortado en el límite. `v: 1` (scripts v2 y v3) exactamente como
+ * antes; `v: 2` (v4) suma `extras` (validadas contra `variables_extra`), `latencia_ms`, `cuarentena` y `recetas`.
+ */
+export function validarEstado(texto: string, variables: readonly string[] = VARIABLES_ESTADO, extras: readonly string[] = listaExtras()): { ok: true; cuerpo: CuerpoEstado } | Malo {
   if (texto.length > LIMITE_ESTADO) return malo("El envío es demasiado grande.", 413)
   let x: unknown
   try { x = JSON.parse(texto) } catch { return malo("El envío no es JSON.") }
   if (!esObjeto(x)) return malo("El envío no es un objeto.")
-  const extra = clavesExtra(x, ["v", "version", "instancia", "pc_at", "indumix_ok", "indumix_error", "valores", "actividad", "carga_abierta", "por_subir", "eventos", "config_v"])
+  if (x.v !== 1 && x.v !== 2) return malo("Versión del envío desconocida.")
+  const extra = clavesExtra(x, x.v === 2 ? CLAVES_V2 : CLAVES_V1)
   if (extra.length) return malo(`Clave desconocida: ${extra[0].slice(0, 40)}`)
-  if (x.v !== 1) return malo("Versión del envío desconocida.")
   const version = entero(x.version)
   if (version == null || version < 1 || version > 1000) return malo("Versión del script inválida.")
   if (typeof x.instancia !== "string" || !RE_INSTANCIA.test(x.instancia)) return malo("Instancia inválida.")
@@ -434,13 +637,36 @@ export function validarEstado(texto: string, variables: readonly string[] = VARI
     }
   }
   if (x.config_v != null && (typeof x.config_v !== "string" || !/^[a-f0-9]{8}$/.test(x.config_v))) return malo("config_v inválido.")
-  return {
-    ok: true,
-    cuerpo: {
-      v: 1, version, instancia: x.instancia, pc_at: x.pc_at, indumix_ok: x.indumix_ok, indumix_error: (x.indumix_error as string) ?? null,
-      valores: vv.valores, actividad: x.actividad as CuerpoEstado["actividad"], carga_abierta: abierta, por_subir: porSubir, eventos, config_v: (x.config_v as string) ?? null,
-    },
+  const cuerpo: CuerpoEstado = {
+    v: x.v as number, version, instancia: x.instancia, pc_at: x.pc_at, indumix_ok: x.indumix_ok, indumix_error: (x.indumix_error as string) ?? null,
+    valores: vv.valores, actividad: x.actividad as CuerpoEstado["actividad"], carga_abierta: abierta, por_subir: porSubir, eventos, config_v: (x.config_v as string) ?? null,
   }
+  if (x.v === 2) {
+    const ex = valoresValidos(x.extras ?? {}, new Set(extras), 80, 60)
+    if (!ex.ok) return ex
+    cuerpo.extras = ex.valores
+    if (x.latencia_ms != null) {
+      const l = x.latencia_ms
+      if (!esObjeto(l) || clavesExtra(l, ["mediana", "maxima"]).length || !numEn(l.mediana, 0, 60000) || !numEn(l.maxima, 0, 60000)) return malo("latencia_ms inválida.")
+      cuerpo.latencia_ms = { mediana: Math.round(l.mediana as number), maxima: Math.round(l.maxima as number) }
+    } else cuerpo.latencia_ms = null
+    if (x.cuarentena != null) {
+      if (!Array.isArray(x.cuarentena) || x.cuarentena.length > 60 || x.cuarentena.some((v) => typeof v !== "string" || !RE_VARIABLE.test(v))) return malo("cuarentena inválida.")
+      cuerpo.cuarentena = x.cuarentena as string[]
+    } else cuerpo.cuarentena = []
+    if (x.recetas != null) {
+      const r = x.recetas
+      if (!esObjeto(r) || clavesExtra(r, ["ultimo_barrido_pc", "resultado", "proximo_pc", "esperando", "bloqueado", "escritas_hora"]).length) return malo("recetas inválido.")
+      for (const k of ["ultimo_barrido_pc", "proximo_pc"] as const) if (r[k] != null && (typeof r[k] !== "string" || !RE_ISO.test(r[k] as string))) return malo(`Hora inválida: recetas.${k}`)
+      for (const k of ["resultado", "esperando", "bloqueado"] as const) if (r[k] != null && !textoCorto(r[k], 80)) return malo(`Texto inválido: recetas.${k}`)
+      if (!numEn(r.escritas_hora ?? 0, 0, 1000)) return malo("recetas.escritas_hora inválido.")
+      cuerpo.recetas = {
+        ultimo_barrido_pc: (r.ultimo_barrido_pc as string) ?? null, resultado: (r.resultado as string) ?? null, proximo_pc: (r.proximo_pc as string) ?? null,
+        esperando: (r.esperando as string) ?? null, bloqueado: (r.bloqueado as string) ?? null, escritas_hora: Number(r.escritas_hora ?? 0),
+      }
+    } else cuerpo.recetas = null
+  }
+  return { ok: true, cuerpo }
 }
 
 export type CuerpoReporte = {
@@ -486,11 +712,15 @@ export type CuerpoDiagnostico = {
   v: number
   instancia: string
   pc_at: string
-  modo: "lista" | "grabacion" | "escuchar"
+  modo: "lista" | "grabacion" | "escuchar" | "descubrir"
   filas: { n: string; v: string; cambio_hace_s: number | null }[]
   cambios: { at_pc: string; n: string; v: string }[]
   pedidas: string[]
   nota: string | null
+  /** «Descubrir» (v4): nombres con otros prefijos, los archivos leídos y los que parecen de modo manual o de salidas */
+  otras?: string[]
+  archivos?: string[]
+  manuales?: string[]
 }
 
 /** POST /api/carga/puente/diagnostico (6.4): nombres con la expresión de 6.1, valores ≤ 200. */
@@ -499,12 +729,12 @@ export function validarDiagnostico(texto: string): { ok: true; cuerpo: CuerpoDia
   let x: unknown
   try { x = JSON.parse(texto) } catch { return malo("El envío no es JSON.") }
   if (!esObjeto(x)) return malo("El envío no es un objeto.")
-  const extra = clavesExtra(x, ["v", "instancia", "pc_at", "modo", "filas", "cambios", "pedidas", "nota"])
+  const extra = clavesExtra(x, ["v", "instancia", "pc_at", "modo", "filas", "cambios", "pedidas", "nota", ...(x.modo === "descubrir" ? ["otras", "archivos", "manuales"] : [])])
   if (extra.length) return malo(`Clave desconocida: ${extra[0].slice(0, 40)}`)
   if (x.v !== 1) return malo("Versión del envío desconocida.")
   if (typeof x.instancia !== "string" || !RE_INSTANCIA.test(x.instancia)) return malo("Instancia inválida.")
   if (typeof x.pc_at !== "string" || !RE_ISO.test(x.pc_at)) return malo("Hora inválida.")
-  if (!["lista", "grabacion", "escuchar"].includes(String(x.modo))) return malo("Modo inválido.")
+  if (!["lista", "grabacion", "escuchar", "descubrir"].includes(String(x.modo))) return malo("Modo inválido.")
   const filas: CuerpoDiagnostico["filas"] = []
   for (const f of Array.isArray(x.filas) ? x.filas.slice(0, 300) : []) {
     if (!esObjeto(f) || typeof f.n !== "string" || !RE_VARIABLE.test(f.n)) return malo("Fila inválida.")
@@ -526,7 +756,96 @@ export function validarDiagnostico(texto: string): { ok: true; cuerpo: CuerpoDia
     pedidas.push(p)
   }
   const nota = typeof x.nota === "string" ? x.nota.slice(0, 500) : null
-  return { ok: true, cuerpo: { v: 1, instancia: x.instancia, pc_at: x.pc_at, modo: x.modo as CuerpoDiagnostico["modo"], filas, cambios, pedidas, nota } }
+  const cuerpo: CuerpoDiagnostico = { v: 1, instancia: x.instancia, pc_at: x.pc_at, modo: x.modo as CuerpoDiagnostico["modo"], filas, cambios, pedidas, nota }
+  if (x.modo === "descubrir") {
+    const lista = (v: unknown, max: number, re: RegExp, que: string): string[] | Malo => {
+      if (v == null) return []
+      if (!Array.isArray(v) || v.length > max || v.some((n) => typeof n !== "string" || !re.test(n))) return malo(`${que} inválidos.`)
+      return v as string[]
+    }
+    const otras = lista(x.otras, 300, /^[A-Za-z_@][A-Za-z0-9_.\[\]]{1,80}$/, "Nombres")
+    if (!Array.isArray(otras)) return otras
+    const archivos = lista(x.archivos, 100, /^\/[A-Za-z0-9_.\-\/]{1,120}$/, "Archivos")
+    if (!Array.isArray(archivos)) return archivos
+    const manuales = lista(x.manuales, 300, /^[A-Za-z_@][A-Za-z0-9_.\[\]]{1,80}$/, "Nombres manuales")
+    if (!Array.isArray(manuales)) return manuales
+    Object.assign(cuerpo, { otras, archivos, manuales })
+  }
+  return { ok: true, cuerpo }
+}
+
+// ───────────────────────────── Recetas leídas por el puente v4 (spec 2026-12-23, 9.2) ─────────────────────────────
+
+export const LIMITE_RECETAS = 16 * 1024
+export const ORIGENES_RECETA = ["barrido", "editor", "directa"] as const
+export type OrigenReceta = (typeof ORIGENES_RECETA)[number]
+
+export type CuerpoRecetas = {
+  v: number
+  instancia: string
+  pc_at: string
+  origen: OrigenReceta
+  /** las 20 leídas en un mismo barrido (no un barrido cortado) */
+  completo: boolean
+  /** sin validar campo por campo: eso lo hace recetaDesdeCampos (una receta mala se aparta, no tumba las demás) */
+  recetas: { numero: number; campos: Record<string, unknown> }[]
+}
+
+/** POST /api/carga/puente/recetas: la forma del envío (≤ 20 recetas, números 1..20 sin repetir, 16 KB). */
+export function validarRecetas(texto: string): { ok: true; cuerpo: CuerpoRecetas } | Malo {
+  if (texto.length > LIMITE_RECETAS) return malo("El envío es demasiado grande.", 413)
+  let x: unknown
+  try { x = JSON.parse(texto) } catch { return malo("El envío no es JSON.") }
+  if (!esObjeto(x)) return malo("El envío no es un objeto.")
+  const extra = clavesExtra(x, ["v", "instancia", "pc_at", "origen", "completo", "recetas"])
+  if (extra.length) return malo(`Clave desconocida: ${extra[0].slice(0, 40)}`)
+  if (x.v !== 1) return malo("Versión del envío desconocida.")
+  if (typeof x.instancia !== "string" || !RE_INSTANCIA.test(x.instancia)) return malo("Instancia inválida.")
+  if (typeof x.pc_at !== "string" || !RE_ISO.test(x.pc_at)) return malo("Hora inválida.")
+  if (!ORIGENES_RECETA.includes(x.origen as OrigenReceta)) return malo("Origen de las recetas inválido.")
+  if (!Array.isArray(x.recetas) || !x.recetas.length || x.recetas.length > 20) return malo("Recetas inválidas (de 1 a 20).")
+  const vistos = new Set<number>()
+  const recetas: CuerpoRecetas["recetas"] = []
+  for (const r of x.recetas) {
+    if (!esObjeto(r) || clavesExtra(r, ["numero", "campos"]).length || !esObjeto(r.campos)) return malo("Receta inválida.")
+    const n = entero(r.numero)
+    if (n == null || n < 1 || n > 20 || vistos.has(n)) return malo("Número de receta inválido o repetido.")
+    vistos.add(n)
+    recetas.push({ numero: n, campos: r.campos })
+  }
+  return { ok: true, cuerpo: { v: 1, instancia: x.instancia, pc_at: x.pc_at, origen: x.origen as OrigenReceta, completo: x.completo === true, recetas } }
+}
+
+/**
+ * Los campos del editor de RECETAS (`Receta_Editar.*`, sin el prefijo) → nuestra receta: una salida por campo con
+ * salida (valor por m³ en la unidad de Indumix), el orden de los áridos de `SecArido1..4` y `habilitada` de
+ * `Habilitado`. Lista cerrada: un campo desconocido, un valor que no es número o fuera del máximo → la receta se aparta.
+ * `nombres` = lo que dice Indumix de cada salida («CP 40»), si se sabe.
+ */
+export function recetaDesdeCampos(numero: number, campos: Record<string, unknown>, nombres: Partial<Record<Salida, string>> = {}): { ok: true; receta: RecetaPlanta } | { ok: false; motivo: string } {
+  if (!Number.isInteger(numero) || numero < 1 || numero > 20) return { ok: false, motivo: "Número fuera de 1 a 20." }
+  const desconocido = Object.keys(campos).find((k) => !Object.prototype.hasOwnProperty.call(CAMPOS_RECETA, k))
+  if (desconocido) return { ok: false, motivo: `Campo desconocido: ${desconocido.slice(0, 30)}` }
+  const val: Partial<Record<CampoReceta, number>> = {}
+  for (const c of LISTA_CAMPOS_RECETA) {
+    const info = CAMPOS_RECETA[c]
+    const crudo = campos[c]
+    if (info.max == null || crudo == null || crudo === "") continue
+    const t = String(crudo).trim().toLowerCase()
+    const n = t === "true" ? 1 : t === "false" ? 0 : parseNumero(crudo)
+    if (n == null || n < 0 || n > info.max) return { ok: false, motivo: `Valor fuera de rango en ${c}.` }
+    val[c] = n
+  }
+  const nombre = campos.Nombre == null ? "" : String(campos.Nombre).trim()
+  if (nombre.length > 40) return { ok: false, motivo: "Nombre de más de 40 letras." }
+  const salidas: RecetaPlanta["salidas"] = []
+  for (const c of LISTA_CAMPOS_RECETA) {
+    const sal = CAMPOS_RECETA[c].salida
+    if (!sal) continue
+    const orden = INFO_SALIDA[sal].grupo === "arido" ? val[(`SecArido${sal.slice(-1)}`) as CampoReceta] : undefined
+    salidas.push({ salida: sal, nombre_planta: String(nombres[sal] || INFO_SALIDA[sal].nombre).slice(0, 30), valor: val[c] ?? 0, unidad: INFO_SALIDA[sal].unidad, ...(orden != null ? { orden } : {}) })
+  }
+  return { ok: true, receta: { numero, nombre, habilitada: val.Habilitado !== 0, salidas } }
 }
 
 // ───────────────────────────── Lo que se guarda en puestos_carga.vivo ─────────────────────────────
@@ -554,11 +873,44 @@ export type Vivo = {
   camion: string | null
   observacion: string | null
   valores: Record<string, string>
+  // ── Desde el script v4 (spec 2026-12-23, 8). Un puente v2/v3 no las manda. ──
+  /** lo leído aparte del núcleo, tal cual */
+  extras?: Record<string, string>
+  /** H% de cada árido que usa Indumix (de `extras`, con el mapa de VARIABLES_EXTRA) */
+  humedad?: Partial<Record<Salida, number>> | null
+  pesos?: { salida: Salida; real: number; objetivo: number }[] | null
+  alarmas?: { variable: string; texto: string }[]
+  /** grupos confirmados (los que se muestran en pantalla); con el puente falso, todos (prueba) */
+  confirmados?: Partial<Record<GrupoExtra, boolean>>
+  cuarentena?: string[]
+  latencia_ms?: { mediana: number; maxima: number } | null
+  recetas?: EstadoRecetasPuente | null
+  /** instancias distintas del puente vistas en los últimos 2 min (con > 1, el v4 no escribe) */
+  instancias?: { id: string; at: string }[]
 }
 
-export function normalizarVivo(c: CuerpoEstado, deriva: number, ahoraServidor: number): Vivo {
+/** Lo que se calcula de `extras` con el mapa de VARIABLES_EXTRA (humedad, pesos y alarmas activas). */
+export function derivadosDeExtras(extras: Record<string, string> | null | undefined, x: VariablesExtra = VARIABLES_EXTRA) {
+  const e = extras || {}
+  const humedad: Partial<Record<Salida, number>> = {}
+  for (const [s, v] of Object.entries(x.humedad.salidas) as [Salida, string][]) {
+    const n = parseNumero(e[v])
+    if (n != null && n >= 0 && n <= 100) humedad[s] = n
+  }
+  const pesos: { salida: Salida; real: number; objetivo: number }[] = []
+  for (const s of SALIDAS) {
+    const m = x.pesos.salidas[s]
+    if (!m) continue
+    const real = parseNumero(e[m.real]), objetivo = parseNumero(e[m.objetivo])
+    if (real != null || objetivo != null) pesos.push({ salida: s, real: real ?? 0, objetivo: objetivo ?? 0 })
+  }
+  const alarmas = x.alarmas.lista.filter((a) => e[a.variable] != null && String(e[a.variable]).trim() === a.activa).map((a) => ({ variable: a.variable, texto: a.texto }))
+  return { humedad: Object.keys(humedad).length ? humedad : null, pesos: pesos.length ? pesos : null, alarmas }
+}
+
+export function normalizarVivo(c: CuerpoEstado, deriva: number, ahoraServidor: number, o: { prueba?: boolean; extra?: VariablesExtra; instancias?: { id: string; at: string }[] } = {}): Vivo {
   const v = c.valores
-  return {
+  const base: Vivo = {
     version: c.version, instancia: c.instancia, indumix_ok: c.indumix_ok, indumix_error: c.indumix_error, actividad: c.actividad,
     carga_abierta: c.carga_abierta, por_subir: c.por_subir, deriva_s: Math.round(deriva / 1000), pc_at: c.pc_at, recibido_at: new Date(ahoraServidor).toISOString(),
     contador: entero(v[VAR.contador]), receta: entero(v[VAR.receta]), m3: parseNumero(v[VAR.m3]), ciclo: entero(v[VAR.ciclo]), ciclos: entero(v[VAR.ciclos]),
@@ -566,6 +918,37 @@ export function normalizarVivo(c: CuerpoEstado, deriva: number, ahoraServidor: n
     cliente: textoPlanta(v[VAR.cliente]), camion: textoPlanta(v[VAR.camion]), observacion: textoPlanta(v[VAR.observacion]),
     valores: v,
   }
+  if (o.instancias) base.instancias = o.instancias
+  if (c.v !== 2) return base
+  const x = o.extra || VARIABLES_EXTRA
+  const d = derivadosDeExtras(c.extras, x)
+  const confirmados = Object.fromEntries(GRUPOS_EXTRA.map((g) => [g, o.prueba === true || x[g].confirmado === true])) as Record<GrupoExtra, boolean>
+  return { ...base, extras: c.extras || {}, ...d, confirmados, cuarentena: c.cuarentena || [], latencia_ms: c.latencia_ms ?? null, recetas: c.recetas ?? null }
+}
+
+/** Instancias del puente vistas en los últimos 2 min (la anterior del vivo + la de ahora). Como mucho 5. */
+export function instanciasRecientes(previas: unknown, actual: string, ahora: number): { id: string; at: string }[] {
+  const l = Array.isArray(previas) ? (previas as { id?: unknown; at?: unknown }[]) : []
+  const out = new Map<string, string>()
+  for (const p of l) {
+    if (typeof p?.id !== "string" || typeof p?.at !== "string") continue
+    const t = Date.parse(p.at)
+    if (Number.isFinite(t) && ahora - t <= 120_000 && p.id !== actual) out.set(p.id, p.at)
+  }
+  out.set(actual, new Date(ahora).toISOString())
+  return [...out].slice(-5).map(([id, at]) => ({ id, at }))
+}
+
+/** H% de Indumix por árido para la pantalla: solo con el grupo `humedad` confirmado (o el puente falso). */
+export function humedadDesdeVivo(vivo: Pick<Vivo, "humedad" | "confirmados"> | null | undefined): Partial<Record<Salida, number>> | null {
+  if (!vivo || !vivo.confirmados?.humedad) return null
+  return vivo.humedad && Object.keys(vivo.humedad).length ? vivo.humedad : null
+}
+
+/** Alarmas activas de Indumix para la pantalla: solo con el grupo `alarmas` confirmado. */
+export function alarmasDesdeVivo(vivo: Pick<Vivo, "alarmas" | "confirmados"> | null | undefined): { variable: string; texto: string }[] {
+  if (!vivo || !vivo.confirmados?.alarmas) return []
+  return vivo.alarmas || []
 }
 
 // ───────────────────────────── Reporte de Indumix → nuestra forma (7.3) ─────────────────────────────
@@ -581,13 +964,13 @@ export type ReporteLeido = {
   receta_nombre: string
   m3: number | null
   ciclos: number | null
-  /** solo con el mapa confirmado */
-  lineas: { salida: Salida; real: number | null; teorico: number | null; teorico_corregido: number | null }[]
+  /** solo con el mapa confirmado: R = receta por m³, T = teórico, C = real (9.3) */
+  lineas: { salida: Salida; receta_por_m3: number | null; teorico: number | null; real: number | null }[]
   /** litros de agua extra (CAguaExt > 0, hasta 500) */
   agua_extra: number | null
 }
 
-export function reporteDesdeIndumix(crudo: Record<string, string>, mapa = MAPA_REPORTE): { ok: true; reporte: ReporteLeido } | { ok: false; motivo: string } {
+export function reporteDesdeIndumix(crudo: Record<string, string>, mapa: MapaReporte = MAPA_REPORTE): { ok: true; reporte: ReporteLeido } | { ok: false; motivo: string } {
   const g = (k: string) => crudo[PREFIJO_REPORTE + k] ?? ""
   const numero = entero(g("NCarga"))
   if (numero == null || numero <= 0) return { ok: false, motivo: "Lugar vacío (sin NCarga)." }
@@ -597,9 +980,9 @@ export function reporteDesdeIndumix(crudo: Record<string, string>, mapa = MAPA_R
     for (const s of SALIDAS) {
       const m = mapa.salidas[s]
       if (!m) continue
-      const real = parseNumero(g(m.real)), teorico = parseNumero(g(m.teorico)), corregido = parseNumero(g(m.corregido))
-      if (real == null && teorico == null && corregido == null) continue
-      lineas.push({ salida: s, real, teorico, teorico_corregido: corregido })
+      const receta = parseNumero(g(m.receta)), teorico = parseNumero(g(m.teorico)), real = parseNumero(g(m.real))
+      if (real == null && teorico == null && receta == null) continue
+      lineas.push({ salida: s, receta_por_m3: receta, teorico, real })
     }
   }
   const agua = parseNumero(g("CAguaExt"))
@@ -619,6 +1002,24 @@ export function reporteDesdeIndumix(crudo: Record<string, string>, mapa = MAPA_R
 export function textoHuellaReporte(puestoId: string, crudo: Record<string, string>): string {
   const g = (k: string) => String(crudo[PREFIJO_REPORTE + k] ?? "").trim()
   return [puestoId, g("NCarga"), g("HoraIni"), g("HoraFin"), g("M3")].join("|")
+}
+
+/**
+ * Teórico corregido por la humedad de Indumix (carga-planta.md 6.6; spec 2026-12-23, 9.3): áridos T × (1 + H/100); agua
+ * T − Σ T_árido × H/100 (en la foto: 330 − 2.082 × 3 % = 268 L); lo demás, T. `hum` = H% de cada árido (null = sin dato:
+ * ese árido no corrige ni descuenta).
+ */
+export function teoricoCorregido(salida: Salida, lineas: { salida: Salida; teorico: number | null }[], hum: Partial<Record<Salida, number | null>>): number | null {
+  const l = lineas.find((x) => x.salida === salida)
+  if (!l || l.teorico == null) return null
+  const g = INFO_SALIDA[salida].grupo
+  if (g === "arido") { const h = hum[salida]; return h == null ? l.teorico : Math.round(l.teorico * (1 + h / 100) * 1000) / 1000 }
+  if (g === "agua") {
+    let menos = 0
+    for (const x of lineas) { const h = hum[x.salida]; if (INFO_SALIDA[x.salida].grupo === "arido" && x.teorico != null && h != null) menos += x.teorico * h / 100 }
+    return Math.round((l.teorico - menos) * 1000) / 1000
+  }
+  return l.teorico
 }
 
 // ───────────────────────────── Señal del puente (14.1) ─────────────────────────────
@@ -650,11 +1051,13 @@ export function textoUltimaSenal(segundos: number): string {
 }
 
 /**
- * Adaptador para el dibujo de la planta: hoy no se conocen las variables de los pesos (VARIABLES_PESOS vacío), así que
- * devuelve null y el dibujo muestra solo el mapa de salidas. Cuando se descubran, arma los pesos real/objetivo.
+ * Adaptador para el dibujo de la planta. Con el v4 y el grupo `pesos` confirmado, los pesos real/objetivo que calcula
+ * el servidor (`vivo.pesos`); si no, las variables de VARIABLES_PESOS (vacío hoy). Sin datos devuelve null y el dibujo
+ * muestra solo el mapa de salidas.
  */
-export function pesosDesdeVivo(vivo: Pick<Vivo, "valores"> | null | undefined): { salida: Salida; real: number; objetivo: number }[] | null {
+export function pesosDesdeVivo(vivo: (Pick<Vivo, "valores"> & Partial<Pick<Vivo, "pesos" | "confirmados">>) | null | undefined): { salida: Salida; real: number; objetivo: number }[] | null {
   if (!vivo) return null
+  if (vivo.confirmados?.pesos && vivo.pesos?.length) return vivo.pesos
   const out: { salida: Salida; real: number; objetivo: number }[] = []
   for (const s of SALIDAS) {
     const v = VARIABLES_PESOS[s]

@@ -1,5 +1,5 @@
 import { sbServicio } from "@/lib/auth/servidor"
-import { derivaMs, horaCorregida, LIMITE_REPORTE, textoHuellaReporte, validarReporte } from "@/lib/carga/indumix"
+import { derivaMs, horaCorregida, LIMITE_REPORTE, MAPA_REPORTE_PRUEBA, textoHuellaReporte, validarReporte } from "@/lib/carga/indumix"
 import { huellaReporte } from "@/lib/carga/puente-credencial"
 import { errorPuente, exigirPuente, json, leerCuerpo, opciones } from "@/lib/carga/puente-servidor"
 import { procesarReporte } from "@/lib/carga/emparejar-servidor"
@@ -29,8 +29,11 @@ export async function POST(req: Request) {
     const { data: ult } = await sb.from("cargas_eventos").select("id").eq("puesto_id", x.puesto.id).eq("tipo", "reporte").gte("created_at", new Date(ahora - 3600_000).toISOString()).limit(31)
     if ((ult || []).length >= 30) return json({ error: "Demasiados reportes en la última hora." }, 429, origen, { "Retry-After": "300" })
     const deriva = derivaMs(v.cuerpo.pc_at, ahora) ?? 0
+    // El puente falso (instancia «falso…») usa el mapa de prueba, con la humedad y los textos «confirmados»
+    const falso = v.cuerpo.instancia.startsWith("falso")
     const r = await procesarReporte(sb, x.puesto, v.cuerpo, {
       huella: huellaReporte(textoHuellaReporte(x.puesto.id, v.cuerpo.crudo)), deriva, ahora, corregir: (pc) => (pc ? horaCorregida(pc, deriva, ahora) : null),
+      ...(falso ? { mapa: MAPA_REPORTE_PRUEBA, humedadConfirmada: true, textosConfirmados: true } : {}),
     })
     return json(r, 200, origen)
   } catch (e) {

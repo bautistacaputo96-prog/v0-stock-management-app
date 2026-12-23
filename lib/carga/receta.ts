@@ -366,4 +366,31 @@ export function recetaPorContenido(e: {
   const nums = candidatos.map((c) => c.numero).sort((x, y) => x - y)
   if (candidatos.length === 1) return { numero: candidatos[0].numero, igual_a: { formula_id: candidatos[0].formula_id, code: candidatos[0].code }, candidatos: nums, motivo: "una" }
   return { numero: null, igual_a: null, candidatos: nums, motivo: candidatos.length ? "varias" : "ninguna" }
+
+/**
+ * Frescura de una receta leída de Indumix (spec 2026-12-23, 9.2), para el control de receta y el modo sombra: la versión
+ * del número `numero` vigente en `at` (la última que se leyó por primera vez antes o en `at`) es **fresca** si se leyó
+ * ≤ 60 min antes de `at` (o se volvió a leer igual después de `at`) y no hubo un `receta_editada` de ese número entre
+ * su última lectura y `at`. Si no, «no evaluable». Pura.
+ */
+export function recetaFresca<R extends { numero: number; primera_lectura_at: string; ultima_lectura_at: string }>(
+  versiones: R[],
+  editadas: { numero: number | null; at: string }[],
+  numero: number,
+  at: string,
+  maxMin = 60,
+): { receta: R | null; fresca: boolean; motivo: string | null } {
+  const t = Date.parse(at)
+  if (!Number.isFinite(t)) return { receta: null, fresca: false, motivo: "Sin hora." }
+  const v = versiones
+    .filter((x) => x.numero === numero && Date.parse(x.primera_lectura_at) <= t)
+    .sort((a, b) => Date.parse(b.primera_lectura_at) - Date.parse(a.primera_lectura_at))[0] || null
+  if (!v) return { receta: null, fresca: false, motivo: `La receta ${numero} no se leyó antes de esa hora.` }
+  const ult = Date.parse(v.ultima_lectura_at)
+  const confirmadaDespues = ult >= t
+  const desde = confirmadaDespues ? Date.parse(v.primera_lectura_at) : ult
+  if (!confirmadaDespues && t - ult > maxMin * 60_000) return { receta: v, fresca: false, motivo: `Última lectura hace más de ${maxMin} min.` }
+  const editada = editadas.some((e) => e.numero === numero && Date.parse(e.at) > desde && Date.parse(e.at) <= t)
+  if (editada) return { receta: v, fresca: false, motivo: "La editaron después de leerla." }
+  return { receta: v, fresca: true, motivo: null }
 }

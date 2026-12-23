@@ -14,10 +14,13 @@
  */
 import { desvio, emparejar, emparejarPorHora, type Candidato } from "@/lib/carga/auditoria"
 import { PEDIDO_ANTES_MS, UNION, avisoProgramado, camposDeDespacho, esDeHoy, m3Pendiente, programadoElegible, programadosParaElegir, proximaVencida, rangoDiaAR, SIN_DESPACHO, unirPorPedido, type ProgramadoLista } from "@/lib/carga/asignar"
-import { CAMPOS_RECETA, EVENTOS_DE_CARGA, EVENTOS_QUE_CREAN, diaAR, horaCorregida, reporteDesdeIndumix, textoCambioReceta, textoPlanta, type CambioReceta, type CuerpoReporte, type EventoPuente } from "@/lib/carga/indumix"
+import {
+  CAMPOS_RECETA, CORRIMIENTO_REPORTE, EVENTOS_DE_CARGA, EVENTOS_INTERVENCION, EVENTOS_QUE_CREAN, MAPA_REPORTE, REPORTE_TEXTOS_CONFIRMADO, VARIABLES_EXTRA, diaAR, horaCorregida,
+  reporteDesdeIndumix, teoricoCorregido, textoCambioReceta, textoPlanta, type CambioReceta, type CuerpoReporte, type EventoPuente, type MapaReporte,
+} from "@/lib/carga/indumix"
 import { notificar, type ResultadoNotificar } from "@/lib/avisos-servidor"
 import { horaEstimada, segundosPlc } from "@/lib/carga/reloj"
-import { SALIDAS, grupoDeSalida, normalizarPatente, type ReportePlanta, type Salida } from "@/lib/carga/tipos"
+import { ARIDOS, SALIDAS, digitos, grupoDeSalida, normalizarPatente, type ReportePlanta, type Salida } from "@/lib/carga/tipos"
 import { guardarSombra, pedidoSombra, sacarFoto } from "@/lib/carga/sombra-servidor"
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -39,6 +42,12 @@ export const PREFIJO_FALSO = "falso-"
 export const TOPE_CARGAS_HORA = 30
 /** A quién le llega el aviso en el sistema (campanita) cuando alguien cambia una receta en Indumix (17/12). */
 export const AVISO_RECETA_EDITADA = ["Juan Oreguy", "Felipe Calvo"]
+/** Campanita cuando la humedad de Indumix difiere de la medida del día (decisión 4 de Bautista, 23/12): Juan. */
+export const AVISO_HUMEDAD = ["Juan Oreguy"]
+/** Campanita cuando el puente no pudo dejar un índice de Indumix como estaba (spec 2026-12-23, 6.4.3). */
+export const AVISO_INDICE_NO_RESTAURADO = ["Bautista Caputo", ...AVISO_RECETA_EDITADA]
+/** Diferencia de humedad (puntos) desde la que se avisa (carga-planta.md 6.6). */
+export const HUMEDAD_AVISO_PUNTOS = 1.5
 const NO_VIVAS = ["cancelada", "anulada"]
 const esChoqueDespacho = (e: { code?: string; message?: string } | null | undefined) => !!e && e.code === "23505" && /cargas_despacho_principal_key/.test(e.message || "")
 const esDuplicado = (e: { code?: string } | null | undefined) => !!e && e.code === "23505"
@@ -534,6 +543,7 @@ export async function procesarEventosEstado(sb: SB, puesto: PuestoMin, eventos: 
     const nuevo = await registrarEventoSb(sb, { carga_id: null, puesto_id: puesto.id, tipo: ev.tipo, at: at || new Date(o.ahora).toISOString(), detalle, usuario, pedido })
     if (!nuevo) { resultado[ev.id] = "duplicado"; continue }
     if (ev.tipo === "receta_editada" && !falso) await avisarRecetaEditada(sb, puesto, ev, at || new Date(o.ahora).toISOString())
+    if (!deCarga) await despuesDeEventoV4(sb, puesto, ev, pedido, at, { ahora: o.ahora, falso })
     if (deCarga) {
       let r: Awaited<ReturnType<typeof procesarEventoCarga>>
       try {
@@ -587,16 +597,154 @@ export async function avisarRecetaEditada(sb: SB, puesto: PuestoMin, ev: EventoP
   }
 }
 
+// ───────────────────────────── Eventos del v4 (spec 2026-12-23) ─────────────────────────────
+
+/**
+ * Lo que se hace con un evento del v4 que no es de carga, después de grabarlo (nunca frena el estado: si falla, se
+ * anota en el log y sigue):
+ * - intervenciones (suspendida, reanudada, PARAR, manual, corte de Indumix, alarmas) con contador → se unen a la carga
+ *   de ese contador (`carga_id`), para marcarla «con intervención manual» (lib/carga/manual.ts);
+ * - `indices` con `restaurado: false` → campanita a Bautista y a los de AVISO_RECETA_EDITADA (6.4.3).
+ */
+export async function despuesDeEventoV4(sb: SB, puesto: PuestoMin, ev: EventoPuente, pedido: string, at: string | null, o: { ahora: number; falso: boolean }) {
+  try {
+    if (EVENTOS_INTERVENCION.includes(ev.tipo) && ev.contador != null && ev.contador > 0) {
+      const c = await cargaPorContador(sb, puesto.id, ev.contador, o.ahora, { cerca: at })
+      if (c) await sb.from("cargas_eventos").update({ carga_id: c.id }).eq("pedido", pedido)
+    }
+    if (ev.tipo === "indices" && ev.datos?.restaurado === false && !o.falso) {
+      const d = ev.datos
+      const que = d.variable === "Receta.neReceta" ? "la receta abierta en RECETAS" : "el lugar del REPORTE"
+      await notificar(sb, AVISO_INDICE_NO_RESTAURADO, {
+        tipo: "puente_indice",
+        titulo: "El puente no pudo dejar Indumix como estaba",
+        texto: `Movió ${que} (${String(d.variable)}) y no pudo volver al ${d.original ?? "?"}. Dejó de escribir hasta que recarguen la pestaña del puente. Mirá la pantalla de Indumix en la PC de la planta.`,
+        link: "/carga?pestana=recetas",
+        datos: { puesto_id: puesto.id, evento: ev.id, at },
+      })
+    }
+  } catch (e) {
+    console.warn("[carga] evento del puente v4:", (e as Error)?.message || e)
+  }
+}
+
+/**
+ * Humedad de Indumix contra la medida del acopio del día (spec 2026-12-23, 10.1; decisión 4): por cada árido con
+ * material, si difiere más de 1,5 puntos, UNA alerta `humedad` por día y material (con la campanita a Juan). No frena
+ * nada. La marca de «ya avisado» es un evento con pedido único (`hum:<puesto>:<día>:<material>`), sin tabla nueva.
+ * Nunca tira error. Devuelve cuántas alertas abrió.
+ */
+export async function revisarHumedad(sb: SB, puesto: PuestoMin, humedad: Partial<Record<Salida, number>>, ahora: number, o: { falso?: boolean } = {}): Promise<number> {
+  try {
+    const dia = diaAR(ahora)
+    const { data: sal } = await sb.from("puesto_salidas").select("salida, material_id").eq("puesto_id", puesto.id).is("vigente_hasta", null)
+    const aridos = ((sal || []) as Fila[]).filter((x) => ARIDOS.includes(x.salida) && x.material_id && humedad[x.salida as Salida] != null)
+    if (!aridos.length) return 0
+    const ids = [...new Set(aridos.map((x) => x.material_id as string))]
+    const [{ data: med }, { data: mats }] = await Promise.all([
+      sb.from("daily_stockpile_humidity").select("material_id, humidity_percent, created_at").eq("plant_id", puesto.plant_id).eq("reading_date", dia).in("material_id", ids),
+      sb.from("materials").select("id, name").in("id", ids),
+    ])
+    let n = 0
+    for (const a of aridos) {
+      const m = ((med || []) as Fila[]).find((x) => x.material_id === a.material_id)
+      const medida = m ? num(m.humidity_percent) : null
+      const ind = humedad[a.salida as Salida]!
+      if (medida == null || Math.abs(ind - medida) <= HUMEDAD_AVISO_PUNTOS + 1e-9) continue
+      const nombre = ((mats || []) as Fila[]).find((x) => x.id === a.material_id)?.name || "Árido"
+      const pedido = `${o.falso ? PREFIJO_FALSO : ""}hum:${puesto.id}:${dia}:${a.material_id}`
+      const detalle = { salida: a.salida, material_id: a.material_id, indumix: ind, medida, medida_at: m.created_at ?? null, dia, ...(o.falso ? { falso: true } : {}) }
+      const nuevo = await registrarEventoSb(sb, { carga_id: null, puesto_id: puesto.id, tipo: "humedad_aviso", at: new Date(ahora).toISOString(), detalle, usuario: o.falso ? USUARIO_FALSO : USUARIO_PUENTE, pedido })
+      if (!nuevo) continue
+      const fmt = (x: number) => x.toLocaleString("es-AR", { maximumFractionDigits: 1 })
+      const titulo = `Humedad ${nombre}: Indumix ${fmt(ind)} % · medida hoy ${fmt(medida)} %${m.created_at ? ` (${hhmmAR(m.created_at)})` : ""}`
+      await sb.from("alertas_carga").insert({ puesto_id: puesto.id, tipo: "humedad", titulo, detalle: { ...detalle, motivo: `Difiere ${fmt(Math.abs(ind - medida))} puntos. No frena: Indumix pesa con la humedad que tipea el plantista.` } })
+      if (!o.falso) await notificar(sb, AVISO_HUMEDAD, { tipo: "humedad", titulo, texto: `Difiere ${fmt(Math.abs(ind - medida))} puntos. Revisá la humedad cargada en Indumix. No frena la carga.`, link: "/carga", datos: { puesto_id: puesto.id, ...detalle } })
+      n++
+    }
+    return n
+  } catch (e) {
+    console.warn("[carga] no se pudo revisar la humedad:", (e as Error)?.message || e)
+    return 0
+  }
+}
+
+/**
+ * La humedad de Indumix con la que pesó una carga (9.3): la del `carga_nueva` del v4 (`h_arido_1..4`); si no está, la
+ * del último evento `humedad` antes del inicio. `cambio` = hubo un evento `humedad` durante la carga.
+ */
+export async function humedadDeCarga(sb: SB, puestoId: string, carga: Fila): Promise<{ hum: Partial<Record<Salida, number>>; cambio: boolean }> {
+  const hum: Partial<Record<Salida, number>> = {}
+  const tomar = (d: Fila, pref: string) => { for (const s of ARIDOS) { const v = num(d?.[`${pref}${s}`]); if (v != null && v >= 0 && v <= 100) hum[s] = v } }
+  const { data: cn } = await sb.from("cargas_eventos").select("detalle").eq("carga_id", carga.id).eq("tipo", "carga_nueva").limit(1)
+  if (cn?.[0]?.detalle) tomar(cn[0].detalle, "h_")
+  const ini = carga.inicio_at || null
+  if (!Object.keys(hum).length && ini) {
+    const { data: h } = await sb.from("cargas_eventos").select("detalle, at").eq("puesto_id", puestoId).eq("tipo", "humedad").lte("at", ini).order("at", { ascending: false }).limit(1)
+    if (h?.[0]?.detalle) tomar(h[0].detalle, "")
+  }
+  let cambio = false
+  if (ini && carga.fin_at) {
+    const { data: d } = await sb.from("cargas_eventos").select("id").eq("puesto_id", puestoId).eq("tipo", "humedad").gte("at", ini).lte("at", carga.fin_at).limit(1)
+    cambio = !!d?.length
+  }
+  return { hum, cambio }
+}
+
+/**
+ * Corrimiento (9.3, V8; decisión 5): la carga quedó unida AUTOMÁTICAMENTE por texto («por remito (Observación)» o «por
+ * camión y hora») y el remito del reporte tiene otros dígitos. Con CORRIMIENTO_REPORTE "desunir": se desune (evento
+ * `union` por: reporte) y se re-une solo si hay UN único despacho libre con ese remito («por reporte de Indumix»); si
+ * no, queda sin despacho con su alerta («¿Qué camión es?»). Lo que unió una persona o la «Próxima carga» no se toca
+ * (la auditoría muestra la bandera). null = no hizo nada.
+ */
+export async function corregirUnionConReporte(sb: SB, puesto: PuestoMin, carga: Fila, rep: { numero: number; observacion: string | null }, ahora: number, modo: "desunir" | "avisar" = CORRIMIENTO_REPORTE): Promise<{ accion: "reunida" | "desunida" | "avisar"; union: string | null } | null> {
+  const obs = digitos(textoPlanta(rep.observacion))
+  if (!obs || !carga?.dispatch_id || digitos(carga.remito) === obs) return null
+  if (!["por remito (Observación)", "por camión y hora"].includes(String(carga.union_remito || ""))) return null
+  if (await tocadaPorPersona(sb, carga.id)) return null
+  if (modo === "avisar") return { accion: "avisar", union: carga.union_remito }
+  const fin = carga.fin_at ? Date.parse(carga.fin_at) : Date.parse(carga.created_at || new Date(ahora).toISOString())
+  const libres = await candidatos(sb, puesto, fin - 2 * HORA, fin + 60 * MIN, carga.id)
+  const con = libres.filter((d) => d.id !== carga.dispatch_id && digitos(d.remito) === obs)
+  const at = new Date(ahora).toISOString()
+  await sb.from("cargas").update({ ...SIN_DESPACHO, union_remito: null }).eq("id", carga.id)
+  await registrarEventoSb(sb, { carga_id: carga.id, puesto_id: puesto.id, tipo: "union", at, detalle: { modo: "desunir", por: "reporte", de: carga.dispatch_id, remito_antes: carga.remito ?? null, remito_reporte: obs }, usuario: USUARIO_PUENTE })
+  if (con.length === 1) {
+    const d = con[0]
+    const { data: act, error } = await sb.from("cargas").update({ ...camposDeDespacho(d), union_remito: UNION.reporte }).eq("id", carga.id).is("dispatch_id", null).select("id")
+    if (error && !esChoqueDespacho(error)) throw error
+    if (!error && act?.length) {
+      await registrarEventoSb(sb, { carga_id: carga.id, puesto_id: puesto.id, tipo: "union", at, detalle: { modo: "automatico", union: UNION.reporte, a: d.id, remito: d.remito }, usuario: USUARIO_PUENTE })
+      await cerrarAlertas(sb, carga.id, `Unida ${UNION.reporte}`)
+      return { accion: "reunida", union: UNION.reporte }
+    }
+  }
+  const posibles = con.slice(0, 5).map((d) => ({ id: d.id, remito: `${d.remito_tipo || ""} ${d.remito || ""}`.trim(), patente: d.mixers?.license_plate || null, hora: hhmmAR(d.created_at), m3: num(d.quantity_m3) }))
+  const detalle = { m3: num(carga.m3), hora: carga.fin_at ? hhmmAR(carga.fin_at) : null, receta: carga.receta_numero ?? null, posibles, nota: `El reporte de Indumix dice el remito ${obs} y estaba unida al ${carga.remito || "?"}: se deshizo la unión.` }
+  const { data: ab } = await sb.from("alertas_carga").select("id").eq("carga_id", carga.id).eq("tipo", "carga_desde_indumix").order("created_at", { ascending: false }).limit(1)
+  if (ab?.length) await sb.from("alertas_carga").update({ estado: "abierta", resuelta_at: null, resuelta_por: null, motivo: null, detalle, updated_at: at }).eq("id", ab[0].id)
+  else await sb.from("alertas_carga").insert({ puesto_id: puesto.id, tipo: "carga_desde_indumix", carga_id: carga.id, receta_numero: carga.receta_numero ?? null, titulo: `Carga de Indumix sin despacho (N° ${carga.contador_planta ?? rep.numero})`, detalle })
+  return { accion: "desunida", union: null }
+}
+
 // ───────────────────────────── 9.3 · Reporte ─────────────────────────────
 
 /**
  * Un reporte de Indumix (con la llave `lee_reportes`). Completa la carga del mismo contador (sin cambiar su despacho)
  * o la crea con la hora estimada. Idempotente por `pedido = 'rep:' + huella`.
+ * Desde el v4 (spec 2026-12-23, 9.3): con el mapa confirmado, por salida R = receta por m³, T = teórico, C = real, la
+ * humedad de Indumix al arrancar (áridos) y el teórico corregido CALCULADO; los textos del reporte quedan en el evento
+ * `reporte`; y el corrimiento de una unión automática se corrige con el remito del reporte (P5 confirmado).
+ * `mapa`, `humedadConfirmada` y `textosConfirmados`: para el puente falso y las pruebas (por defecto, los de la planta).
  */
-export async function procesarReporte(sb: SB, puesto: PuestoMin, cuerpo: CuerpoReporte, o: { huella: string; deriva: number; ahora: number; corregir: (pc: string | null) => string | null }) {
+export async function procesarReporte(sb: SB, puesto: PuestoMin, cuerpo: CuerpoReporte, o: {
+  huella: string; deriva: number; ahora: number; corregir: (pc: string | null) => string | null
+  mapa?: MapaReporte; humedadConfirmada?: boolean; textosConfirmados?: boolean
+}) {
   const pedido = `rep:${o.huella}`
   if (await yaProcesadoSb(sb, pedido)) return { ok: true, duplicado: true }
-  const r = reporteDesdeIndumix(cuerpo.crudo)
+  const r = reporteDesdeIndumix(cuerpo.crudo, o.mapa ?? MAPA_REPORTE)
   if (!r.ok) return { ok: true, descartado: r.motivo }
   const rep = r.reporte
   // Horas: lo visto en vivo (corregido) manda; si no, HoraFin pasada a hora real con una referencia del mismo día
@@ -646,11 +794,19 @@ export async function procesarReporte(sb: SB, puesto: PuestoMin, cuerpo: CuerpoR
     carga = ins
   }
   // Materiales (solo con el mapa confirmado) y agua extra
+  let humedadCambio = false
   if (rep.lineas.length) {
     const { data: sal } = await sb.from("puesto_salidas").select("salida, material_id, unidad_planta").eq("puesto_id", puesto.id).is("vigente_hasta", null)
+    // La humedad de Indumix al arrancar (solo con el grupo humedad confirmado: si no, sin humedad ni corrección)
+    const h = (o.humedadConfirmada ?? VARIABLES_EXTRA.humedad.confirmado) ? await humedadDeCarga(sb, puesto.id, carga) : { hum: {}, cambio: false }
+    humedadCambio = h.cambio
     const filas = rep.lineas.map((l) => {
       const s = ((sal || []) as Fila[]).find((x) => x.salida === l.salida)
-      return { carga_id: carga.id, ciclo: 0, salida: l.salida, material_id: s?.material_id ?? null, teorico: l.teorico, teorico_corregido: l.teorico_corregido, real: l.real, extra: 0, unidad: s?.unidad_planta ?? null }
+      return {
+        carga_id: carga.id, ciclo: 0, salida: l.salida, material_id: s?.material_id ?? null, receta_por_m3: l.receta_por_m3, teorico: l.teorico,
+        humedad_pct: grupoDeSalida(l.salida) === "arido" ? h.hum[l.salida] ?? null : null, teorico_corregido: teoricoCorregido(l.salida, rep.lineas, h.hum), real: l.real, extra: 0,
+        unidad: s?.unidad_planta ?? null,
+      }
     })
     await sb.from("cargas_materiales").upsert(filas, { onConflict: "carga_id,ciclo,salida" })
     const tol = (puesto.tolerancias as { pesaje?: Record<string, number> } | undefined)?.pesaje
@@ -661,9 +817,19 @@ export async function procesarReporte(sb: SB, puesto: PuestoMin, cuerpo: CuerpoR
     const { error } = await sb.from("cargas_agua_extra").insert({ carga_id: carga.id, dispatch_id: carga.dispatch_id ?? null, at: fin || new Date(o.ahora).toISOString(), litros: rep.agua_extra, despues_de_terminar: false, origen: "indumix_reporte", pedido: `rep-agua:${o.huella}` })
     if (error && !esDuplicado(error)) throw error
   }
-  const em = await emparejarAuto(sb, puesto, carga, o.ahora, { conAlerta: true })
-  await registrarEventoSb(sb, { carga_id: carga.id, puesto_id: puesto.id, tipo: "reporte", at: fin || new Date(o.ahora).toISOString(), detalle: { numero: rep.numero, receta: rep.receta, m3: rep.m3, materiales: rep.lineas.length, hora_estimada: estimada }, usuario: USUARIO_PUENTE, pedido })
-  return { ok: true, carga_id: carga.id, union: carga.union_remito || em.union || null }
+  // Corrimiento (9.3): con P5 confirmado, el remito del reporte corrige una unión automática equivocada
+  const corr = (o.textosConfirmados ?? REPORTE_TEXTOS_CONFIRMADO) ? await corregirUnionConReporte(sb, puesto, carga, rep, o.ahora) : null
+  const em = corr && corr.accion !== "avisar" ? { union: corr.union } : await emparejarAuto(sb, puesto, carga, o.ahora, { conAlerta: true })
+  await registrarEventoSb(sb, {
+    carga_id: carga.id, puesto_id: puesto.id, tipo: "reporte", at: fin || new Date(o.ahora).toISOString(),
+    detalle: {
+      numero: rep.numero, receta: rep.receta, m3: rep.m3, materiales: rep.lineas.length, hora_estimada: estimada, camion: rep.camion, observacion: rep.observacion,
+      ...(humedadCambio ? { humedad_cambio: true } : {}), ...(corr ? { corrimiento: corr.accion } : {}),
+    },
+    usuario: USUARIO_PUENTE, pedido,
+  })
+  const union = corr && corr.accion !== "avisar" ? corr.union : carga.union_remito || em.union || null
+  return { ok: true, carga_id: carga.id, union }
 }
 
 // ───────────────────────────── 9.6 · Lo que elige el plantista ─────────────────────────────

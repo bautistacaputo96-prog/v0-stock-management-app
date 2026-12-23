@@ -70,7 +70,7 @@ export async function leerCuerpo(req: Request, max: number): Promise<string | nu
   return new TextDecoder().decode(todo)
 }
 
-export type PuestoPuente = { id: string; plant_id: string; nombre: string; sistema: string; etapa: string; activo: boolean; tolerancias?: unknown }
+export type PuestoPuente = { id: string; plant_id: string; nombre: string; sistema: string; etapa: string; activo: boolean; tolerancias?: unknown; vivo?: Record<string, unknown> | null }
 
 export type ExigidoPuente =
   | { ok: true; origen: string; puesto: PuestoPuente; credencial: CredencialGuardada }
@@ -78,7 +78,8 @@ export type ExigidoPuente =
 
 /**
  * Origen + credencial + puesto (6.2): el token tiene el formato exacto, su hash coincide con el guardado para ESE
- * puesto, y el puesto es indumix, activo y no apagado.
+ * puesto, y el puesto es indumix, activo y no apagado. Trae también el último `vivo` (para contar las instancias del
+ * puente sin otra consulta; spec 2026-12-23, 9.1).
  */
 export async function exigirPuente(req: Request, sb: SB, lista: string[] = origenes()): Promise<ExigidoPuente> {
   const origen = origenPermitido(req, lista)
@@ -91,7 +92,7 @@ export async function exigirPuente(req: Request, sb: SB, lista: string[] = orige
   if (e1) return noDisponible()
   const guardado = leerGuardado(fila?.valor)
   if (!verificarSecreto(t.secreto, guardado)) return { ok: false, respuesta: json({ error: "Código del puesto rechazado." }, 401, origen) }
-  const { data: p, error: e2 } = await sb.from("puestos_carga").select("id, plant_id, nombre, sistema, etapa, activo, tolerancias").eq("id", t.puestoId).maybeSingle()
+  const { data: p, error: e2 } = await sb.from("puestos_carga").select("id, plant_id, nombre, sistema, etapa, activo, tolerancias, vivo").eq("id", t.puestoId).maybeSingle()
   if (e2) return noDisponible()
   if (!p || p.sistema !== "indumix") return { ok: false, respuesta: json({ error: "Código del puesto rechazado." }, 401, origen) }
   if (p.activo === false || p.etapa === "apagado") return { ok: false, respuesta: json({ error: "El puesto está apagado en el sistema." }, 409, origen) }

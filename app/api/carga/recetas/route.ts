@@ -3,6 +3,7 @@ import { registrarActividad, respuestaError, sbServicio } from "@/lib/auth/servi
 import { puedeCon } from "@/lib/permisos"
 import { diferenciasReceta, huellaReceta } from "@/lib/carga/receta"
 import { aRecetaLeida, cargarPuestoPorId } from "@/lib/carga/datos"
+import { guardarRecetasLeidas, recalculaBloqueos } from "@/lib/carga/recetas-servidor"
 import { contextoServidor, error, exigirCarga, hhmmAR, horaPuente, recalcularBloqueos, sincronizarAlertasReceta } from "@/lib/carga/servidor"
 import { INFO_SALIDA, SALIDAS, type RecetaPlanta, type Salida } from "@/lib/carga/tipos"
 
@@ -85,47 +86,12 @@ export async function POST(req: Request) {
       return NextResponse.json({ ok: true, nuevas: (res as any)?.recetas ?? 0, cambios: cambiadas.length, cambiadas: cambiadas.map((x) => x.numero), mapeo: true, alertas: al, recalculadas })
     }
 
-    // Recetas leídas: versiones nuevas y avisos de cambio
-    const { data: act } = await sb.from("recetas_planta_actual").select("*").eq("puesto_id", puesto.id)
-    const actuales = new Map(((act || []) as Record<string, unknown>[]).map((x) => { const rl = aRecetaLeida(x); return [rl.numero, rl] as const }))
-    let nuevas = 0, cambios = 0
-    for (const rec of limpias) {
-      const numero = rec.numero
-      const huella = huellaReceta(rec)
-      const ant = actuales.get(numero) || null
-      const { data: ya } = await sb.from("recetas_planta").select("id").eq("puesto_id", puesto.id).eq("numero", numero).eq("huella", huella).limit(1)
-      if (ya?.length) {
-        await sb.from("recetas_planta").update({ ultima_lectura_at: leida }).eq("id", ya[0].id)
-        if (ant && ant.huella === huella) continue
-      } else {
-        const { data: ins, error: e } = await sb.from("recetas_planta").insert({ puesto_id: puesto.id, numero, nombre: rec.nombre, habilitada: rec.habilitada, valores: rec.salidas, huella, primera_lectura_at: leida, ultima_lectura_at: leida }).select("id").single()
-        if (e) throw e
-        nuevas++
-        if (!ant && !rec.salidas.some((s) => s.valor > 0)) continue // una vacía que aparece por primera vez no avisa
-        const dif = diferenciasReceta(ant, rec)
-        await sb.from("alertas_carga").insert({
-          puesto_id: puesto.id, tipo: ant ? "receta_cambiada" : "receta_nueva", receta_numero: numero, receta_planta_id: ins.id,
-          titulo: ant ? `La receta ${numero} cambió en Indumix entre ${hhmmAR(ant.ultima_lectura_at)} y ${hhmmAR(leida)}` : `Receta ${numero} leída por primera vez («${rec.nombre || "sin nombre"}»)`,
-          detalle: { diferencias: dif, anterior_id: ant?.id ?? null, simulada: puesto.sistema === "simulador", nota: "Indumix no dice quién la cambió. Se guardó la versión anterior." },
-          estado: ant ? "abierta" : "cerrada_sola",
-        })
-        if (ant) cambios++
-        continue
-      }
-      // Volvió a una versión que ya se había leído antes (A → B → A): también es un cambio
-      if (ant && ant.huella !== huella) {
-        await sb.from("alertas_carga").insert({
-          puesto_id: puesto.id, tipo: "receta_cambiada", receta_numero: numero, receta_planta_id: ya![0].id,
-          titulo: `La receta ${numero} cambió en Indumix entre ${hhmmAR(ant.ultima_lectura_at)} y ${hhmmAR(leida)}`,
-          detalle: { diferencias: diferenciasReceta(ant, rec), anterior_id: ant.id, simulada: puesto.sistema === "simulador" },
-        })
-        cambios++
-      }
-    }
+    // Recetas leídas: versiones nuevas y avisos de cambio (función compartida con el puente v4)
+    const { nuevas, cambios } = await guardarRecetasLeidas(sb, puesto, limpias, leida, { origen: "simulador" })
 
     const ctx = await contextoServidor(puesto)
     const al = await sincronizarAlertasReceta(ctx, leida)
-    const recalculadas = await recalcularBloqueos(ctx)
+    const recalculadas = recalculaBloqueos(puesto) ? await recalcularBloqueos(ctx) : 0
     return NextResponse.json({ ok: true, nuevas, cambios, mapeo: false, alertas: al, recalculadas })
   } catch (e) {
     return respuestaError(e)

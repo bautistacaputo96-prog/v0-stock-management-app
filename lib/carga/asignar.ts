@@ -30,6 +30,8 @@ export const UNION = {
   programado: "por el programado",
   /** Lo programado elegido mientras el remito todavía no está */
   esperaRemito: "programado, espera remito",
+  /** El reporte de Indumix contradijo una unión automática y había un solo despacho con su remito (spec 2026-12-23, 9.3) */
+  reporte: "por reporte de Indumix",
 } as const
 
 /**

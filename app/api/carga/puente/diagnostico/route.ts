@@ -9,7 +9,7 @@ export const OPTIONS = (req: Request) => opciones(req)
 
 /**
  * Diagnóstico del puente (spec 2026-12-17, 7.4): la tabla de variables, una grabación o lo que pidió la pantalla de
- * Indumix ("Escuchar"). Queda en cargas_eventos (tipo 'diagnostico', sin carga) y se ve en /carga › Puente de la planta.
+ * Indumix ("Escuchar") o «Descubrir» del v4 (los nombres sacados de los archivos de la pantalla, spec 2026-12-23, 5.1). Queda en cargas_eventos (tipo 'diagnostico', sin carga) y se ve en /carga › Puente de la planta.
  * Como mucho uno cada 30 s.
  */
 export async function POST(req: Request) {
