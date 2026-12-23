@@ -35,7 +35,7 @@ type ScheduledDispatch = {
   actual_departure_time: string | null; actual_arrival_time: string | null; status: string;
   observations: string | null; is_urgent: boolean; source: "scheduled" | "manual";
   clients?: { name: string }; construction_sites?: { name: string; travel_time_minutes: number };
-  formulas?: { name: string; code: string }; mixers?: { license_plate: string };
+  formulas?: { name: string; code: string }; mixers?: { license_plate: string; alquilado?: boolean | null; empresa?: string | null };
   created_by?: string | null; remito?: string | null; extra_water_liters?: number | null;
   client_id?: string; construction_site_id?: string; formula_id?: string; mixer_id?: string;
   dispatch_id?: string | null; plant_id?: string | null;
@@ -258,7 +258,7 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
       .from("dispatches")
       // "*" (y el pedido con "*") para que las columnas de la fase 1 (chofer_id, finalidad) vengan
       // cuando la migración está aplicada, sin romper la consulta si todavía no lo está.
-      .select("*, clients(name), construction_sites(name), formulas(name, code), mixers(license_plate), dispatch_materials(quantity, material_id, materials(name, unit, tipo)), pedido:scheduled_dispatches!dispatches_scheduled_dispatch_id_fkey(*)")
+      .select("*, clients(name), construction_sites(name), formulas(name, code), mixers(license_plate, alquilado, empresa), dispatch_materials(quantity, material_id, materials(name, unit, tipo)), pedido:scheduled_dispatches!dispatches_scheduled_dispatch_id_fkey(*)")
       // Días de Argentina (sin el -03:00 la base los toma en UTC y los despachos de 21 a 24 h caían en el día siguiente)
       .gte("dispatch_date", rangoDiasAR(dateFrom, dateTo).desde)
       .lte("dispatch_date", rangoDiasAR(dateFrom, dateTo).hasta)
@@ -331,6 +331,7 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
         d.formulas?.code,
         d.formulas?.name,
         d.mixers?.license_plate,
+        d.mixers?.alquilado ? `alquilado ${d.mixers.empresa || ""}` : null,
         d.chofer_id ? nombreChofer(d.chofer_id) : null,
         d.finalidad,
         d.created_by,
@@ -505,6 +506,8 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
       "Fórmula": d.formulas?.code || "-",
       m3: d.quantity_m3 ?? 0,
       "Camión": d.mixers?.license_plate || "-",
+      "Camión alquilado": d.mixers?.alquilado ? "Sí" : "No",
+      "Empresa del camión": d.mixers?.alquilado ? d.mixers.empresa || "-" : "",
       Estado: STATUS_LABELS[d.status] || d.status,
       Responsable: d.created_by || "-",
       "Agua extra (L)": d.extra_water_liters ?? "",
@@ -1116,7 +1119,14 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
                           {ac ? nf2(ac.real) : <span className="text-muted-foreground">-</span>}
                         </TableCell>
                         <TableCell className="max-w-[150px]">
-                          <div className="truncate">{dispatch.mixers?.license_plate || "-"}</div>
+                          <div className="truncate">
+                            {dispatch.mixers?.license_plate || "-"}
+                            {dispatch.mixers?.alquilado && (
+                              <span className="ml-1 rounded bg-violet-100 px-1 text-[10px] font-medium text-violet-800" title={`Camión alquilado${dispatch.mixers.empresa ? ` · ${dispatch.mixers.empresa}` : ""}`}>
+                                Alquilado{dispatch.mixers.empresa ? ` · ${dispatch.mixers.empresa}` : ""}
+                              </span>
+                            )}
+                          </div>
                           {dispatch.chofer_id && <div className="truncate text-[11px] text-muted-foreground">{nombreChofer(dispatch.chofer_id)}</div>}
                         </TableCell>
                         <TableCell className="max-w-[120px] truncate" title={dispatch.created_by || ""}>{dispatch.created_by || "-"}</TableCell>
