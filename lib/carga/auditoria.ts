@@ -144,6 +144,16 @@ export function aguaExtraSinDoble<T extends AguaExtraFila>(extras: T[]): T[] {
   return extras.filter((x) => x.origen === "indumix_reporte" || !conReporte.has(x.carga_id ?? "") || !!x.despues_de_terminar)
 }
 
+/**
+ * Las filas de `cargas_agua_extra` de unas cargas, como las usa la Auditoría (con `origen` y `carga_id`, para que
+ * `aguaExtraSinDoble` pueda descartar la del sistema cuando está la del reporte; I-B de la revisión).
+ */
+export function extrasDeCargas(filas: { carga_id?: string | null; litros: unknown; at: string; despues_de_terminar?: boolean | null; usuario?: string | null; origen?: string | null }[], cargaIds: string[]): FilaAuditoria["extras"] {
+  return (filas || []).filter((x) => !!x.carga_id && cargaIds.includes(x.carga_id)).map((x) => ({
+    litros: Number(x.litros), at: x.at, despues_de_terminar: !!x.despues_de_terminar, usuario: x.usuario ?? null, origen: x.origen ?? null, carga_id: x.carga_id ?? null,
+  }))
+}
+
 /** Litros de agua extra de una lista, sin contar dos veces la del sistema y la del reporte (`aguaExtraSinDoble`). */
 export const litrosAguaExtra = (extras: AguaExtraFila[]): number => aguaExtraSinDoble(extras).reduce((s, x) => s + Math.max(0, Number(x.litros) || 0), 0)
 

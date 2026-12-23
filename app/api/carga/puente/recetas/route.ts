@@ -15,7 +15,8 @@ export const OPTIONS = (req: Request) => opciones(req)
  * Las recetas que leyó el puente v4 (spec 2026-12-23, 9.2). Credencial del puesto y CORS como las otras rutas del
  * puente. `origen: "barrido"` o `"directa"` piden la llave `lee_recetas` (son las que mueven el índice de RECETAS);
  * `"editor"` (lectura pasiva, sin escribir) va siempre. ≤ 20 recetas, 16 KB, ≤ 30 envíos por hora y un `completo` cada
- * 10 min. Una receta con campos malos se aparta y las demás se guardan.
+ * 10 min. Una receta con campos malos se aparta y las demás se guardan. El puente falso contra un puesto real solo
+ * valida y responde `habria_guardado` (no escribe en `recetas_planta` ni abre alertas; `procesarRecetasPuente`, I-C).
  * Responde {ok, guardadas, apartadas, nuevas, cambiadas, duplicado?}.
  */
 export async function POST(req: Request) {

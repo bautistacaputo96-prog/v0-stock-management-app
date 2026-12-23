@@ -20,6 +20,7 @@ import {
   type ContextoOrden, type Explicacion, type FilaSombra, type FotoGuardada, type FotoSombra, type OrdenSombra, type ResumenDia, type ValorTipeado, type Verdad, type ViajeGps,
 } from "@/lib/carga/sombra"
 import { efectoEnSombra, intervencionesDeCarga, TIPOS_INTERVENCION } from "@/lib/carga/manual"
+import { aguaExtraSinDoble } from "@/lib/carga/auditoria"
 import type { MaterialSistema, RecetaPlanta, SalidaMapa, UnidadPlanta, Salida } from "@/lib/carga/tipos"
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -249,10 +250,10 @@ export async function cargarSombra(sb: SB, puesto: PuestoMin, desde: number, has
   const evDe = new Map<string, Fila[]>()
   for (const e of eventos) { if (!evDe.has(e.carga_id)) evDe.set(e.carga_id, []); evDe.get(e.carga_id)!.push(e) }
   const agua: Fila[] = []
-  for (const t of enTandas(ids)) agua.push(...await leer<Fila[]>(sb.from("cargas_agua_extra").select("carga_id, litros, at, despues_de_terminar").in("carga_id", t)))
+  for (const t of enTandas(ids)) agua.push(...await leer<Fila[]>(sb.from("cargas_agua_extra").select("carga_id, litros, at, despues_de_terminar, origen").in("carga_id", t)))
   const manualDe = (id: string) => {
     const x = intervencionesDeCarga((evDe.get(id) || []).filter((e) => (TIPOS_INTERVENCION as readonly string[]).includes(e.tipo)),
-      agua.filter((a) => a.carga_id === id).map((a) => ({ litros: Number(a.litros), at: a.at, despues_de_terminar: !!a.despues_de_terminar })))
+      aguaExtraSinDoble(agua.filter((a) => a.carga_id === id)).map((a) => ({ litros: Number(a.litros), at: a.at, despues_de_terminar: !!a.despues_de_terminar })))
     return x.manual ? efectoEnSombra(x.items) : null
   }
 

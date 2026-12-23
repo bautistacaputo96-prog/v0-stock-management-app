@@ -52,18 +52,29 @@ export const AVISO_RECETA_EDITADA = ["Juan Oreguy", "Felipe Calvo"]
 /**
  * Quiénes reciben las campanitas del puente v4 (humedad distinta de la medida y un índice de Indumix que no quedó como
  * estaba): las personas ACTIVAS con permiso Carga · editar (las que configuran el puesto y las recetas de la planta).
- * Sale de los permisos de /usuarios, no de nombres en el código. Nunca tira: sin la tabla o con error, nadie.
+ * Sale de los permisos de /usuarios, no de nombres en el código. Respaldo (M-3): si la lectura falla o nadie tiene ese
+ * permiso, los usuarios ACTIVOS de tipo gerencial (un aviso del puente nunca se pierde en silencio). Nunca tira.
  */
 export const AVISO_PUENTE_PERMISO = { seccion: "carga", accion: "editar" } as const
 export async function destinatariosPuente(sb: SB): Promise<string[]> {
+  const gerenciales = async () => {
+    try {
+      const { data, error } = await sb.from("app_users").select("name, tipo").eq("active", true)
+      if (error) return []
+      return ((data || []) as { name: string; tipo?: string }[]).filter((u) => u?.name && u.tipo === "gerencial").map((u) => u.name)
+    } catch {
+      return []
+    }
+  }
   try {
     const { data, error } = await sb.from("app_users").select("name, tipo, permisos").eq("active", true)
-    if (error) return []
-    return ((data || []) as (UsuarioPermisos & { name: string })[])
+    if (error) return await gerenciales()
+    const con = ((data || []) as (UsuarioPermisos & { name: string })[])
       .filter((u) => u?.name && puedeCon(u, AVISO_PUENTE_PERMISO.seccion, AVISO_PUENTE_PERMISO.accion))
       .map((u) => u.name)
+    return con.length ? con : await gerenciales()
   } catch {
-    return []
+    return await gerenciales()
   }
 }
 /** Diferencia de humedad (puntos) desde la que se avisa (carga-planta.md 6.6). */
@@ -690,7 +701,8 @@ export async function avisarRecetaEditada(sb: SB, puesto: PuestoMin, ev: EventoP
  * anota en el log y sigue):
  * - intervenciones (suspendida, reanudada, PARAR, manual, corte de Indumix, alarmas) con contador → se unen a la carga
  *   de ese contador (`carga_id`), para marcarla «con intervención manual» (lib/carga/manual.ts);
- * - `indices` con `restaurado: false` o `verificado: false` → campanita a los de Carga · editar (6.4.3, `destinatariosPuente`).
+ * - `indices` con `restaurado` o `verificado` que no es `true` (falso, o null: lo movió una persona o no se pudo
+ *   confirmar; I-A) → campanita a los de Carga · editar (6.4.3, `destinatariosPuente`).
  */
 export async function despuesDeEventoV4(sb: SB, puesto: PuestoMin, ev: EventoPuente, pedido: string, at: string | null, o: { ahora: number; falso: boolean }) {
   try {
@@ -699,15 +711,19 @@ export async function despuesDeEventoV4(sb: SB, puesto: PuestoMin, ev: EventoPue
       // Lo del puente falso solo se une a cargas del falso (nunca marca una carga real «con intervención manual»)
       if (c && (!o.falso || esDelFalso(c))) await sb.from("cargas_eventos").update({ carga_id: c.id }).eq("pedido", pedido)
     }
-    // No quedó como estaba o no se pudo verificar (B3): las dos cosas frenan el puente y avisan
-    if (ev.tipo === "indices" && (ev.datos?.restaurado === false || ev.datos?.verificado === false) && !o.falso) {
+    // No quedó como estaba, no se pudo verificar (B3) o no se sabe cómo quedó (null: una persona o sin confirmar; I-A):
+    // todo lo que no es «restaurado y verificado» avisa. Falso y no verificado además frenan el puente (en el script)
+    if (ev.tipo === "indices" && ev.datos && (ev.datos.restaurado !== true || ev.datos.verificado !== true) && !o.falso) {
       const d = ev.datos
       const que = d.variable === "Receta.neReceta" ? "la receta abierta en RECETAS" : "el lugar del REPORTE"
-      const como = d.restaurado === false ? `no pudo volver al ${d.original ?? "?"}` : `volvió al ${d.original ?? "?"} pero no pudo verificar que la pantalla quedó igual`
+      const como = d.restaurado === false ? `no pudo volver al ${d.original ?? "?"}. Dejó de escribir hasta que recarguen la pestaña del puente`
+        : d.restaurado === true ? `volvió al ${d.original ?? "?"} pero no pudo verificar que la pantalla quedó igual. Dejó de escribir hasta que recarguen la pestaña del puente`
+        : d.cortado_por === "persona" ? `alguien lo cambió en Indumix mientras tanto: se dejó lo que puso la persona (el ${d.original ?? "?"} era el de antes)`
+        : `no pudo confirmar cómo quedó (era el ${d.original ?? "?"})`
       await notificar(sb, await destinatariosPuente(sb), {
         tipo: "puente_indice",
-        titulo: "El puente no pudo dejar Indumix como estaba",
-        texto: `Movió ${que} (${String(d.variable)}) y ${como}. Dejó de escribir hasta que recarguen la pestaña del puente. Mirá la pantalla de Indumix en la PC de la planta.`,
+        titulo: d.restaurado == null ? "Revisá la pantalla de Indumix" : "El puente no pudo dejar Indumix como estaba",
+        texto: `Movió ${que} (${String(d.variable)}) y ${como}. Mirá la pantalla de Indumix en la PC de la planta.`,
         link: "/carga?pestana=recetas",
         datos: { puesto_id: puesto.id, evento: ev.id, at },
       })

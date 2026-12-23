@@ -370,7 +370,7 @@ function LecturaRecetas({ puestoId }: { puestoId: string }) {
   const editor = ev.find((e) => e.detalle?.origen === "editor")
   const dia = (t: string) => (diaLocal(t) === diaLocal(Date.now()) ? hhmm(t) : new Date(t).toLocaleString("es-AR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }))
   // Lo que subió el puente falso (scripts/puente-falso.mjs) se marca: no son las recetas de la planta
-  const falso = (e: { detalle: any }) => (e.detalle?.falso ? ", puente falso: prueba" : "")
+  const falso = (e: { detalle: any }) => (e.detalle?.falso ? (e.detalle?.solo_aviso ? ", puente falso: prueba, no se guardó" : ", puente falso: prueba") : "")
   return (
     <div className="rounded-md border px-2.5 py-1 text-[11px] text-slate-600">
       {!ev.length ? "El puente todavía no leyó las recetas de Indumix."

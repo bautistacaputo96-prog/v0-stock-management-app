@@ -32,8 +32,10 @@
 //                      (cargá antes en Humedad de acopios una medida de hoy para ver el aviso ámbar)
 //   --alarma           una alarma activa durante la 2ª carga (Entrada I1_PE), en rojo en /carga
 //   --manual           en la 1ª carga: suspensión, agua extra a mano (Caudal_Agua_Extra 0 → 12) y reanudación: «Manual»
-//   --recetas          las 20 recetas (barrido) al arrancar y, después de la 1ª carga, la 13 con otro cemento (editor):
-//                      «Recetas de la planta» y la alerta «La receta 13 cambió». Las recetas se llaman «FALSO …».
+//   --recetas          las 20 recetas (barrido) al arrancar y, después de la 1ª carga, la 13 con otro cemento (editor).
+//                      Contra el SIMULADOR: «Recetas de la planta» y la alerta «La receta 13 cambió» (se llaman «FALSO …»).
+//                      Contra un puesto REAL: solo avisar (no guarda versiones ni abre alertas; «Última lectura de
+//                      recetas» dice «puente falso: prueba, no se guardó» y la respuesta trae habria_guardado).
 //   --reporte-materiales  el reporte de cada carga al terminar, con materiales (mapa de prueba) y 20 L de agua extra
 //                      en la 1ª: el detalle de la carga con agua real, agua extra y A/C. Con --textos, el reporte
 //                      dice el camión y el remito de ESA carga (criterio 15.1.4: corrige el corrimiento)

@@ -112,6 +112,11 @@ export const AVISO_YA_DADO_MS = 30 * 60_000
  * malos, guarda las demás, graba el evento `recetas_leidas` (pedido único) y avisa en la campanita los cambios que no
  * se avisaron ya como `receta_editada`. Lo del puente falso no avisa a nadie. `despues` corre la recomparación con las
  * fórmulas (sincronizarAlertasReceta y, si corresponde, recalcularBloqueos): en las pruebas se inyecta.
+ *
+ * Puente falso contra un puesto REAL (I-C, modo «solo avisar»): valida, NO escribe en `recetas_planta`, no abre
+ * alertas, no avisa y no corre `despues`; deja el evento `recetas_leidas` marcado (`falso`, `solo_aviso`,
+ * `habria_guardado`, `habria_cambiadas`) y responde `habria_guardado`. Contra el simulador guarda como siempre. Los
+ * envíos del falso y los del puente real no se cuentan entre sí (topes, «completo» cada 10 min, primera lectura).
  */
 export async function procesarRecetasPuente(
   sb: SB,
@@ -127,10 +132,13 @@ export async function procesarRecetasPuente(
     falso: boolean
     despues?: () => Promise<unknown>
   },
-): Promise<{ ok: true; duplicado?: boolean; guardadas: number; apartadas: { numero: number; motivo: string }[]; nuevas: number; cambiadas: number[] } | { ok: false; error: string; status: number }> {
+): Promise<{ ok: true; duplicado?: boolean; guardadas: number; apartadas: { numero: number; motivo: string }[]; nuevas: number; cambiadas: number[]; solo_aviso?: boolean; habria_guardado?: number; habria_cambiadas?: number[] } | { ok: false; error: string; status: number }> {
+  const soloAviso = o.falso && puesto.sistema !== "simulador"
+  // Lo del falso y lo del puente real no se cuentan entre sí
+  const delMismo = (d: Record<string, unknown> | null | undefined) => (d?.falso === true) === o.falso
   const desde = new Date(o.ahora - 3600_000).toISOString()
-  const { data: ult } = await sb.from("cargas_eventos").select("id, at, detalle").eq("puesto_id", puesto.id).eq("tipo", "recetas_leidas").gte("at", desde).limit(TOPE_RECETAS_HORA + 1)
-  const previos = (ult || []) as { at: string; detalle: Record<string, unknown> | null }[]
+  const { data: ult } = await sb.from("cargas_eventos").select("id, at, detalle").eq("puesto_id", puesto.id).eq("tipo", "recetas_leidas").gte("at", desde).limit(200)
+  const previos = ((ult || []) as { at: string; detalle: Record<string, unknown> | null }[]).filter((p) => delMismo(p.detalle))
   if (previos.length >= TOPE_RECETAS_HORA) return { ok: false, error: "Demasiados envíos de recetas en la última hora.", status: 429 }
   if (cuerpo.completo && previos.some((p) => p.detalle?.completo === true && o.ahora - Date.parse(p.at) < COMPLETO_CADA_MS)) {
     return { ok: false, error: "Ya se leyeron las 20 recetas hace menos de 10 minutos.", status: 429 }
@@ -149,7 +157,18 @@ export async function procesarRecetasPuente(
   // Números que el puente nunca leyó (regla de la primera lectura)
   const { data: hist } = await sb.from("cargas_eventos").select("detalle").eq("puesto_id", puesto.id).eq("tipo", "recetas_leidas").limit(1000)
   const leidosAntes = new Set<number>()
-  for (const h of (hist || []) as { detalle: Record<string, unknown> | null }[]) for (const n of (Array.isArray(h.detalle?.numeros) ? h.detalle!.numeros : []) as number[]) leidosAntes.add(Number(n))
+  for (const h of (hist || []) as { detalle: Record<string, unknown> | null }[]) if (delMismo(h.detalle)) for (const n of (Array.isArray(h.detalle?.numeros) ? h.detalle!.numeros : []) as number[]) leidosAntes.add(Number(n))
+  if (soloAviso) {
+    // Solo leer: qué habría cambiado contra las versiones actuales del puesto real
+    const { data: act } = await sb.from("recetas_planta_actual").select("numero, huella").eq("puesto_id", puesto.id)
+    const huellas = new Map(((act || []) as { numero: number; huella: string }[]).map((x) => [Number(x.numero), x.huella]))
+    const habriaCambiadas = buenas.filter((b) => huellas.has(b.numero) && huellas.get(b.numero) !== huellaReceta(b)).map((b) => b.numero)
+    await o.registrar({
+      carga_id: null, puesto_id: puesto.id, tipo: "recetas_leidas", at: o.leida, usuario: o.usuario, pedido,
+      detalle: { origen: cuerpo.origen, completo: cuerpo.completo, numeros: buenas.map((b) => b.numero), nuevas: 0, cambiadas: [], apartadas, ids_nuevas: [], falso: true, solo_aviso: true, habria_guardado: buenas.length, habria_cambiadas: habriaCambiadas },
+    })
+    return { ok: true, solo_aviso: true, guardadas: 0, habria_guardado: buenas.length, habria_cambiadas: habriaCambiadas, apartadas, nuevas: 0, cambiadas: [] }
+  }
   const primeras = new Set(buenas.map((b) => b.numero).filter((n) => !leidosAntes.has(n)))
   const r = buenas.length ? await guardarRecetasLeidas(sb, puesto, buenas, o.leida, { origen: cuerpo.origen, primeras }) : { nuevas: 0, cambios: 0, cambiadas: [] as number[], numeros: [] as number[], ids_nuevas: [] as string[] }
   await o.registrar({

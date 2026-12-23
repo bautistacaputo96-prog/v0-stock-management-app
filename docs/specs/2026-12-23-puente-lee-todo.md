@@ -175,7 +175,8 @@ Todo tiene que dar verdadero:
 
 `Receta.Proceso` y `@GV.PB_INICIO` se vuelven a leer **dentro del mismo turno de la escritura** (revisión M1), justo
 antes del `writeVal`. Con la planta arrancando, la **única** escritura posible es restaurar el valor original (6.4.3):
-dejar el índice como lo tenía la persona es más seguro que dejarlo movido.
+dejar el índice como lo tenía la persona es más seguro que dejarlo movido. Por eso al restaurar no se relee nada
+(segunda revisión, M-1).
 
 Entre receta y receta se vuelve a leer, **en el mismo pedido que `Receta_Editar.*`**, el núcleo (`Cont_Ciclo`, `Proceso`,
 `NaCiclo`, `PB_INICIO`, `@GV.nReceta`). Si algo cambió → **corta, restaura y espera 30 min**.
@@ -204,14 +205,20 @@ detectar. Por eso la pregunta 18.3.
    siguiente.
 3. Siempre (también al cortar o por error) que se haya **intentado** escribir (revisión B2: cuenta la escritura que
    salió aunque después falle o se corte por tiempo; solo no cuenta la que el limitador no dejó salir): leer el índice;
-   si es un valor que no es `o` ni uno que escribió el puente, es de una persona y no se toca; si no, escribir `o`,
+   si es un índice **válido** (entero 1..máx) que no es `o` ni uno que escribió el puente, es de una persona y no se
+   toca. Un valor vacío (`<v></v>`), no numérico o una variable que no vino es una **lectura fallida, no una persona**
+   (segunda revisión, I-A): se relee (hasta 3 veces) y, si sigue, se restaura igual; lo mismo en medio del recorrido
+   (corta con `lectura` y restaura). Si no, escribir `o`,
    esperar 700 ms y **verificar con dos lecturas** (300 ms entre las dos, hasta 2 reintentos, y una segunda escritura
    de `o` si no quedó) **`neReceta = o` y `Receta_Editar.*` = `S0`**. Si `restaurado` o `verificado` dan falso
    (revisión B3) → evento `indices`, aviso en la campanita a los de **Carga · editar** (revisión M10: por permiso, no
-   por nombre) y el puente deja de escribir hasta recargar.
+   por nombre; si nadie lo tiene o falla la lectura, a los gerenciales activos, M-3) y el puente deja de escribir hasta
+   recargar. Con `restaurado: null` (lo movió una persona o no se pudo confirmar) también hay campanita, con otro texto.
    - Antes de cada escritura se guarda `{variable, original, escrito}` en `localStorage`
      (`rebucret_puente_indice_movido`; revisión M4) y se borra al restaurar bien. Si el puente se cierra o se corta la
-     luz con el índice movido, al volver a abrir lo muestra («Quedó la receta N en pantalla…») y lo restaura en reposo.
+     luz con el índice movido, al volver a abrir lo muestra («Quedó la receta N en pantalla…») y lo restaura en reposo,
+     **aunque la llave esté apagada** (segunda revisión, M-2: restaurar deja la pantalla como estaba; la configuración
+     se sigue bajando cada 30 s mientras haya un pendiente) y manda el evento `indices`.
    - Cada escritura y cada GET de «Descubrir» se cortan a los **2,5 s** (`AbortController`, revisión I1); una escritura
      cortada pudo aplicarse → se restaura como cualquier otra.
 4. Sube las recetas leídas (aunque sea un barrido cortado: las que se leyeron bien) a `/api/carga/puente/recetas` y un
@@ -524,6 +531,10 @@ volver a pegar nada. Nunca dos puentes a la vez: el segundo dice «Ya hay otro p
   barre, el puente corta y no pisa lo que eligió la persona.
 - **P7.** Apagar `lee_recetas` en `/carga` desde el celular: en ≤ 60 s no hay más `writeVal` en Network.
 - **P8.** Volver al v2 con «Puente v2 (respaldo)» y después otra vez al v4: anda sin pedir el código.
+- **P9.** En P2, mirar en el evento `indices` (Carga › diagnóstico o la base) el `duracion_s` del barrido: tiene que
+  quedar holgado bajo los 90 s. Si pasa de 75 s, avisar antes de prender el barrido a mano en producción.
+- **P10.** Agua extra **después de terminar** una carga de prueba: ver si el reporte de esa carga (`CAguaExt`) la
+  incluye o no. Con eso se confirma la regla de `aguaExtraSinDoble` (hoy: la de después de terminar se suma aparte).
 
 ### 15.3 Producción
 
@@ -672,11 +683,19 @@ respecto de las secciones de arriba (el detalle está en cada sección):
 | M7 | Agua extra sin doble conteo (9.4) y sin bandera «Intervención manual» repetida |
 | M9 | La ruta de recetas no recalcula bloqueos con el puesto en lectura |
 | M10 | Avisos del puente (índice sin restaurar o sin verificar, humedad) a los usuarios con **Carga · editar** (`puedeCon`), no por nombre |
+| 2ª · I-A | Vacío, no numérico o sin la variable = lectura fallida (nunca «persona»): relee, restaura; `restaurado: null` también avisa |
+| 2ª · I-B | La Auditoría arma el agua extra con `origen` y `carga_id` (`extrasDeCargas`) y usa `litrosAguaExtra` en la columna y el Excel |
+| 2ª · I-C | Recetas del falso contra un puesto real: solo avisar (sin versiones, alertas, avisos ni recomparar); sus envíos no cuentan para los topes ni la primera lectura del real |
+| 2ª · M-1 / M-2 | Restaurar no relee Proceso/PB_INICIO; un pendiente se restaura aunque la llave esté apagada |
+| 2ª · M-3 | Destinatarios del puente: respaldo a los gerenciales activos |
+| 2ª · M-4 | Sombra, «Manual» de /carga y la lista de agua extra sin repetir la misma agua («no se suma») |
 
 **Puente falso contra el puesto real (I5):** las cargas del falso no escriben `dispatch_id` en despachos reales: dejan
 un evento `union` con `modo: "solo_aviso"` («habría unido a X»); solo se unen de verdad a despachos con
 `is_test_dispatch = true`. El falso no usa ni consume la «Próxima carga» real (anota cuál habría usado), no corre
 `sincronizarAlertasReceta` ni `recalcularBloqueos`, y sus alertas de carga sin despacho salen marcadas y sin posibles.
+Sus recetas contra un puesto real tampoco se guardan: la ruta valida y responde `habria_guardado` (contra el simulador
+se guardan como siempre).
 `--limpiar` vuelve a comparar las recetas del puesto (`sincronizarAlertasReceta`) después de borrar las del falso; para
 eso necesita el loader de alias y la clave de servicio (lo dice el encabezado del script).
 

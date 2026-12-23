@@ -12,6 +12,7 @@ import { useEffect, useMemo, useState } from "react"
 import { createClient } from "@/lib/supabase/client"
 import { alarmasDesdeVivo, diaAR, humedadDesdeVivo } from "@/lib/carga/indumix"
 import { intervencionesDeCarga, TIPOS_INTERVENCION } from "@/lib/carga/manual"
+import { aguaExtraSinDoble } from "@/lib/carga/auditoria"
 import { ARIDOS, INFO_SALIDA, nf, type Salida, type SalidaMapa } from "@/lib/carga/tipos"
 import { cn } from "@/lib/utils"
 import { hhmm } from "./comun"
@@ -102,12 +103,13 @@ export function usarIntervenciones(ids: string[]): Record<string, string> {
       const lista = clave.split(",")
       const [ev, ag] = await Promise.all([
         sb.from("cargas_eventos").select("carga_id, tipo, at, detalle").in("carga_id", lista).in("tipo", [...TIPOS_INTERVENCION]),
-        sb.from("cargas_agua_extra").select("carga_id, litros, at, despues_de_terminar").in("carga_id", lista),
+        sb.from("cargas_agua_extra").select("carga_id, litros, at, despues_de_terminar, origen").in("carga_id", lista),
       ])
       if (!vivoE) return
       const r: Record<string, string> = {}
       for (const id of lista) {
-        const x = intervencionesDeCarga(((ev.data || []) as any[]).filter((e) => e.carga_id === id), ((ag.data || []) as any[]).filter((a) => a.carga_id === id).map((a) => ({ litros: Number(a.litros), at: a.at, despues_de_terminar: !!a.despues_de_terminar })))
+        // Sin mostrar dos veces la misma agua (sistema + CAguaExt del reporte; M-4)
+        const x = intervencionesDeCarga(((ev.data || []) as any[]).filter((e) => e.carga_id === id), aguaExtraSinDoble(((ag.data || []) as any[]).filter((a) => a.carga_id === id)).map((a) => ({ litros: Number(a.litros), at: a.at, despues_de_terminar: !!a.despues_de_terminar })))
         if (x.manual) r[id] = x.texto
       }
       setOut(r)

@@ -20,7 +20,7 @@ import { cargarPuestos, elegirPuesto, type Puesto } from "@/lib/carga/datos"
 import { accionParaUnir } from "@/lib/carga/asignar"
 import { CLAVE_PUESTO, preferidoGuardado } from "./usar-datos-carga"
 import { UnirDialog, usarUnir } from "./asignar-despacho"
-import { NOMBRE_BANDERA, aguaDeCarga, banderas, resumenAguaExtra, tiempos, type Bandera, type CargaAuditoria, type FilaAuditoria, type MaterialAuditoria } from "@/lib/carga/auditoria"
+import { NOMBRE_BANDERA, aguaDeCarga, banderas, extrasDeCargas, litrosAguaExtra, resumenAguaExtra, tiempos, type Bandera, type CargaAuditoria, type FilaAuditoria, type MaterialAuditoria } from "@/lib/carga/auditoria"
 import { INFO_SALIDA, SALIDAS, nf, type Salida } from "@/lib/carga/tipos"
 import { Btn, CartelLectura, CartelSimulada, Tag, hhmm, m3t, minTxt, mmss } from "./comun"
 import { ReporteDialog, type FilaReporte } from "./dialogos-carga"
@@ -132,7 +132,7 @@ function Auditoria({ plants }: { plants: Planta[] }) {
       id: d.id, remito: d.remito, remito_tipo: d.remito_tipo, patente: d.mixers?.license_plate || null, despachado_at: d.created_at, salio_at: d.dispatch_date,
       cliente: d.clients?.name || "", obra: d.construction_sites?.name || "", formula: d.formulas?.code || "", m3: Number(d.quantity_m3) || 0,
     })
-    const extras = (cargaIds: string[]) => ((ex.data || []) as any[]).filter((x) => cargaIds.includes(x.carga_id)).map((x) => ({ litros: Number(x.litros), at: x.at, despues_de_terminar: x.despues_de_terminar, usuario: x.usuario }))
+    const extras = (cargaIds: string[]) => extrasDeCargas((ex.data || []) as any[], cargaIds)
     // Una fila por despacho (con sus cargas: la principal y la que la completa) y una por carga sin despacho
     const out: FilaAuditoria[] = []
     const info: Record<string, { formula: string; plantista: string | null; remitoTipo: string | null }> = {}
@@ -207,7 +207,7 @@ function Auditoria({ plants }: { plants: Planta[] }) {
         Despacho: f.despacho ? hhmm(f.despacho.despachado_at) : "", Fórmula: f.despacho?.formula || (c ? extraInfo[c.id]?.formula : "") || "", "m³ remito": f.despacho?.m3 ?? "",
         "Carga N°": c?.contador ?? "", "Espera en cola (min)": t.colaMin != null ? Math.round(t.colaMin) : "", Inicio: hhmm(c?.inicio_at), Fin: hhmm(c?.fin_at), "Tiempo de carga (min)": t.cargaMin != null ? Math.round(t.cargaMin * 10) / 10 : "",
         "Salió (GPS)": f.salida_gps ? hhmm(f.salida_gps) : "", "Espera hasta salir (min)": t.esperaSalidaMin != null ? Math.round(t.esperaSalidaMin) : "",
-        "m³ carga": f.cargas.reduce((s, x) => s + Number(x.m3_cargados ?? x.m3 ?? 0), 0) || "", Receta: c?.receta_numero ?? "", "Agua extra (L)": f.extras.reduce((s, e) => s + e.litros, 0) || "",
+        "m³ carga": f.cargas.reduce((s, x) => s + Number(x.m3_cargados ?? x.m3 ?? 0), 0) || "", Receta: c?.receta_numero ?? "", "Agua extra (L)": litrosAguaExtra(f.extras) || "",
         "A/C planta": acDe(f)?.ag?.ac_planta ?? "", "A/C humedad medida": acDe(f)?.ag?.ac_medida ?? "", "Intervención manual": f.cargas.map((x) => x.intervencion).filter(Boolean).join(" · "),
         Plantista: c?.plantista || "", Unión: f.union || "", Simulada: c?.simulada ? "sí" : "", Problemas: b.map((x) => NOMBRE_BANDERA[x]).join(", "),
       }
@@ -303,7 +303,7 @@ function Auditoria({ plants }: { plants: Planta[] }) {
                   {vis.map(({ f, b }, i) => {
                     const c = f.cargas[0]
                     const t = tiempos(f)
-                    const ex = f.extras.reduce((s, e) => s + e.litros, 0)
+                    const ex = litrosAguaExtra(f.extras)
                     const ac = acDe(f)?.ag
                     const manual = f.cargas.map((x) => x.intervencion).filter(Boolean).join(" · ")
                     return (

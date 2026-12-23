@@ -24,7 +24,7 @@ import { SinAcceso } from "@/components/seccion-protegida"
 import { cn } from "@/lib/utils"
 import { controlDeFormula, recetaDeFormula, type Contexto } from "@/lib/carga/datos"
 import { efectoSobreDespacho, type ModoParada } from "@/lib/carga/cierre"
-import { banderas, type FilaAuditoria } from "@/lib/carga/auditoria"
+import { aguaExtraSinDoble, banderas, type FilaAuditoria } from "@/lib/carga/auditoria"
 import { recetasIniciales } from "@/lib/carga/recetas-sim"
 import { INFO_SALIDA, SALIDAS, grupoDeSalida, nf, type Salida } from "@/lib/carga/tipos"
 import { cantidadPorM3 } from "@/lib/carga/receta"
@@ -713,7 +713,7 @@ function PanelDerecho(p: {
   prep: { cargaId: string; pasos: string[]; i: number } | null; activa: CargaFila | null; elegida: CargaFila | null
   chequeo: (k: CargaFila) => { items: Item[]; ok: boolean; aviso: boolean; motivo: string | null }
   estado: ReturnType<typeof usarPuenteSimulado>["estado"]; ordenEnPlanta: boolean; ultima: CargaFila | null
-  extras: { carga_id: string; litros: number; at: string; despues_de_terminar: boolean }[]
+  extras: { carga_id: string; litros: number; at: string; despues_de_terminar: boolean; origen?: string | null }[]
   formulaDe: (id: string | null) => any; alertas: AlertaFila[]
   onCargar: (k: CargaFila) => void; onBocina: () => void; onCancelar: (k: CargaFila) => void; onSuspender: () => void
   onParada: (k: CargaFila, modo: ModoParada) => void
@@ -726,7 +726,9 @@ function PanelDerecho(p: {
   const { ctx, enPlanta, puedeCargar, prep, activa, elegida, estado: e } = p
   const listaExtras = (id: string) => {
     const ex = p.extras.filter((x) => x.carga_id === id)
-    return ex.length ? <div className="text-xs">Agua extra: {ex.map((x, i) => <span key={i}><b className="font-medium">{x.litros} L</b> {hhmm(x.at)}{x.despues_de_terminar ? " (después de terminar)" : ""}{i < ex.length - 1 ? " · " : ""}</span>)}</div> : null
+    // La del sistema que ya está en el CAguaExt del reporte no se suma (M-4)
+    const suma = aguaExtraSinDoble(ex)
+    return ex.length ? <div className="text-xs">Agua extra: {ex.map((x, i) => <span key={i}><b className="font-medium">{x.litros} L</b> {hhmm(x.at)}{x.origen === "indumix_reporte" ? " (reporte)" : ""}{x.despues_de_terminar ? " (después de terminar)" : ""}{suma.includes(x) ? "" : <span className="text-slate-500"> (no se suma)</span>}{i < ex.length - 1 ? " · " : ""}</span>)}</div> : null
   }
   const pat = (k: CargaFila) => k.mixers?.license_plate || k.patente_planta || "—"
   // Cabecera en 2 renglones (22/10): patente · remito / fórmula · m³. El cliente y lo demás, plegado en "Más datos".
