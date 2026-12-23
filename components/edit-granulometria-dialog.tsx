@@ -57,7 +57,10 @@ export function EditGranulometriaDialog({
   const [moisturePercent, setMoisturePercent] = useState<number | null>(null)
   // Peso húmedo del ensayo: el que se cargó al darlo de alta (el alta deja poner cualquiera). Antes se forzaba 500 g
   // y al corregir cualquier dato se recalculaba la humedad con 500 (y si el seco pasaba de 500, quedaba en 0 %).
-  const [pesoHumedo, setPesoHumedo] = useState<number>(WET_SAMPLE_WEIGHT)
+  const [pesoHumedoTxt, setPesoHumedoTxt] = useState<string>(String(WET_SAMPLE_WEIGHT))
+  const pesoHumedo = Number.parseFloat(pesoHumedoTxt) || 0
+  // Nombres guardados en el ensayo, para encontrar material y proveedor cuando el ensayo no trae sus ids
+  const [nombres, setNombres] = useState<{ agregado: string; proveedor: string }>({ agregado: "", proveedor: "" })
   const [remitoError, setRemitoError] = useState<string>("")
 
   const [formData, setFormData] = useState({
@@ -173,16 +176,10 @@ export function EditGranulometriaDialog({
         console.error("Error loading sieve results:", sieveError)
       }
 
-      // Find material and supplier IDs from the test data
-      const material = materials.find((m) => m.name === testData.aggregate_type)
-      const materialId = testData.material_id || material?.id || ""
-
-      // Get supplier from test data or find by name
-      let supplierId = testData.supplier_id || ""
-      if (!supplierId && materialId && allSuppliers[materialId]) {
-        const supplier = allSuppliers[materialId].find((s) => s.name === testData.provider)
-        supplierId = supplier?.id || ""
-      }
+      // Material y proveedor: los ids del ensayo; si faltan, se buscan por nombre cuando carguen las listas (abajo)
+      const materialId = testData.material_id || ""
+      const supplierId = testData.supplier_id || ""
+      setNombres({ agregado: testData.aggregate_type || "", proveedor: testData.provider || "" })
 
       // Tomamos solo la parte de fecha (YYYY-MM-DD) sin convertir a Date para evitar desfase de timezone
       const extractionDate = testData.extraction_date
@@ -190,7 +187,7 @@ export function EditGranulometriaDialog({
         : new Date().toISOString().split("T")[0]
       const testDate = testData.test_date ? String(testData.test_date).split("T")[0] : ""
 
-      setPesoHumedo(Number(testData.sample_weight_grams) > 0 ? Number(testData.sample_weight_grams) : WET_SAMPLE_WEIGHT)
+      setPesoHumedoTxt(String(Number(testData.sample_weight_grams) > 0 ? Number(testData.sample_weight_grams) : WET_SAMPLE_WEIGHT))
       setMotivo("")
       setAntes({ mf: testData.fineness_modulus ?? null, remito: testData.remito || "", humedad: testData.moisture_percent ?? null })
       setFormData({
@@ -215,10 +212,20 @@ export function EditGranulometriaDialog({
       setLoadingData(false)
     }
 
-    if (materials.length > 0) {
-      loadTestData()
-    }
-  }, [open, testId, materials, allSuppliers])
+    loadTestData()
+  }, [open, testId])
+
+  // Ensayos sin ids (los viejos): material y proveedor por nombre, sin pisar lo que se haya elegido
+  useEffect(() => {
+    if (!nombres.agregado || !materials.length) return
+    const m = materials.find((x) => x.name === nombres.agregado)
+    if (m) setFormData((f) => (f.material_id ? f : { ...f, material_id: m.id }))
+  }, [materials, nombres.agregado])
+  useEffect(() => {
+    if (!nombres.proveedor || !formData.material_id) return
+    const sup = (allSuppliers[formData.material_id] || []).find((x) => x.name === nombres.proveedor)
+    if (sup) setFormData((f) => (f.supplier_id ? f : { ...f, supplier_id: sup.id }))
+  }, [allSuppliers, formData.material_id, nombres.proveedor])
 
   // Update filtered suppliers when material changes
   useEffect(() => {
@@ -348,6 +355,16 @@ export function EditGranulometriaDialog({
         return
       }
 
+      if (!(pesoHumedo > 0) || dryWeight > pesoHumedo) {
+        toast({
+          title: "Revisá los pesos",
+          description: `El peso seco (${dryWeight} g) no puede ser mayor que el peso húmedo (${pesoHumedo || "-"} g).`,
+          variant: "destructive",
+        })
+        setLoading(false)
+        return
+      }
+
       const moisture = moisturePercent || 0
       const results = calculateResults()
       const finenessModulus = calculateFinenessModulus(results)
@@ -426,6 +443,7 @@ export function EditGranulometriaDialog({
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent>
+          <DialogTitle className="sr-only">Cargando ensayo</DialogTitle>
           <div className="flex items-center justify-center p-8">
             <Loader2 className="h-8 w-8 animate-spin" />
           </div>
@@ -534,8 +552,15 @@ export function EditGranulometriaDialog({
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="sample_weight">Peso Muestra Humeda (g)</Label>
-              <Input id="sample_weight" type="number" value={pesoHumedo} disabled className="bg-muted" />
+              <Label htmlFor="sample_weight">Peso Muestra Humeda (g) *</Label>
+              <Input
+                id="sample_weight"
+                type="number"
+                step="0.01"
+                value={pesoHumedoTxt}
+                onChange={(e) => setPesoHumedoTxt(e.target.value)}
+                required
+              />
             </div>
 
             <div className="space-y-2">
@@ -549,6 +574,9 @@ export function EditGranulometriaDialog({
                 placeholder="Ej: 475"
                 required
               />
+              {Number.parseFloat(formData.dry_weight_grams) > pesoHumedo && (
+                <p className="text-sm text-destructive">El peso seco no puede ser mayor que el húmedo.</p>
+              )}
             </div>
 
             <div className="space-y-2">

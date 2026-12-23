@@ -324,6 +324,26 @@ export function AddGranulometriaDialog({ open, onOpenChange, plants, onTestAdded
       }
       const ingresoId = encontrados!.length === 1 ? encontrados![0].id : ingresoElegido
 
+      // Un ensayo por ingreso: si ya hay uno (pendiente o cargado) se completa o corrige con «Editar», no se duplica
+      if (ingresoId) {
+        const { data: previos, error: errPrevios } = await createClient()
+          .from("granulometria_tests")
+          .select("id, fineness_modulus")
+          .eq("stock_entry_id", ingresoId)
+          .limit(1)
+        if (errPrevios) throw errPrevios
+        if (previos && previos.length > 0) {
+          const pendiente = previos[0].fineness_modulus == null
+          const msg = pendiente
+            ? "Este ingreso ya tiene un ensayo pendiente: completalo con «Editar» en la tabla de ensayos."
+            : "Este ingreso ya tiene un ensayo cargado: si hay que corregirlo, usá «Editar» en la tabla de ensayos."
+          setRemitoError(msg)
+          toast({ title: "Ya hay un ensayo para este remito", description: msg, variant: "destructive" })
+          setLoading(false)
+          return
+        }
+      }
+
       const supabase = createClient()
       const dryWeight = Number.parseFloat(formData.dry_weight_grams)
 
@@ -332,6 +352,17 @@ export function AddGranulometriaDialog({ open, onOpenChange, plants, onTestAdded
         toast({
           title: "Error",
           description: "Debe ingresar el peso de muestra seca",
+          variant: "destructive",
+        })
+        setLoading(false)
+        return
+      }
+
+      const pesoHumedoAlta = Number.parseFloat(formData.sample_weight_grams)
+      if (!(pesoHumedoAlta > 0) || dryWeight > pesoHumedoAlta) {
+        toast({
+          title: "Revisá los pesos",
+          description: `El peso seco (${dryWeight} g) no puede ser mayor que el peso húmedo (${pesoHumedoAlta || "-"} g).`,
           variant: "destructive",
         })
         setLoading(false)
@@ -588,6 +619,9 @@ export function AddGranulometriaDialog({ open, onOpenChange, plants, onTestAdded
                 onChange={(e) => setFormData({ ...formData, dry_weight_grams: e.target.value })}
                 required
               />
+              {Number.parseFloat(formData.dry_weight_grams) > Number.parseFloat(formData.sample_weight_grams) && (
+                <p className="text-sm text-destructive">El peso seco no puede ser mayor que el húmedo.</p>
+              )}
             </div>
 
             <div className="space-y-2">
