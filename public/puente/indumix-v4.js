@@ -34,6 +34,8 @@
   var CLAVE_COLA = "rebucret_puente_cola"
   var CLAVE_RECHAZADOS = "rebucret_puente_rechazados"
   var CLAVE_MEMO = "rebucret_puente_memo"
+  // Índice de Indumix que el puente movió y todavía no confirmó que dejó como estaba (se guarda ANTES de escribir)
+  var CLAVE_PENDIENTE = "rebucret_puente_indice_movido"
   var RE_CODIGO = /^rbp1\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[A-Za-z0-9_-]{43}$/
   var RE_VARIABLE = /^(@GV|Receta)\.[A-Za-z0-9_.\[\]]{1,60}$/
   var COLA_MAX = 300
@@ -737,19 +739,27 @@
     return L
   }
 
+  /** Las pantallas de Indumix con las que se puede escribir un índice (lista blanca): INICIO, o la pestaña cerrada. */
+  function pantallaPermite(p) { return p === "inicio" || p === "cerrada" }
+  /** Para escribir, la configuración tiene que ser de hace menos de 2 min (con una llave prendida se baja cada 30 s). */
+  var CONFIG_ESCRIBE_MS = 2 * 60000
+
   function esCero(v) { var s = String(v == null ? "" : v).trim().toLowerCase(); return s === "0" || s === "false" }
 
   /**
    * «Reposo seguro» (6.2), antes de CADA escritura. null = se puede; si no, el motivo (texto corto para la pantalla).
    * x = {ahora, llave, config_at, indumix_ok_at, valores (núcleo), estado, abierta, nucleo_quieto_desde, ultimo_fin,
    *      diagnostico, instancias, pantalla, prohibida, ajeno_at, manual_at, bloqueado, freno_hasta}
+   * Las horas son de un reloj que no salta (`performance.now()` en la PC): una hora «del futuro» cuenta como vieja.
+   * Pantalla de Indumix: LISTA BLANCA, solo «inicio» o «cerrada» (cualquier otra, o no saber cuál es, no escribe).
    */
   function reposoSeguro(x) {
     var a = x.ahora
+    var vieja = function (t, ms) { return t == null || !(t > 0) || a - t < 0 || a - t > ms }
     if (x.bloqueado) return "bloqueado (" + x.bloqueado + "): recargá la pestaña del puente"
     if (!x.llave) return "llave apagada en el sistema"
-    if (!x.config_at || a - x.config_at > 15 * 60000) return "configuración vieja"
-    if (!x.indumix_ok_at || a - x.indumix_ok_at > 5000) return "Indumix sin responder"
+    if (vieja(x.config_at, CONFIG_ESCRIBE_MS)) return "configuración vieja"
+    if (vieja(x.indumix_ok_at, 5000)) return "Indumix sin responder"
     var v = x.valores || {}
     if (normalProceso(v[V.proceso]) !== "FIN") return "planta en proceso"
     var pbs = Object.keys(v).filter(function (k) { return /^@GV\.PB_/.test(k) })
@@ -760,8 +770,7 @@
     if (x.ultimo_fin != null && a - x.ultimo_fin < 180000) return "carga recién terminada"
     if (x.diagnostico) return "diagnóstico abierto"
     if ((x.instancias || 1) > 1) return "hay otro puente abierto"
-    if (x.pantalla === "desconocida") return "no se ve qué pantalla tiene Indumix"
-    if (x.prohibida && x.pantalla === x.prohibida) return (x.prohibida === "recetas" ? "RECETAS" : "REPORTE") + " abierta en Indumix"
+    if (!pantallaPermite(x.pantalla)) return x.pantalla === "desconocida" ? "no se ve qué pantalla tiene Indumix" : x.pantalla === "recetas" ? "RECETAS abierta en Indumix" : x.pantalla === "reporte" ? "REPORTE abierta en Indumix" : "Indumix no está en INICIO"
     if (x.ajeno_at != null && a - x.ajeno_at < 30 * 60000) return "alguien usó la pantalla de Indumix"
     if (x.manual_at != null && a - x.manual_at < 30 * 60000) return "intervención manual reciente"
     if (x.freno_hasta && a < x.freno_hasta) return "Indumix lento"
@@ -792,6 +801,20 @@
     }
   }
 
+  var PEDIDO_VENCE_MS = 10 * 60000
+  /**
+   * «Leer las 20 recetas ahora» (decisión 1: el barrido es a mano, no automático). p = {desde, intentos} | null;
+   * motivo = lo que da reposoSeguro (null = se puede). Se prueba al tocar y, si no se puede, UNA vez más a los 5 min;
+   * a los 10 min el pedido vence (hay que volver a tocar). Devuelve {pedido (lo que sigue pendiente), correr, vencido}.
+   */
+  function pedidoBarrido(p, ahora, motivo) {
+    if (!p) return { pedido: null, correr: false, vencido: false }
+    if (!(ahora - p.desde <= PEDIDO_VENCE_MS)) return { pedido: null, correr: false, vencido: true }
+    if (!motivo) return { pedido: null, correr: true, vencido: false }
+    if ((p.intentos || 0) >= 1) return { pedido: null, correr: false, vencido: true }
+    return { pedido: { desde: p.desde, intentos: (p.intentos || 0) + 1 }, correr: false, vencido: false }
+  }
+
   /** Orden del barrido (6.4.2): de o+1 a max y después de 1 a o (termina cerca del original). */
   function ordenBarrido(o, max) {
     var l = []
@@ -803,29 +826,79 @@
   function elegir(v, nombres) { var o = {}; (nombres || []).forEach(function (k) { o[k] = v ? v[k] : undefined }); return o }
   function iguales(a, b, nombres) { return JSON.stringify(elegir(a, nombres)) === JSON.stringify(elegir(b, nombres)) }
 
+  /** ¿El error de una escritura es de antes de mandar el pedido? (tope del limitador o reposo revisado en el turno) */
+  function noSalio(e) { return !!(e && e.noEnviada) || /tope/.test(String((e && e.message) || e)) }
+
+  /**
+   * Restaura un índice (6.4.3) y lo verifica. Siempre escribe `o` (también si ya parece estar), salvo que el índice
+   * muestre un valor que no puso el puente (`conocidos` = lo que había, lo que pidió y lo que confirmó): ese es de una
+   * persona y no se pisa. Verifica con dos lecturas (300 ms) iguales, hasta 2 reintentos, que el índice sea `o` y que
+   * `verificar(lectura)` dé verdadero. Si el índice no quedó en `o`, vuelve a escribir UNA vez.
+   * Devuelve {restaurado, verificado, persona, escritas} (escritas = pedidos que salieron o pudieron salir).
+   */
+  function restaurarIndice(dep, variable, o, todas, conocidos, verificar) {
+    var r = { restaurado: false, verificado: false, persona: false, escritas: 0 }
+    var leerDos = function (intento) {
+      return Promise.resolve(dep.esperar(intento === 0 ? 700 : 300)).then(function () { return dep.leer(todas) }).then(function (a) {
+        return Promise.resolve(dep.esperar(300)).then(function () { return dep.leer(todas) }).then(function (b) {
+          var ok = entero(a[variable]) === o && entero(b[variable]) === o
+          if (ok && JSON.stringify(a) === JSON.stringify(b)) return { idx: true, editor: verificar ? !!verificar(a) : true }
+          if (intento < 2) return leerDos(intento + 1)
+          return { idx: ok, editor: false }
+        })
+      }, function () { if (intento < 2) return leerDos(intento + 1); return { idx: false, editor: false } })
+    }
+    var escribir = function (vez) {
+      return Promise.resolve().then(function () { return dep.escribir(variable, o, true) }).then(function () { r.escritas++ }, function (e) {
+        if (!noSalio(e)) r.escritas++ // cortada por tiempo: pudo aplicarse
+      }).then(function () { return leerDos(0) }).then(function (v) {
+        r.restaurado = v.idx
+        r.verificado = v.idx && v.editor
+        if (!v.idx && vez === 0) return Promise.resolve(dep.esperar(1000)).then(function () { return escribir(1) })
+      })
+    }
+    return Promise.resolve().then(function () { return dep.leer([variable]) }).then(function (x) {
+      var v = entero(x[variable])
+      if (conocidos.indexOf(v) < 0) r.persona = true
+    }, function () { /* no se pudo leer: se restaura igual */ }).then(function () {
+      if (r.persona) { r.restaurado = null; r.verificado = null; return }
+      return escribir(0)
+    }).then(function () { return r })
+  }
+
   /**
    * Recorre un índice de pantalla de Indumix (6.4), para el barrido de recetas y para los reportes:
    * 1. Lee el original `o` (si no es entero 1..max, NO escribe nada) y la foto S0.
-   * 2. Por cada número: reposo seguro y pantalla; el índice tiene que seguir en lo que dejó el puente (si no, lo movió
-   *    una persona: corta SIN restaurar); escribe; espera 700 ms; dos lecturas con 300 ms (hasta 2 reintentos); el
-   *    núcleo no puede cambiar (si cambia, corta y restaura). Pausa de 1 s.
-   * 3. Siempre (salvo que lo haya movido una persona): restaura `o`, espera 700 ms y verifica (`op.verificar`).
-   * 4. Como mucho `maxMs` (60 s).
-   * dep = {leer(vars), escribir(variable, n, restaurar), esperar(ms), ahora(), seguro() → motivo|null, pantalla()}
-   * op = {variable, max, numeros, vars, nucleo, prohibida, maxMs, verificar(r, S0), alLeer(n, valores)}
+   * 2. Por cada número: reposo seguro y pantalla (solo INICIO o cerrada); el índice tiene que seguir en lo que dejó el
+   *    puente (si no, lo movió una persona: corta SIN restaurar); escribe (cuenta como escrita apenas sale el pedido);
+   *    espera 700 ms; dos lecturas con 300 ms (hasta 2 reintentos); el núcleo no puede cambiar (si cambia, corta y
+   *    restaura). Si la lectura muestra el valor de antes, la escritura no se aplicó: corta y restaura. Es «persona»
+   *    solo si el valor leído no es ni el pedido ni el de antes. Pausa de 1 s.
+   * 3. Siempre que salió al menos un pedido (también al cortar o por un error, salvo una persona): `restaurarIndice`.
+   * 4. Como mucho `maxMs` (60 s; el barrido de recetas pasa 90).
+   * dep = {leer(vars), escribir(variable, n, restaurar), esperar(ms), ahora(), seguro() → motivo|null, pantalla(),
+   *        anotar?(pendiente|null)} — `anotar` guarda el índice movido antes de escribir (y null al dejarlo como estaba)
+   * op = {variable, max, numeros, vars, nucleo, maxMs, verificar(r, S0), alLeer(n, valores)}
    */
   function recorrerIndice(dep, op) {
     var t0 = dep.ahora()
     var res = { variable: op.variable, original: null, leidos: [], escritas: 0, restaurado: null, verificado: null, cortado_por: null, duracion_s: 0, tope: false }
     var todas = [op.variable].concat(op.vars || [], op.nucleo || [])
-    var S0 = null, ultimo = null, persona = false
-    var leerPar = function (n, intento) {
+    var S0 = null, ultimo = null, pedido = null, persona = false, o = null
+    var anotar = function (x) { if (dep.anotar) try { dep.anotar(x) } catch (e) { /* nada */ } }
+    var leerPar = function (n, antes, intento) {
       return Promise.resolve(dep.esperar(intento === 0 ? 700 : 300)).then(function () { return dep.leer(todas) }).then(function (a) {
         return Promise.resolve(dep.esperar(300)).then(function () { return dep.leer(todas) }).then(function (b) {
-          if (entero(a[op.variable]) !== n || entero(b[op.variable]) !== n) { persona = true; throw new Error("persona") }
+          var ia = entero(a[op.variable]), ib = entero(b[op.variable])
+          if (ia !== n || ib !== n) {
+            // Ni lo pedido ni lo de antes: lo movió una persona. Lo de antes: no se aplicó (todavía)
+            if ((ia !== n && ia !== antes) || (ib !== n && ib !== antes)) { persona = true; throw new Error("persona") }
+            if (intento < 2) return leerPar(n, antes, intento + 1)
+            throw new Error("no_aplicada")
+          }
           if (!iguales(a, S0, op.nucleo) || !iguales(b, S0, op.nucleo)) throw new Error("nucleo")
           if (JSON.stringify(a) === JSON.stringify(b)) return a
-          if (intento < 2) return leerPar(n, intento + 1)
+          if (intento < 2) return leerPar(n, antes, intento + 1)
           throw new Error("inestable")
         })
       })
@@ -837,40 +910,74 @@
       if (dep.ahora() - t0 > (op.maxMs || 60000)) return Promise.reject(new Error("tiempo"))
       var m = dep.seguro()
       if (m) return Promise.reject(new Error("reposo: " + m))
-      var p = dep.pantalla()
-      if (p === "desconocida" || (op.prohibida && p === op.prohibida)) return Promise.reject(new Error("pantalla"))
+      if (!pantallaPermite(dep.pantalla())) return Promise.reject(new Error("pantalla"))
+      var antes = ultimo
       return Promise.resolve(dep.leer([op.variable])).then(function (x) {
-        if (entero(x[op.variable]) !== ultimo) { persona = true; throw new Error("persona") }
-        return Promise.resolve().then(function () { return dep.escribir(op.variable, n, false) }).then(function () { res.escritas++; ultimo = n }, function (e) {
-          if (/tope/.test(String(e && e.message))) { res.tope = true; throw new Error("tope") }
+        if (entero(x[op.variable]) !== antes) { persona = true; throw new Error("persona") }
+        anotar({ variable: op.variable, original: o, escrito: n })
+        pedido = n
+        res.escritas++ // salió (o puede salir) el pedido: desde acá, siempre se restaura
+        return Promise.resolve().then(function () { return dep.escribir(op.variable, n, false) }).then(null, function (e) {
+          var msg = String((e && e.message) || e)
+          if (noSalio(e)) { res.escritas--; pedido = antes }
+          if (/tope/.test(msg)) { res.tope = true; throw new Error("tope") }
+          if (/^reposo: /.test(msg)) throw new Error(msg)
           throw new Error("indumix")
         })
-      }).then(function () { return leerPar(n, 0) }).then(function (a) {
+      }).then(function () { return leerPar(n, antes, 0) }).then(function (a) {
+        ultimo = n
         res.leidos.push({ numero: n, valores: a })
         if (op.alLeer) op.alLeer(n, a)
         return Promise.resolve(dep.esperar(1000)).then(paso)
       })
     }
+    var MOTIVOS = ["persona", "nucleo", "inestable", "tope", "tiempo", "pantalla", "no_aplicada"]
     return Promise.resolve().then(function () { return dep.leer(todas) }).then(function (v) {
       S0 = v
-      var o = entero(v[op.variable])
-      if (o == null || o < 1 || o > op.max) { res.cortado_por = "original_desconocido"; return null }
+      o = entero(v[op.variable])
+      if (o == null || o < 1 || o > op.max) { o = null; res.cortado_por = "original_desconocido"; return null }
       res.original = o
       ultimo = o
       return paso().catch(function (e) {
         var msg = String((e && e.message) || e)
-        res.cortado_por = /^reposo: /.test(msg) ? msg.slice(8, 48) : ["persona", "nucleo", "inestable", "tope", "tiempo", "pantalla"].indexOf(msg) >= 0 ? msg : "indumix"
+        res.cortado_por = /^reposo: /.test(msg) ? msg.slice(8, 48) : MOTIVOS.indexOf(msg) >= 0 ? msg : "indumix"
       }).then(function () {
-        if (persona || res.escritas === 0) { res.restaurado = persona ? null : true; res.verificado = persona ? null : true; return }
-        return Promise.resolve().then(function () { return dep.escribir(op.variable, o, true) }).then(function () {
-          res.escritas++
-          return Promise.resolve(dep.esperar(700)).then(function () { return dep.leer(todas) })
-        }).then(function (r) {
-          res.restaurado = entero(r[op.variable]) === o
-          res.verificado = res.restaurado && (op.verificar ? !!op.verificar(r, S0) : true)
-        }, function () { res.restaurado = false; res.verificado = false })
+        if (persona) { res.restaurado = null; res.verificado = null; anotar(null); return }
+        if (res.escritas === 0) { res.restaurado = true; res.verificado = true; anotar(null); return }
+        var conocidos = [o, ultimo, pedido].filter(function (x, k, l) { return x != null && l.indexOf(x) === k })
+        return restaurarIndice(dep, op.variable, o, todas, conocidos, function (r) { return op.verificar ? op.verificar(r, S0) : true }).then(function (r) {
+          res.escritas += r.escritas
+          if (r.persona) { res.cortado_por = "persona"; res.restaurado = null; res.verificado = null; anotar(null); return }
+          res.restaurado = r.restaurado
+          res.verificado = r.verificado
+          if (r.restaurado) anotar(null) // si no quedó, el pendiente sigue guardado para restaurarlo después
+        })
       })
     }, function () { res.cortado_por = "indumix" }).then(function () {
+      res.duracion_s = Math.round((dep.ahora() - t0) / 1000)
+      return res
+    })
+  }
+
+  /**
+   * Un índice que quedó movido de antes (la pestaña se recargó o se cortó en medio de un barrido; M4): con reposo seguro
+   * y si el índice sigue en lo que escribió el puente (o en el original), lo deja en el original y verifica. Si muestra
+   * otro valor, es de una persona: no se toca. p = {variable, original, escrito}. Devuelve el resultado como un recorrido.
+   */
+  function restaurarPendiente(dep, p) {
+    var t0 = dep.ahora()
+    var res = { variable: p && p.variable, original: p ? entero(p.original) : null, leidos: [], escritas: 0, restaurado: null, verificado: null, cortado_por: "pendiente", duracion_s: 0, tope: false }
+    var r = p && ESCRITURAS[p.variable]
+    if (!r || res.original == null || res.original < r[0] || res.original > r[1]) { res.cortado_por = "original_desconocido"; return Promise.resolve(res) }
+    var m = dep.seguro()
+    if (m) { res.cortado_por = "reposo: " + m; return Promise.resolve(res) }
+    if (!pantallaPermite(dep.pantalla())) { res.cortado_por = "pantalla"; return Promise.resolve(res) }
+    var conocidos = [res.original, entero(p.escrito)].filter(function (x) { return x != null })
+    return restaurarIndice(dep, p.variable, res.original, [p.variable], conocidos, null).then(function (x) {
+      res.escritas = x.escritas
+      res.restaurado = x.restaurado
+      res.verificado = x.verificado
+      if (x.persona) res.cortado_por = "persona"
       res.duracion_s = Math.round((dep.ahora() - t0) / 1000)
       return res
     })
@@ -883,6 +990,9 @@
     return c
   }
 
+  // 20 pasos de ~2,7 s (leer, escribir, 700 + 300 ms, dos lecturas, 1 s de pausa, con el núcleo intercalado) + restaurar
+  var BARRIDO_MAX_MS = 90000
+
   /** El barrido de las 20 recetas (6.4) con el índice de RECETAS: lo que sube y los eventos `indices` / `barrido_cortado`. */
   function barrerRecetas(dep, op) {
     var nucleo = [V.contador, V.proceso, V.ciclo, V.pb_inicio, V.receta]
@@ -891,7 +1001,7 @@
       var o = entero(v[V_RECETA.abierta])
       var numeros = op && op.numeros ? op.numeros : o != null && o >= 1 && o <= 20 ? ordenBarrido(o, 20) : []
       return recorrerIndice(dep, {
-        variable: V_RECETA.abierta, max: 20, numeros: numeros, vars: editor, nucleo: nucleo, prohibida: "recetas", maxMs: 60000,
+        variable: V_RECETA.abierta, max: 20, numeros: numeros, vars: editor, nucleo: nucleo, maxMs: BARRIDO_MAX_MS,
         verificar: function (r, S0) { return iguales(r, S0, editor) },
       })
     }, function () { return { variable: V_RECETA.abierta, original: null, leidos: [], escritas: 0, restaurado: null, verificado: null, cortado_por: "indumix", duracion_s: 0, tope: false } })
@@ -915,18 +1025,37 @@
 
   /**
    * Lectura pasiva del editor de RECETAS (6.4, sin escribir): la receta `n` con los campos quietos ≥ 6 s (dos lecturas
-   * iguales) y sin que nadie la esté editando → se sube una vez por huella. Devuelve {memo, subir: {numero, campos} | null}.
+   * iguales) y sin que nadie la esté editando se sube una vez por huella, SOLO si son los valores guardados:
+   * - los mismos que tenía al abrirse (no cambió nada desde que se abrió esa receta en el editor), o
+   * - los mismos con los que se vio GUARDAR (`Receta.beReceta` = 1).
+   * Lo editado y no guardado no se sube nunca. Al arrancar el puente (o después de un barrido) no se vio la apertura:
+   * hasta que se abra otra receta, solo cuenta GUARDAR. Si la primera lectura después de cambiar de receta todavía trae
+   * los valores de la anterior (el editor no cargó), la apertura se toma de la lectura siguiente.
+   * Devuelve {memo, subir: {numero, campos} | null}.
    */
   function pasivaReceta(memo, lectura, ahora, editando) {
-    var m = copia(memo || { n: null, clave: null, desde: null, subidas: [] })
+    var m = copia(memo || { n: null, clave: null, desde: null, subidas: [], apertura: null, asentando: false, guardadas: [] })
+    m.guardadas = m.guardadas || []
     if (!lectura || !lectura.ok) return { memo: m, subir: null }
     var v = lectura.valores || {}
     var n = entero(v[V_RECETA.abierta])
-    if (n == null || n < 1 || n > 20) { m.n = null; m.clave = null; return { memo: m, subir: null } }
+    if (n == null || n < 1 || n > 20) { m.n = null; m.clave = null; m.apertura = null; m.asentando = false; return { memo: m, subir: null } }
     var campos = camposEditor(v)
-    var clave = n + "|" + JSON.stringify(campos)
-    if (n !== m.n || clave !== m.clave) { m.n = n; m.clave = clave; m.desde = ahora; return { memo: m, subir: null } }
+    var sinNumero = JSON.stringify(campos)
+    var clave = n + "|" + sinNumero
+    if (entero(v[V_RECETA.guardar]) === 1 && m.guardadas.indexOf(clave) < 0) m.guardadas = m.guardadas.concat([clave]).slice(-20)
+    if (n !== m.n) {
+      var antes = m.n != null && m.clave ? m.clave.slice(m.clave.indexOf("|") + 1) : null
+      var arranque = m.n == null && m.clave == null && m.desde == null
+      m.n = n; m.clave = clave; m.desde = ahora
+      m.apertura = arranque ? null : antes === sinNumero ? null : clave
+      m.asentando = !arranque && antes === sinNumero
+      return { memo: m, subir: null }
+    }
+    if (m.asentando) { m.asentando = false; m.apertura = clave }
+    if (clave !== m.clave) { m.clave = clave; m.desde = ahora; return { memo: m, subir: null } }
     if (editando || ahora - m.desde < 6000 || m.subidas.indexOf(clave) >= 0 || !Object.keys(campos).length) return { memo: m, subir: null }
+    if (clave !== m.apertura && m.guardadas.indexOf(clave) < 0) return { memo: m, subir: null }
     m.subidas = m.subidas.concat([clave]).slice(-60)
     return { memo: m, subir: { numero: n, campos: campos } }
   }
@@ -941,7 +1070,8 @@
     if (s.charAt(0) !== "/") s = "/" + s
     if (/cgi-bin|\?|#|\.\.|\\|\.exe/i.test(s)) return null
     if (!/^\/[A-Za-z0-9_.\-\/]{1,120}$/.test(s)) return null
-    if (!/\.(html?|js|xml|txt|json)$/i.test(s) && s !== "/") return null
+    // Solo páginas y scripts de la pantalla (.htm, .html, .js)
+    if (!/\.(html?|js)$/i.test(s)) return null
     return s
   }
 
@@ -985,7 +1115,9 @@
     demoraTurno: demoraTurno, crearTurnero: crearTurnero, aislar: aislar, crearLimitador: crearLimitador, reposoSeguro: reposoSeguro,
     pantallaIndumix: pantallaIndumix, ordenBarrido: ordenBarrido, recorrerIndice: recorrerIndice, barrerRecetas: barrerRecetas,
     eventosDeRecorrido: eventosDeRecorrido, camposEditor: camposEditor, pasivaReceta: pasivaReceta, urlDescubrible: urlDescubrible,
-    extraerNombres: extraerNombres, claveConsumo: claveConsumo,
+    extraerNombres: extraerNombres, claveConsumo: claveConsumo, restaurarIndice: restaurarIndice, restaurarPendiente: restaurarPendiente,
+    pantallaPermite: pantallaPermite, CONFIG_ESCRIBE_MS: CONFIG_ESCRIBE_MS, BARRIDO_MAX_MS: BARRIDO_MAX_MS, PEDIDO_VENCE_MS: PEDIDO_VENCE_MS,
+    pedidoBarrido: pedidoBarrido,
   }
   if (typeof window === "undefined" || typeof document === "undefined") { raiz.PuenteRebucret = api; return }
 
@@ -1007,6 +1139,8 @@
     borrar: function (k) { try { w.localStorage.removeItem(k) } catch (e) { /* nada */ } },
   }
   var rnd = function (b) { return w.crypto.getRandomValues(b) }
+  // Reloj para medir tiempos (no salta si alguien cambia la hora de la PC): todo lo que decide si se puede escribir
+  var mono = function () { return w.performance && typeof w.performance.now === "function" ? w.performance.now() : Date.now() }
   var INSTANCIA = nuevoId(rnd).slice(0, 16)
 
   // ── Esperas con un Worker (los temporizadores de una pestaña en segundo plano se frenan hasta 1 min) ──
@@ -1052,7 +1186,7 @@
   var pie = el("div", "color:#64748b;font-size:11px;margin-top:10px", "Este puente no maneja la planta y nunca frena un botón: solo lee. Lo único que mueve es qué receta o reporte muestra Indumix en pantalla, con la planta quieta y la llave prendida en el sistema. No cierres esta pestaña. Versión " + VERSION + ".")
   var botones = el("div", "margin-top:6px")
   function boton(texto, fn) { var b = el("button", "margin:2px 6px 2px 0;padding:4px 8px;border:1px solid #94a3b8;border-radius:5px;background:#fff;cursor:pointer;font-size:12px", texto); b.addEventListener("click", fn); return b }
-  var bLeer = boton("Leer las 20 recetas ahora", function () { S.barridoPedido = true; S.barridoNoAntes = 0; pintar() })
+  var bLeer = boton("Leer las 20 recetas ahora", function () { S.barridoPedido = { desde: Date.now(), intentos: 0 }; S.barridoNoAntes = 0; S.esperandoRecetas = null; pintar() })
   var bDiag = boton("Diagnóstico", function () { abrirDiagnostico() })
   var bCodigo = boton("Cambiar código", function () { pedirCodigo(true) })
   botones.appendChild(bLeer)
@@ -1082,13 +1216,40 @@
     extras: {}, cuarentena: [], fallasExtras: 0, aislando: false, memoHumedad: null, memoAlarmas: null, memoManual: null, memoCorte: null, memoPasiva: null,
     latencias: [], sinRespuesta: 0, frenoHasta: 0, ultimaOkNucleo: 0, nucleoClave: null, nucleoQuietoDesde: null, ultimoFin: null,
     instancias: 1, idxReceta: null, idxReporte: null, ajenoReceta: null, ajenoReporte: null, ultimoManual: null,
-    barridoPedido: false, ultimoBarrido: 0, barridoNoAntes: 0, resultadoBarrido: null, esperandoRecetas: null, ultimoConsumo: 0,
+    barridoPedido: null, ultimoBarrido: 0, barridoNoAntes: 0, resultadoBarrido: null, esperandoRecetas: null, ultimoConsumo: 0,
+    // Con el reloj `mono` (reposo seguro): configuración bajada y freno por demora
+    mConfig: 0, mFreno: 0,
+    // Barrido o reportes en curso (corren aparte del tic: el núcleo se sigue leyendo y el estado se sigue mandando)
+    recorriendo: false, pendiente: null, pendienteNoAntes: 0,
   }
   var limitador = crearLimitador({ por_hora: 150 })
   try { var mm = JSON.parse(ls.leer(CLAVE_MEMO) || "null"); if (mm && mm.contador != null && Date.now() - mm.at < 7 * 86400000) S.memo = { contador: mm.contador, abierta: null, previos: null, ultima_buena: null, ultima_mala: null, quieto_ms: 0, estado: "desconocido" } } catch (e) { /* nada */ }
 
   function presupuesto() { return normalizarPresupuesto(S.config && S.config.presupuesto) }
-  var turnero = crearTurnero({ ahora: function () { return Date.now() }, esperar: esperar }, PRESUPUESTO)
+  var turnero = crearTurnero({ ahora: mono, esperar: esperar }, PRESUPUESTO)
+  try {
+    var pend = JSON.parse(ls.leer(CLAVE_PENDIENTE) || "null")
+    if (pend && Object.prototype.hasOwnProperty.call(ESCRITURAS, pend.variable)) S.pendiente = { variable: pend.variable, original: entero(pend.original), escrito: entero(pend.escrito), at: pend.at || null }
+  } catch (e) { /* nada */ }
+  function anotarPendiente(x) {
+    S.pendiente = x ? { variable: x.variable, original: x.original, escrito: x.escrito, at: new Date().toISOString() } : null
+    if (x) ls.guardar(CLAVE_PENDIENTE, JSON.stringify(S.pendiente)); else ls.borrar(CLAVE_PENDIENTE)
+  }
+
+  /** Un pedido a Indumix con tiempo máximo (2,5 s): se corta con AbortController y con una espera del Worker. */
+  function conTiempo(fn, ms) {
+    var ctl = typeof AbortController !== "undefined" ? new AbortController() : null
+    var hecho = false
+    var corte = esperar(ms || 2500).then(function () {
+      if (hecho) return
+      if (ctl) try { ctl.abort() } catch (e) { /* nada */ }
+      var e = new Error("Indumix no respondió a tiempo")
+      e.name = "AbortError"
+      throw e
+    })
+    var pedido = Promise.resolve().then(function () { return fn(ctl ? ctl.signal : undefined) })
+    return Promise.race([pedido, corte]).then(function (r) { hecho = true; return r }, function (e) { hecho = true; throw e })
+  }
 
   function cola() { try { return JSON.parse(ls.leer(CLAVE_COLA) || "[]") } catch (e) { return [] } }
   function guardarCola(c) { ls.guardar(CLAVE_COLA, JSON.stringify(c)) }
@@ -1111,9 +1272,12 @@
     if (!cfg) return ""
     var r = S.resultadoBarrido
     var base = r ? "Recetas: " + r.texto + " " + hm(r.at) : "Recetas: sin barrido todavía"
-    if (limitador.bloqueado) return "Recetas: no escribe más (" + limitador.bloqueado + "). Recargá la pestaña del puente y avisá a Bautista."
+    if (limitador.bloqueado) return "Recetas: no escribe más (" + limitador.bloqueado + "). Recargá la pestaña del puente y avisá en el sistema."
+    var p = S.pendiente
+    if (p) return "Quedó " + (p.variable === NE_REPORTE ? "el reporte" : "la receta") + " " + (p.escrito || "?") + " en pantalla (estaba la " + (p.original || "?") + "): se deja como estaba con la planta quieta"
     if (!cfg.lee_recetas) return base + " · llave apagada (solo lectura pasiva)"
     if (S.esperandoRecetas && (S.barridoPedido || Number(cfg.barrido_cada_min) > 0)) return base + " · esperando (" + S.esperandoRecetas + ")"
+    if (S.recorriendo) return base + " · leyendo…"
     if (S.barridoPedido) return base + " · por leer"
     if (!(Number(cfg.barrido_cada_min) > 0)) return base + " · automático apagado: tocá «Leer las 20 recetas ahora»"
     return base + " · próxima " + hm(S.ultimoBarrido + Number(cfg.barrido_cada_min) * 60000)
@@ -1212,6 +1376,7 @@
         var cambioIntervalo = !S.config || S.config.intervalo_carga_ms !== j.intervalo_carga_ms
         S.config = j
         S.configAt = Date.now()
+        S.mConfig = mono()
         S.frenado = null
         S.pausado = false
         S.sinInternetDesde = null
@@ -1231,25 +1396,25 @@
     return lotes.reduce(function (p, lote) {
       return p.then(function () {
         return turnero.pedir(prioridad == null ? 6 : prioridad, prioridad + "|" + lote.join(","), lote.length, function () {
-          var ctl = typeof AbortController !== "undefined" ? new AbortController() : null
-          var t0 = Date.now()
-          var t = setTimeout(function () { if (ctl) ctl.abort() }, 2500)
-          return fetch(ORIGEN + "/cgi-bin/ILRReadValues.exe", { method: "POST", body: armarPedido(lote), cache: "no-store", credentials: "same-origin", signal: ctl ? ctl.signal : undefined })
-            .then(function (r) { if (!r.ok) throw new Error("Indumix respondió " + r.status); return r.text() })
-            .then(function (txt) {
-              clearTimeout(t)
-              S.latencias = S.latencias.concat([Date.now() - t0]).slice(-10)
-              S.sinRespuesta = 0
-              return parsearRespuesta(txt)
-            }, function (e) {
-              clearTimeout(t)
-              if (e && e.name === "AbortError") S.sinRespuesta++
-              throw e
-            })
+          var t0 = mono()
+          return conTiempo(function (signal) {
+            return fetch(ORIGEN + "/cgi-bin/ILRReadValues.exe", { method: "POST", body: armarPedido(lote), cache: "no-store", credentials: "same-origin", signal: signal })
+              .then(function (r) { if (!r.ok) throw new Error("Indumix respondió " + r.status); return r.text() })
+          }).then(function (txt) {
+            S.latencias = S.latencias.concat([mono() - t0]).slice(-10)
+            S.sinRespuesta = 0
+            return parsearRespuesta(txt)
+          }, function (e) {
+            if (e && e.name === "AbortError") S.sinRespuesta++
+            throw e
+          })
         }).then(function (v) { for (var k in v) out[k] = v[k] })
       })
     }, Promise.resolve()).then(function () {
-      if (frenoDemora(S.latencias, S.sinRespuesta, presupuesto()) && S.frenoHasta < Date.now()) S.frenoHasta = Date.now() + presupuesto().freno_min * 60000
+      if (frenoDemora(S.latencias, S.sinRespuesta, presupuesto()) && S.frenoHasta < Date.now()) {
+        S.frenoHasta = Date.now() + presupuesto().freno_min * 60000
+        S.mFreno = mono() + presupuesto().freno_min * 60000
+      }
       return out
     })
   }
@@ -1277,7 +1442,7 @@
     leerIndumix(S.config.variables_estado, 0).then(function (v) { return { ok: true, valores: v } }, function (e) { return { ok: false, error: String((e && e.message) || e).slice(0, 200) } })
       .then(function (lectura) {
         var abiertaAntes = S.memo && S.memo.abierta ? S.memo.abierta.contador : null
-        if (lectura.ok) { S.indumixOk = true; S.indumixDesde = null; S.indumixError = null; S.ultimaOkNucleo = Date.now() }
+        if (lectura.ok) { S.indumixOk = true; S.indumixDesde = null; S.indumixError = null; S.ultimaOkNucleo = mono() }
         else { if (S.indumixOk !== false) S.indumixDesde = ahora; S.indumixOk = false; S.indumixError = lectura.error }
         var rc = detectarCorte(S.memoCorte, lectura.ok, lectura.error, abiertaAntes, ahora)
         S.memoCorte = rc.memo
@@ -1290,19 +1455,20 @@
           var sinTextos = {}
           for (var k in lectura.valores) if (k !== V.cliente && k !== V.camion && k !== V.observacion) sinTextos[k] = lectura.valores[k]
           var clave = JSON.stringify(sinTextos)
-          if (clave !== S.nucleoClave) { S.nucleoClave = clave; S.nucleoQuietoDesde = ahora }
+          if (clave !== S.nucleoClave) { S.nucleoClave = clave; S.nucleoQuietoDesde = mono() }
         }
         var hum = (S.memoHumedad && S.memoHumedad.conf) || {}
         r.eventos.forEach(function (e) {
           if (e.tipo === "carga_nueva") for (var s in hum) e.datos["h_" + s] = hum[s]
-          if (e.tipo === "fin_sospechado" || e.tipo === "carga_terminada") S.ultimoFin = e.at || ahora
+          if (e.tipo === "fin_sospechado" || e.tipo === "carga_terminada") S.ultimoFin = mono()
           agregarEvento(e)
           if (e.tipo === "fin_sospechado" || e.tipo === "carga_terminada" || e.tipo === "carga_nueva" || e.tipo === "visto_tarde") S.reportePendiente = Math.max(Number(S.reportePendiente) || 0, 3)
           if (e.tipo === "fin_sospechado" || e.tipo === "carga_terminada") S.consumoPendiente = "fin"
         })
         return (lectura.ok ? leerExtras(ahora) : Promise.resolve()).then(function () {
-          // El editor de recetas se mira al ritmo de reposo aunque la planta cargue
-          var recetas = lectura.ok && tocaLeer(ahora, S.ultimaReceta, reposo, ritmo.intervalo_carga_ms)
+          // El editor de recetas se mira al ritmo de reposo aunque la planta cargue (no durante un barrido o una pasada
+          // de reportes: el índice lo está moviendo el puente, y el recorrido mira por su cuenta si lo toca una persona)
+          var recetas = lectura.ok && !S.recorriendo && tocaLeer(ahora, S.ultimaReceta, reposo, ritmo.intervalo_carga_ms)
           if (recetas) S.ultimaReceta = ahora
           return recetas ? mirarRecetas(ahora) : null
         }).then(function () { return enviarEstado(lectura, ahora) })
@@ -1310,10 +1476,24 @@
       .then(function () { return subirReporte() })
       .then(function () { return subirRecetas() })
       .then(function () { return leerConsumos() })
-      .then(function () { return pasadaDeReportes() })
-      .then(function () { return barrido() })
       .catch(function () { /* se reintenta en el próximo tic */ })
-      .then(function () { S.ocupado = false; pintar() })
+      .then(function () { S.ocupado = false; pintar(); recorridos() })
+  }
+
+  /**
+   * Barrido de recetas, pasada de reportes y un índice que quedó movido: corren APARTE del tic (B1). Mientras tanto el
+   * tic sigue leyendo el núcleo (prioridad 0 en el turnero), detectando cortes y mandando el estado; el reposo seguro de
+   * cada paso usa esas lecturas. De a un recorrido por vez.
+   */
+  function recorridos() {
+    if (S.recorriendo || S.otro || !S.codigo || S.frenado || !S.config) return
+    S.recorriendo = true
+    Promise.resolve()
+      .then(function () { return indicePendiente() })
+      .then(function (sigue) { return sigue ? null : pasadaDeReportes() })
+      .then(function () { return S.pendiente ? null : barrido() })
+      .catch(function () { /* se reintenta en el próximo tic */ })
+      .then(function () { S.recorriendo = false; pintar() })
   }
 
   /** Momento de la planta para los cambios manuales. */
@@ -1342,7 +1522,7 @@
       a.eventos.forEach(agregarEvento)
       var mn = detectarManual(S.memoManual, v, (x.manual && x.manual.lista) || [], variablesBalanza(x), momento(), contador, ahora)
       S.memoManual = mn.memo
-      mn.eventos.forEach(function (e) { S.ultimoManual = ahora; agregarEvento(e) })
+      mn.eventos.forEach(function (e) { S.ultimoManual = mono(); agregarEvento(e) })
     }, function () {
       // Tres fallas seguidas con el núcleo bien: se busca la culpable y queda en cuarentena (no se vuelve a pedir)
       S.fallasExtras++
@@ -1366,12 +1546,12 @@
         if (!l.ok) return
         // Alguien movió un índice o está editando: el puente no escribe por 30 min
         var nr = entero(l.valores[V_RECETA.abierta]), np = entero(l.valores[NE_REPORTE])
-        if (S.idxReceta != null && nr !== S.idxReceta) S.ajenoReceta = ahora
-        if (S.idxReporte != null && np !== S.idxReporte) S.ajenoReporte = ahora
+        if (S.idxReceta != null && nr !== S.idxReceta) S.ajenoReceta = mono()
+        if (S.idxReporte != null && np !== S.idxReporte) S.ajenoReporte = mono()
         S.idxReceta = nr
         S.idxReporte = np
         var editando = entero(l.valores[V_RECETA.guardar]) === 1 || !!(S.memoReceta && S.memoReceta.ultimo_cambio != null)
-        if (editando) S.ajenoReceta = ahora
+        if (editando) S.ajenoReceta = mono()
         // Lectura pasiva: la receta abierta, quieta ≥ 6 s, se sube una vez por huella
         var p = pasivaReceta(S.memoPasiva, l, ahora, editando)
         S.memoPasiva = p.memo
@@ -1386,7 +1566,7 @@
       ultimo_barrido_pc: r ? iso(r.at) : null, resultado: r ? String(r.texto).slice(0, 80) : null,
       proximo_pc: cada > 0 && S.ultimoBarrido ? iso(S.ultimoBarrido + cada * 60000) : null,
       esperando: S.esperandoRecetas ? String(S.esperandoRecetas).slice(0, 80) : null,
-      bloqueado: limitador.bloqueado ? String(limitador.bloqueado).slice(0, 80) : null, escritas_hora: limitador.porHora(Date.now()),
+      bloqueado: limitador.bloqueado ? String(limitador.bloqueado).slice(0, 80) : null, escritas_hora: limitador.porHora(mono()),
     }
   }
 
@@ -1497,35 +1677,81 @@
   }
 
   // ── Escrituras de índices (6): siempre por escribirIndice, con el limitador y el reposo seguro ──
+  // Todas las horas de acá son del reloj `mono` (no salta si cambian la hora de la PC)
   function datosReposo(prohibida, llave) {
     return {
-      ahora: Date.now(), llave: llave, config_at: S.configAt, indumix_ok_at: S.ultimaOkNucleo, valores: S.memo && S.memo.previos, estado: S.memo && S.memo.estado,
+      ahora: mono(), llave: llave, config_at: S.mConfig, indumix_ok_at: S.ultimaOkNucleo, valores: S.memo && S.memo.previos, estado: S.memo && S.memo.estado,
       abierta: S.memo && S.memo.abierta, nucleo_quieto_desde: S.nucleoQuietoDesde, ultimo_fin: S.ultimoFin, diagnostico: S.diagnostico, instancias: S.instancias,
       pantalla: pantallaIndumix(MODO === "pestana" ? w : w.opener), prohibida: prohibida, ajeno_at: prohibida === "recetas" ? S.ajenoReceta : S.ajenoReporte,
-      manual_at: S.ultimoManual, bloqueado: limitador.bloqueado, freno_hasta: S.frenoHasta,
+      manual_at: S.ultimoManual, bloqueado: limitador.bloqueado, freno_hasta: S.mFreno,
     }
   }
+  /** Lee Proceso y PB_INICIO sin pasar por el turnero (se usa DENTRO del turno de una escritura). null si no respondió. */
+  function leerArranque() {
+    return conTiempo(function (signal) {
+      return fetch(ORIGEN + "/cgi-bin/ILRReadValues.exe", { method: "POST", body: armarPedido([V.proceso, V.pb_inicio]), cache: "no-store", credentials: "same-origin", signal: signal })
+        .then(function (r) { if (!r.ok) throw new Error("Indumix respondió " + r.status); return r.text() })
+    }).then(function (t) { return parsearRespuesta(t) }).then(null, function () { return null })
+  }
+  function noEnviada(texto) { var e = new Error(texto); e.noEnviada = true; return e }
   function depEscritura(prohibida, llave, prioridad) {
     return {
-      leer: function (vars) { return leerIndumix(vars, prioridad) },
+      // Cada lectura que responde cuenta como «Indumix respondió» para el reposo seguro
+      leer: function (vars) { return leerIndumix(vars, prioridad).then(function (v) { S.ultimaOkNucleo = mono(); return v }) },
       escribir: function (variable, n, restaurar) {
-        limitador.pedir(Date.now(), restaurar)
-        return turnero.pedir(prioridad, null, 1, function () { return escribirIndice(variable, n, function (u, o) { return fetch(u, o) }, ORIGEN) }).then(function (r) {
+        try { limitador.pedir(mono(), restaurar) } catch (e) { return Promise.reject(noEnviada(String((e && e.message) || e))) }
+        // En el mismo turno: se vuelven a leer Proceso y PB_INICIO y recién ahí se escribe (2,5 s como mucho cada uno).
+        // Restaurar es la ÚNICA escritura que sale aunque la planta esté arrancando: deja la pantalla como estaba.
+        return turnero.pedir(prioridad, null, 1, function () {
+          return leerArranque().then(function (v) {
+            if (!restaurar) {
+              if (!v) throw noEnviada("reposo: Indumix sin responder")
+              if (normalProceso(v[V.proceso]) !== "FIN") throw noEnviada("reposo: planta en proceso")
+              if (!esCero(v[V.pb_inicio])) throw noEnviada("reposo: planta arrancando")
+            }
+            return conTiempo(function (signal) {
+              return escribirIndice(variable, n, function (u, o) { o.signal = signal; return fetch(u, o) }, ORIGEN)
+            })
+          })
+        }).then(function (r) {
           if (r && r.ok === false) throw new Error("Indumix respondió " + r.status)
         })
       },
       esperar: esperar,
-      ahora: function () { return Date.now() },
+      ahora: mono,
       seguro: function () { return reposoSeguro(datosReposo(prohibida, llave())) },
       pantalla: function () { return pantallaIndumix(MODO === "pestana" ? w : w.opener) },
+      anotar: anotarPendiente,
     }
   }
   function despuesDeRecorrido(res, eventos) {
     eventos.forEach(function (e) { e.at = Date.now(); agregarEvento(e) })
+    // No quedó como estaba o no se pudo verificar: no escribe más hasta recargar la pestaña (y el sistema avisa)
     if (res.restaurado === false) limitador.bloqueado = "no pudo dejar Indumix como estaba"
-    if (res.variable === V_RECETA.abierta && res.restaurado !== null) S.idxReceta = res.restaurado ? res.original : null
-    if (res.variable === NE_REPORTE && res.restaurado !== null) S.idxReporte = res.restaurado ? res.original : null
-    if (res.cortado_por === "persona") { if (res.variable === V_RECETA.abierta) S.ajenoReceta = Date.now(); else S.ajenoReporte = Date.now() }
+    else if (res.verificado === false) limitador.bloqueado = "no pudo verificar que Indumix quedó como estaba"
+    var bien = res.restaurado === true && res.verificado === true
+    if (res.variable === V_RECETA.abierta && res.restaurado !== null) S.idxReceta = bien ? res.original : null
+    if (res.variable === NE_REPORTE && res.restaurado !== null) S.idxReporte = bien ? res.original : null
+    // El editor volvió a abrir la receta original (con lo guardado): la lectura pasiva y el detector arrancan de cero
+    if (res.variable === V_RECETA.abierta && res.escritas > 0) { S.memoPasiva = null; S.memoReceta = null }
+    if (res.cortado_por === "persona") { if (res.variable === V_RECETA.abierta) S.ajenoReceta = mono(); else S.ajenoReporte = mono() }
+  }
+
+  // Un índice que quedó movido de antes (M4): con la llave de esa pantalla y la planta quieta, se deja como estaba.
+  // Devuelve true si sigue pendiente (mientras tanto no se mueve ningún otro índice).
+  function indicePendiente() {
+    var p = S.pendiente
+    if (!p) return Promise.resolve(false)
+    var deRecetas = p.variable === V_RECETA.abierta
+    var llave = function () { return S.config && (deRecetas ? S.config.lee_recetas : S.config.lee_reportes) }
+    if (!llave() || Date.now() < S.pendienteNoAntes) return Promise.resolve(true)
+    S.pendienteNoAntes = Date.now() + 60000
+    limitador.nuevaPasada(3)
+    return restaurarPendiente(depEscritura(deRecetas ? "recetas" : "reporte", llave, 3), p).then(function (res) {
+      if (res.restaurado || res.cortado_por === "persona" || res.cortado_por === "original_desconocido") anotarPendiente(null)
+      if (res.escritas > 0 || res.cortado_por === "persona") despuesDeRecorrido(res, eventosDeRecorrido(res, false))
+      return !!S.pendiente
+    })
   }
 
   // ── Reportes de Indumix (solo con la llave lee_reportes) ──
@@ -1547,7 +1773,7 @@
     var numeros = []
     for (var n = 1; n <= lugares; n++) numeros.push(n)
     return recorrerIndice(depEscritura("reporte", function () { return S.config && S.config.lee_reportes }, 3), {
-      variable: NE_REPORTE, max: 10, numeros: numeros, vars: cfg.variables_reporte, nucleo: [V.contador, V.proceso, V.ciclo, V.pb_inicio, V.receta], prohibida: "reporte", maxMs: 60000,
+      variable: NE_REPORTE, max: 10, numeros: numeros, vars: cfg.variables_reporte, nucleo: [V.contador, V.proceso, V.ciclo, V.pb_inicio, V.receta], maxMs: 60000,
       verificar: function () { return true },
       alLeer: function (lugar, crudo) {
         var nc = entero(crudo[PREFIJO_REPORTE + "NCarga"])
@@ -1566,27 +1792,42 @@
     })
   }
 
-  // ── Barrido de las 20 recetas (solo con la llave lee_recetas): a mano o cada `barrido_cada_min` ──
+  // ── Barrido de las 20 recetas (solo con la llave lee_recetas): a mano («Leer las 20 recetas ahora», vence a los
+  // 10 min con un reintento) o cada `barrido_cada_min` si se configuró ──
   function barrido() {
     var cfg = S.config
-    if (!cfg || !cfg.lee_recetas || limitador.bloqueado) { S.barridoPedido = S.barridoPedido && !!(cfg && cfg.lee_recetas) && !limitador.bloqueado; return Promise.resolve() }
+    var ahora = Date.now()
+    if (!cfg || !cfg.lee_recetas || limitador.bloqueado) { if (S.barridoPedido) { S.barridoPedido = null; S.esperandoRecetas = null } return Promise.resolve() }
+    if (S.barridoPedido && !(ahora - S.barridoPedido.desde <= PEDIDO_VENCE_MS)) {
+      S.barridoPedido = null
+      S.resultadoBarrido = { at: ahora, texto: "el pedido venció" + (S.esperandoRecetas ? " (" + S.esperandoRecetas + ")" : "") + ": tocá de nuevo" }
+      S.esperandoRecetas = null
+    }
     var cada = Number(cfg.barrido_cada_min) || 0
-    var toca = S.barridoPedido || (cada > 0 && (!S.ultimoBarrido || Date.now() - S.ultimoBarrido >= cada * 60000))
-    if (!toca || Date.now() < S.barridoNoAntes) return Promise.resolve()
+    var auto = cada > 0 && (!S.ultimoBarrido || ahora - S.ultimoBarrido >= cada * 60000)
+    if ((!S.barridoPedido && !auto) || ahora < S.barridoNoAntes) return Promise.resolve()
     var llave = function () { return S.config && S.config.lee_recetas }
     var motivo = reposoSeguro(datosReposo("recetas", llave))
-    if (motivo) { S.esperandoRecetas = motivo; S.barridoNoAntes = Date.now() + 5 * 60000; return Promise.resolve() }
+    var aMano = false
+    if (S.barridoPedido) {
+      var d = pedidoBarrido(S.barridoPedido, ahora, motivo)
+      S.barridoPedido = d.pedido
+      if (d.correr) aMano = true
+      else if (d.vencido) { S.resultadoBarrido = { at: ahora, texto: "no se pudo leer (" + (motivo || "más de 10 min") + "): tocá de nuevo" }; S.esperandoRecetas = null }
+      else { S.esperandoRecetas = motivo; S.barridoNoAntes = ahora + 5 * 60000; return Promise.resolve() }
+      if (!aMano && !auto) return Promise.resolve()
+    }
+    if (motivo) { S.esperandoRecetas = motivo; S.barridoNoAntes = ahora + 5 * 60000; return Promise.resolve() }
     S.esperandoRecetas = null
-    var aMano = S.barridoPedido
-    S.barridoPedido = false
     limitador.nuevaPasada(26)
     return barrerRecetas(depEscritura("recetas", llave, 4), { a_mano: aMano }).then(function (b) {
       var res = b.res
       S.ultimoBarrido = Date.now()
       despuesDeRecorrido(res, b.eventos)
       if (b.recetas.length) agregar({ id: nuevoId(rnd), clase: "recetas", tipo: "recetas", cuerpo: { v: 1, instancia: INSTANCIA, pc_at: new Date().toISOString(), origen: "barrido", completo: b.completo, recetas: b.recetas } })
-      S.resultadoBarrido = { at: Date.now(), texto: b.recetas.length + " leídas" + (res.cortado_por ? " (cortado: " + res.cortado_por + ")" : "") + (res.restaurado === false ? " · NO SE PUDO DEJAR COMO ESTABA" : "") }
-      if (res.cortado_por && res.cortado_por !== "tope") { S.barridoNoAntes = Date.now() + 30 * 60000; if (aMano) S.barridoPedido = true }
+      S.resultadoBarrido = { at: Date.now(), texto: b.recetas.length + " leídas" + (res.cortado_por ? " (cortado: " + res.cortado_por + ")" : "") + (res.restaurado === false || res.verificado === false ? " · NO SE PUDO DEJAR COMO ESTABA" : "") }
+      // Después de un corte se espera 30 min (6.2); un pedido a mano no se vuelve a pedir solo
+      if (res.cortado_por && res.cortado_por !== "tope") S.barridoNoAntes = Date.now() + 30 * 60000
     })
   }
 
@@ -1673,7 +1914,9 @@
       vistos[u] = 1
       aviso.textContent = "Descubriendo… " + u
       return turnero.pedir(6, "desc|" + u, 1, function () {
-        return fetch(ORIGEN + u, { method: "GET", cache: "no-store", credentials: "same-origin" }).then(function (r) { return r.ok ? r.text() : "" })
+        return conTiempo(function (signal) {
+          return fetch(ORIGEN + u, { method: "GET", cache: "no-store", credentials: "same-origin", signal: signal }).then(function (r) { return r.ok ? r.text() : "" })
+        })
       }).then(function (txt) {
         archivos.push(u)
         var x = extraerNombres(String(txt).slice(0, 2000000))
