@@ -11,7 +11,7 @@
  * Recibe el cliente de Supabase por parámetro (las rutas le pasan el de la clave de servicio): se prueba sin la base.
  */
 import { proximaVencida } from "@/lib/carga/asignar"
-import { cargarFormulas } from "@/lib/carga/datos"
+import { cargarFormulas, tolerancias as toleranciasPuesto } from "@/lib/carga/datos"
 import { programadosDeHoy, registrarEventoSb, USUARIO_FALSO, USUARIO_PUENTE, type PuestoMin } from "@/lib/carga/emparejar-servidor"
 import { diaAR, textoPlanta, type EventoPuente } from "@/lib/carga/indumix"
 import {
@@ -132,6 +132,8 @@ export async function fotoSombra(sb: SB, puesto: PuestoMin, ev: EventoPuente, at
     formulas: new Map(formulas.map((f) => [f.id, f])),
     salidas: (salidasF as Fila[]).map((x) => ({ salida: x.salida as Salida, nombre_planta: x.nombre_planta ?? null, material_id: x.material_id ?? null, unidad_planta: x.unidad_planta as UnidadPlanta, factor: Number(x.factor_a_unidad_sistema) || 1, alternativas: x.alternativas ?? null })) as SalidaMapa[],
     materiales: materiales as MaterialSistema[],
+    // las del puesto, como el control real (controlDeFormula usa ctx.puesto.tolerancias)
+    tolerancias: toleranciasPuesto(puesto.tolerancias),
   }
 
   const cola: OrdenSombra[] = [
