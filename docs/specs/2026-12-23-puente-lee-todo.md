@@ -529,7 +529,9 @@ volver a pegar nada. Nunca dos puentes a la vez: el segundo dice «Ya hay otro p
 - **P5.** El reporte de la última carga del día tiene el camión y el remito que el plantista escribió en esa carga.
 - **P6.** Con RECETAS abierta en la pestaña de Indumix, «Leer ahora» no escribe nada. Tocando «< >» en RECETAS mientras
   barre, el puente corta y no pisa lo que eligió la persona.
-- **P7.** Apagar `lee_recetas` en `/carga` desde el celular: en ≤ 60 s no hay más `writeVal` en Network.
+- **P7.** Apagar `lee_recetas` en `/carga` desde el celular: en ≤ 60 s no hay más `writeVal` en Network. Única
+  excepción admitida (M-2): si había un índice pendiente, puede salir **una** escritura más que devuelve el número
+  original, con reposo seguro. No es falla. Para frenar del todo, cerrar la pestaña del puente.
 - **P8.** Volver al v2 con «Puente v2 (respaldo)» y después otra vez al v4: anda sin pedir el código.
 - **P9.** En P2, mirar en el evento `indices` (Carga › diagnóstico o la base) el `duracion_s` del barrido: tiene que
   quedar holgado bajo los 90 s. Si pasa de 75 s, avisar antes de prender el barrido a mano en producción.
