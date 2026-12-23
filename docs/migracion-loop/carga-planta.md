@@ -1091,3 +1091,50 @@ Spec: [`../specs/2026-12-17-puente-lectura-pestana.md`](../specs/2026-12-17-puen
 **Ritmo de 1 s cargando (18/12/2026, rama `feat/puente-1s`, script versión 3):** el metrónomo (Worker) late cada `intervalo_carga_ms` (1 s, nuevo en la configuración, entre 1 y 5 s; 1 s si no viene). Mientras la planta carga lee Indumix y manda el estado en cada tic; en reposo lee cada `intervalo_ms` (3 s, se saltean tics) y manda solo con cambios, con eventos o un latido cada 60 s (antes 15 s). Nunca dos lecturas a la vez (`S.ocupado`). El editor de recetas se sigue mirando cada 3 s y la pasada de reportes sigue con su ritmo en tiempo (1 por minuto como mucho). Servidor: el tope de frecuencia del estado baja de 1,5 s a 0,5 s por puesto. Pantalla: el vivo se lee cada 1 s cargando y cada 2 s si no (un solo temporizador), sin vaciar ni volver atrás si una lectura falla o llega tarde; el llenado del trompo, niveles y barras se deslizan (transiciones CSS); «Última señal» con menos de 5 s dice «al instante»; en reposo la señal se juzga con el latido (verde hasta 75 s, ámbar hasta 90 s). Un marcador v2 sigue andando (ignora la clave nueva, ritmo viejo) y `/carga` avisa que hay versión nueva. **Sin cambios de base.**
 
 **Un archivo por versión del script (18/12/2026):** el marcador fija el script con su huella (SRI), así que pisar `/puente/indumix.js` dejaba sin puente a un marcador viejo apenas se recargaba la pestaña. Desde la v3 cada versión va en su archivo (`public/puente/indumix-v3.js`, `rutaScript()` en `lib/carga/indumix.ts`) y `public/puente/indumix.js` queda congelado en la v2: el marcador v2 de Canning sigue andando (con su ritmo viejo de 3 s y latido de 15 s) hasta que se copie el marcador nuevo. No editar ni borrar los archivos de versiones viejas.
+
+### Modo sombra de la etapa B (23/12/2026, rama `feat/carga-sombra`, sin publicar)
+
+Spec: [`../specs/2026-12-23-carga-sombra.md`](../specs/2026-12-23-carga-sombra.md), con las decisiones de Bautista del
+23/12 al final. **Nada se escribe en Indumix** (ni `writeVal`, ni la selección, ni `neReceta`) y `public/puente/*` no
+cambia: el puente v2 de la planta sigue tal cual.
+
+**Qué hay:**
+- **Foto al arrancar** (`lib/carga/sombra-servidor.ts`): por cada `carga_nueva` del puesto real en A, antes de procesarla
+  (antes de que se consuma la «Próxima carga»), la cola de ese momento (despachos de las 3 h anteriores sin carga viva y
+  lo programado hasta 2 h después) con lo que B escribiría por cada orden y sus controles (4.3), la «Próxima carga»
+  elegida, cómo terminó la carga anterior y las recetas editadas en 24 h. Solo lecturas, con su propio `try/catch` y un
+  corte de 5 s: si falla, la carga se procesa igual (queda «sin datos»). Se guarda como evento `sombra` en
+  `cargas_eventos` (≤ 8 KB, `pedido = sombra:<id>`; con el puente falso, `falso-sombra-…`).
+- **Veredicto al vuelo** (`lib/carga/sombra.ts`, puro): sistema · Indumix · verdad, campo por campo, con la causa
+  (✓, ✎ planta, ✕ sistema, «a explicar», proceso, ?). La verdad se verifica solo con evidencia independiente de la
+  «Próxima carga» (remito o patente tipeados, GPS de `viajes_gps`, una persona). Camión y remito de Indumix: el último
+  tipeado que no es corrido (`textosEfectivos`). Segunda tanda = «Partida». Resumen por día y criterio para la prueba
+  con planta parada (5 días que cuentan seguidos sin diferencias del sistema y ≥ 60 cargas medidas).
+- **Pantalla**: `/carga/auditoria` › selector «Auditoría · Modo sombra» (solo con la planta real): resumen del día,
+  últimos 14 días (tocando «Acierto»), la racha del criterio y una fila por carga; al tocarla, qué hubiera escrito el
+  sistema, qué tenía Indumix (los textos corridos tachados), el remito final, los controles de B y «Explicar
+  diferencia» (Carga · editar, evento `sombra_revision` + Actividad).
+- **Mapa de recetas** (`/carga › Recetas de la planta`, planta real): qué fórmula va en cada número de Indumix, con la
+  sugerencia por historial (la fórmula más frecuente de los despachos unidos en 30 días) y «Usar»; asignar o sacar pide
+  Carga · editar. Escribe `puesto_recetas` (tabla que ya existe), el evento `receta_asignada` y Actividad.
+- **Rutas**: `GET /api/carga/sombra` (carga.ver, máx. 31 días), `GET/POST /api/carga/mapa-recetas`, acción
+  `sombra_explicar` en `/api/carga/[id]`.
+- **Puente falso**: `--textos` manda camión y remito tipeados (inventados), una corrección y un corrimiento a la carga
+  siguiente. `--limpiar` también cuenta y borra las fotos (`falso-sombra-…`).
+
+**Cómo lo interpreta el código (para el revisor):**
+- «B habría…» se evalúa sobre la orden que B tomaría por la decisión 12.1 (la «Próxima carga»): sin nada elegido, frena;
+  si eligieron otra orden y la verdad está verificada, «Otra orden ✕». El campo a campo usa la orden de referencia
+  (la que terminó siendo el remito). Con la primera de la cola se muestra aparte.
+- El control `gps` no se calcula al sacar la foto (no se llama a Wialon desde el puente): se evalúa al vuelo con
+  `viajes_gps`, que se arma a la mañana siguiente; hasta entonces queda «no evaluable» (es aviso, no frena).
+- `receta_huella` queda «no evaluable» mientras el puente no suba recetas (12.3) y empieza a evaluarse solo cuando
+  `recetas_planta_actual` tenga lecturas.
+
+**Base:** sin migración (`cargas_eventos.tipo` es texto libre; `puesto_recetas` ya existe). Las cargas anteriores al
+deploy salen «sin datos».
+
+**Pruebas:** `npm run test:carga` (las de antes + 17 de `lib/__tests__/carga-sombra.test.mjs`).
+
+**Fuera de esta rama:** la lectura de las 20 recetas (puente v4), el arreglo del corrimiento en el emparejador de la
+etapa A (12.8) y la etapa B en sí.

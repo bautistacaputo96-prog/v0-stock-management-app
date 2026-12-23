@@ -23,6 +23,9 @@
 //   --cortar S         deja de mandar a los S segundos (para ver la señal ámbar y roja)
 //   --indumix-caido    manda "Indumix no responde"
 //   --contador-al fin  el contador sube al terminar (por defecto, al arrancar)
+//   --textos           (modo sombra) manda en cada carga camión y remito tipeados como en Indumix (inventados: patentes
+//                      «AA 90n AA», remitos 990n): una corrección del remito y, antes del fin, el camión de la carga
+//                      siguiente (un corrimiento). Las fotos del modo sombra quedan con pedido "falso-sombra-…".
 //   --si               mandar (o borrar) de verdad
 //   --limpiar          lista lo que creó el puente falso (cargas, eventos y alertas) y, con --si, lo borra. Usa la
 //                      base directo: PGCONN = POSTGRES_URL_NON_POOLING de .env.rebucret (sin imprimirla), como
@@ -45,6 +48,10 @@ const CARGAS = Number(arg("--cargas", 3))
 const CORTAR = arg("--cortar") ? Number(arg("--cortar")) * 1000 : null
 const CAIDO = flag("--indumix-caido")
 const SUBE_AL = arg("--contador-al", "inicio") === "fin" ? "fin" : "inicio"
+const TEXTOS = flag("--textos")
+// Inventados (repo público): ni patentes ni remitos reales
+const patenteFalsa = (n) => `AA ${String(901 + (n % 9)).padStart(3, "0")} AA`
+const remitoFalso = (n) => String(9901 + n)
 const SI = flag("--si")
 const ORIGEN = "http://192.168.0.10"
 // Las mismas marcas que lib/carga/emparejar-servidor.ts (USUARIO_FALSO, NOTA_FALSO, PREFIJO_FALSO)
@@ -68,9 +75,10 @@ async function limpiar() {
     const ids = cargas.map((c) => c.id)
     const eventos = (await cli.query("SELECT count(*)::int AS n FROM public.cargas_eventos WHERE pedido LIKE $1 OR carga_id = ANY($2::uuid[])", [PREFIJO_FALSO + "%", ids])).rows[0].n
     const alertas = (await cli.query("SELECT count(*)::int AS n FROM public.alertas_carga WHERE carga_id = ANY($1::uuid[])", [ids])).rows[0].n
+    const fotos = (await cli.query("SELECT count(*)::int AS n FROM public.cargas_eventos WHERE pedido LIKE $1", [PREFIJO_FALSO + "sombra-%"])).rows[0].n
     console.log(`Cargas del puente falso: ${cargas.length}`)
     for (const c of cargas) console.log(`  N° ${c.contador_planta ?? "—"} · ${new Date(c.created_at).toLocaleString("es-AR")}${c.dispatch_id ? " · unida a un despacho (se borra solo la carga)" : ""}`)
-    console.log(`Eventos: ${eventos} · Alertas: ${alertas}`)
+    console.log(`Eventos: ${eventos} (fotos del modo sombra: ${fotos}) · Alertas: ${alertas}`)
     if (!SI) { await cli.query("ROLLBACK"); console.log("Sin --si no se borró nada."); return }
     await cli.query("DELETE FROM public.alertas_carga WHERE carga_id = ANY($1::uuid[])", [ids])
     await cli.query("DELETE FROM public.cargas_eventos WHERE pedido LIKE $1 OR carga_id = ANY($2::uuid[])", [PREFIJO_FALSO + "%", ids])
@@ -144,12 +152,25 @@ if (SI && cfg.status !== 200) process.exit(1)
 ev("puente_arranco", { contador: null, datos: { modo: "falso", version: 1 } })
 await quieto(REPOSO, { cargando: false, ciclo: ciclos })
 for (let n = 0; n < CARGAS; n++) {
-  const datos = { receta: 1, m3: M3, ciclos, m3_ciclo: M3 / ciclos, cliente: null, camion: null, observacion: null }
+  // Con --textos: la carga arranca con el camión que el plantista ya había tipeado (el de la anterior lo corrió)
+  const camionInicial = TEXTOS && n > 0 ? patenteFalsa(n) : null
+  const datos = { receta: 1, m3: M3, ciclos, m3_ciclo: M3 / ciclos, cliente: null, camion: camionInicial, observacion: null }
   if (SUBE_AL === "inicio") { contador++; ev("carga_nueva", { datos }) }
-  console.log(`Carga N° ${SUBE_AL === "inicio" ? contador : contador + 1} · ${M3} m³ en ${ciclos} ciclos`)
-  for (let c = 1; c <= ciclos; c++) await quieto(CICLO, { cargando: true, ciclo: c })
+  console.log(`Carga N° ${SUBE_AL === "inicio" ? contador : contador + 1} · ${M3} m³ en ${ciclos} ciclos${TEXTOS ? ` · ${patenteFalsa(n)} · remito ${remitoFalso(n)}` : ""}`)
+  let txt = { camion: camionInicial, observacion: null }
+  const tipear = (cambios) => { txt = { ...txt, ...cambios }; if (SUBE_AL === "inicio") ev("datos_carga", { datos: { ...txt } }) }
+  for (let c = 1; c <= ciclos; c++) {
+    if (TEXTOS && c === 1) {
+      tipear({ camion: patenteFalsa(n) })
+      tipear({ observacion: `${remitoFalso(n)}-1` }) // se equivoca…
+      tipear({ observacion: remitoFalso(n) }) // …y lo corrige
+    }
+    await quieto(CICLO, { cargando: true, ciclo: c })
+  }
+  // Corrimiento: antes del fin tipea el camión de la carga siguiente
+  if (TEXTOS && n + 1 < CARGAS) tipear({ camion: patenteFalsa(n + 1) })
   if (SUBE_AL === "fin") { contador++; ev("carga_terminada", { datos }) }
-  else ev("fin_sospechado", { fin_estimado: true, datos: { por: "ciclos" } })
+  else ev("fin_sospechado", { fin_estimado: true, datos: { por: "ciclos", ...(TEXTOS ? txt : {}) } })
   await quieto(REPOSO, { cargando: false, ciclo: ciclos })
 }
 if (cfg.json?.lee_reportes) console.log("La llave de reportes está prendida: el puente falso no manda reportes (eso se prueba con la planta).")
