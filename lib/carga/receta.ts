@@ -366,6 +366,7 @@ export function recetaPorContenido(e: {
   const nums = candidatos.map((c) => c.numero).sort((x, y) => x - y)
   if (candidatos.length === 1) return { numero: candidatos[0].numero, igual_a: { formula_id: candidatos[0].formula_id, code: candidatos[0].code }, candidatos: nums, motivo: "una" }
   return { numero: null, igual_a: null, candidatos: nums, motivo: candidatos.length ? "varias" : "ninguna" }
+}
 
 /**
  * Frescura de una receta leída de Indumix (spec 2026-12-23, 9.2), para el control de receta y el modo sombra: la versión
