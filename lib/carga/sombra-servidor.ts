@@ -3,7 +3,9 @@
  *
  * - `fotoSombra`: al arrancar una carga del puesto real, lo que B hubiera escrito por cada orden posible. SOLO LEE: no
  *   usa `proximaVigente` (cancela las vencidas) sino una versión de lectura. Nunca escribe en Indumix.
- * - `guardarSombra`: graba la foto como evento `sombra` en `cargas_eventos` (sin cambio de esquema).
+ * - `sacarFoto`: la foto con corte de 2 s, o solo la marca «tardía» si el arranque fue hace más de 60 s. Nunca tira
+ *   error. El puente la saca ANTES de grabar su evento (así, si la función muere, el reintento no queda «duplicado»).
+ * - `guardarSombra`: graba la foto (compacta) como evento `sombra` en `cargas_eventos` (sin cambio de esquema).
  * - `cargarSombra`: las filas con su veredicto (al vuelo), el resumen por día y el criterio, para la ruta.
  *
  * Recibe el cliente de Supabase por parámetro (las rutas le pasan el de la clave de servicio): se prueba sin la base.
@@ -14,8 +16,8 @@ import { programadosDeHoy, registrarEventoSb, USUARIO_FALSO, USUARIO_PUENTE, typ
 import { diaAR, textoPlanta, type EventoPuente } from "@/lib/carga/indumix"
 import {
   COLA_ANTES_MS, MAX_COLA, PROGRAMADO_HASTA_MS, TARDIA_S, VERSION_SOMBRA, CAMPOS, CAUSAS,
-  criterioPrueba, esSegundaTanda, ordenDesdeDespacho, ordenDesdeProgramado, primerValor, recortarFoto, resumenDia, textosEfectivos, veredictoSombra, ventanaS, EDITADA_MS,
-  type ContextoOrden, type Explicacion, type FilaSombra, type FotoSombra, type OrdenSombra, type ResumenDia, type ValorTipeado, type Verdad, type ViajeGps,
+  compactarFoto, criterioPrueba, esSegundaTanda, expandirFoto, ordenDesdeDespacho, ordenDesdeProgramado, primerValor, recortarFoto, resumenDia, textosEfectivos, veredictoSombra, ventanaS, EDITADA_MS,
+  type ContextoOrden, type Explicacion, type FilaSombra, type FotoGuardada, type FotoSombra, type OrdenSombra, type ResumenDia, type ValorTipeado, type Verdad, type ViajeGps,
 } from "@/lib/carga/sombra"
 import type { MaterialSistema, RecetaPlanta, SalidaMapa, UnidadPlanta, Salida } from "@/lib/carga/tipos"
 
@@ -28,8 +30,8 @@ const MIN = 60_000
 const HORA = 60 * MIN
 const NO_VIVAS = ["cancelada", "anulada"]
 const num = (x: unknown) => (x == null || x === "" || !Number.isFinite(Number(x)) ? null : Number(x))
-/** Corte de la foto: si tarda más, la carga se procesa igual sin foto */
-export const CORTE_FOTO_MS = 5000
+/** Corte de la foto: si tarda más, la carga se procesa igual sin foto (el puente espera la respuesta) */
+export const CORTE_FOTO_MS = 2000
 
 /** Una lectura que falla corta la foto (la carga se procesa igual: el que llama la atrapa). */
 async function leer<T = Fila[]>(p: PromiseLike<{ data: T | null; error: unknown }>): Promise<T> {
@@ -112,7 +114,9 @@ export async function fotoSombra(sb: SB, puesto: PuestoMin, ev: EventoPuente, at
   const formulaIds = [...new Set([...libres.map((x) => x.formula_id), ...progs.map((p) => pedidoPor.get(p.pedido_id)?.formula_id)].filter(Boolean))] as string[]
   const formulas = formulaIds.length ? await cargarFormulas(sb, formulaIds) : []
 
+  // Solo cuentan como leídas las recetas con algún valor (con el puente v2 no hay ninguna)
   const recetas = (recetasF as Fila[]).map((r) => ({ numero: Number(r.numero), nombre: r.nombre ?? null, salidas: (Array.isArray(r.valores) ? r.valores : []) as RecetaPlanta["salidas"] }))
+    .filter((r) => r.salidas.some((x) => Number(x.valor) > 0))
   const ctx: ContextoOrden = {
     inicio,
     mapa: new Map((mapa as Fila[]).filter((x) => x.formula_id).map((x) => [x.formula_id, Number(x.numero)])),
@@ -153,26 +157,43 @@ export async function fotoSombra(sb: SB, puesto: PuestoMin, ev: EventoPuente, at
     elegida, cola: colaTope, fifo: colaTope[0]?.k ?? null,
     planta: { anterior: ant, libre_desde: ant?.fin_at ?? null, ventana_s: null },
     recetas_editadas: [...new Set(ctx.editadas.map((e) => e.receta))].sort((a, b) => a - b),
-    recetas_leidas: recetas.some((r) => r.salidas.some((s) => Number(s.valor) > 0)),
+    recetas_leidas: recetas.length > 0,
+    tolva_mapa: ctx.salidas.some((x) => x.alternativas?.length),
+    ...(cola.length > colaTope.length ? { recortada: cola.length - colaTope.length } : {}),
   }
   const v = ventanaS(foto, ord || colaTope[0] || null)
   foto.planta.ventana_s = v == null ? null : Math.round(v)
   return recortarFoto(foto)
 }
 
-/** Con corte: si la foto tarda más de 5 s se abandona (la carga se procesa igual, «sin datos»). */
+/** Con corte: si la foto tarda más de 2 s se abandona (la carga se procesa igual, «sin datos»). */
 export function fotoConCorte(sb: SB, puesto: PuestoMin, ev: EventoPuente, at: string, ahora: number, ms = CORTE_FOTO_MS): Promise<FotoSombra> {
   let reloj: ReturnType<typeof setTimeout> | undefined
   const corte = new Promise<never>((_, mal) => { reloj = setTimeout(() => mal(new Error("La foto del modo sombra tardó demasiado")), ms) })
   return Promise.race([fotoSombra(sb, puesto, ev, at, ahora), corte]).finally(() => clearTimeout(reloj))
 }
 
+/**
+ * La foto para el puente: si el arranque fue hace más de 60 s (cola sin internet) no se calcula y queda solo la marca
+ * «tardía»; si no, `fotoConCorte`. Nunca tira error: si falla o tarda, devuelve null y lo anota en el log.
+ */
+export async function sacarFoto(sb: SB, puesto: PuestoMin, ev: EventoPuente, at: string, ahora: number, ms = CORTE_FOTO_MS): Promise<FotoGuardada | null> {
+  if (ahora - Date.parse(at) > TARDIA_S * 1000) return { v: VERSION_SOMBRA, inicio_at: at, calculada_at: new Date(ahora).toISOString(), tardia: true, contador: ev.contador ?? null }
+  try {
+    return await fotoConCorte(sb, puesto, ev, at, ahora, ms)
+  } catch (e) {
+    console.warn("[carga] modo sombra: no se pudo sacar la foto:", (e as Error)?.message || e)
+    return null
+  }
+}
+
 /** El `pedido` de la foto: uno por `carga_nueva` (el índice único evita duplicados en los reintentos). */
 export const pedidoSombra = (evId: string, falso: boolean) => (falso ? `falso-sombra-${evId}` : `sombra:${evId}`)
 
-/** Graba la foto (evento `sombra`). Devuelve false si ya estaba. */
-export async function guardarSombra(sb: SB, puesto: PuestoMin, foto: FotoSombra, cargaId: string | null, pedido: string, usuario: string): Promise<boolean> {
-  return registrarEventoSb(sb, { carga_id: cargaId, puesto_id: puesto.id, tipo: "sombra", at: foto.inicio_at, detalle: foto as unknown as Record<string, unknown>, usuario, pedido })
+/** Graba la foto (evento `sombra`), con las órdenes compactas. Devuelve false si ya estaba. */
+export async function guardarSombra(sb: SB, puesto: PuestoMin, foto: FotoGuardada, cargaId: string | null, pedido: string, usuario: string): Promise<boolean> {
+  const detalle = foto.tardia ? foto : compactarFoto(foto as FotoSombra)
+  return registrarEventoSb(sb, { carga_id: cargaId, puesto_id: puesto.id, tipo: "sombra", at: foto.inicio_at, detalle: detalle as unknown as Record<string, unknown>, usuario, pedido })
 }
 
 // ───────────────────────────── Lectura para la pantalla (4.4 y 4.5) ─────────────────────────────
@@ -187,7 +208,7 @@ const TIPOS_EV = ["carga_nueva", "datos_carga", "fin_sospechado", "union", "revi
  */
 export async function cargarSombra(sb: SB, puesto: PuestoMin, desde: number, hasta: number, ahora: number): Promise<RespuestaSombra> {
   // Las cargas (con un margen de 12 h para tener la anterior y la siguiente)
-  const cargas = (await leerTodo(() => sb.from("cargas").select("id, contador_planta, inicio_at, fin_at, created_at, m3, m3_cargados, receta_numero, dispatch_id, pedido_id, viaje_id, resolucion, estado, estado_auditoria, simulada, origen")
+  const cargas = (await leerTodo(() => sb.from("cargas").select("id, contador_planta, inicio_at, fin_at, created_at, m3, m3_cargados, receta_numero, dispatch_id, pedido_id, viaje_id, completa_carga_id, resolucion, estado, estado_auditoria, simulada, origen")
     .eq("puesto_id", puesto.id).eq("origen", "indumix").gte("created_at", new Date(desde - 14 * HORA).toISOString()).lt("created_at", new Date(hasta + 12 * HORA).toISOString()).order("created_at")))
     .filter((c: Fila) => !c.simulada && !["cancelada", "anulada", "pendiente"].includes(c.estado))
   const hora = (c: Fila) => c.inicio_at || c.fin_at || c.created_at
@@ -202,7 +223,7 @@ export async function cargarSombra(sb: SB, puesto: PuestoMin, desde: number, has
   const dIds = [...new Set(cargas.map((c: Fila) => c.dispatch_id).filter(Boolean))] as string[]
   const desps: Fila[] = [], viajes: Fila[] = []
   for (const t of enTandas(dIds)) {
-    desps.push(...await leer<Fila[]>(sb.from("dispatches").select("id, remito, remito_tipo, quantity_m3, mixer_id, formula_id, scheduled_dispatch_id, mixers(license_plate), clients(name), formulas(code)").in("id", t)))
+    desps.push(...await leer<Fila[]>(sb.from("dispatches").select("id, remito, remito_tipo, created_at, quantity_m3, mixer_id, formula_id, scheduled_dispatch_id, mixers(license_plate), clients(name), formulas(code)").in("id", t)))
     viajes.push(...await leer<Fila[]>(sb.from("viajes").select("id, dispatch_id").in("dispatch_id", t)))
   }
   const despPor = new Map(desps.map((x) => [x.id, x]))
@@ -227,7 +248,8 @@ export async function cargarSombra(sb: SB, puesto: PuestoMin, desde: number, has
     .filter((e) => ["carga_nueva", "datos_carga", "fin_sospechado"].includes(e.tipo))
     .sort((a, b) => (a.tipo === "carga_nueva" ? -1 : b.tipo === "carga_nueva" ? 1 : 0) || (a.tipo === "fin_sospechado" ? 1 : b.tipo === "fin_sospechado" ? -1 : 0) || String(a.at).localeCompare(String(b.at)))
     .map((e) => ({ valor: e.detalle?.[campo] ?? null, at: e.at }))
-  const m3De = (c: Fila) => num(c.m3_cargados) ?? num(c.m3)
+  // m³ de la selección de Indumix (la del carga_nueva; si no, la de la carga): los de la 2ª tanda se comparan así
+  const m3Sel = (c: Fila) => num((evDe.get(c.id) || []).find((e) => e.tipo === "carga_nueva")?.detalle?.m3) ?? num(c.m3)
 
   const filas: FilaSombra[] = []
   for (let i = 0; i < cargas.length; i++) {
@@ -237,31 +259,42 @@ export async function cargarSombra(sb: SB, puesto: PuestoMin, desde: number, has
     const sig = i + 1 < cargas.length ? cargas[i + 1] : null
     const evs = evDe.get(c.id) || []
     const fotoEv = evs.filter((e) => e.tipo === "sombra").sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))[0]
-    const foto = (fotoEv?.detalle as FotoSombra) || null
-    // 2ª tanda: esta (sin despacho) completa la anterior; y la anterior compara m³ con la suma
-    const despAnt = ant?.dispatch_id ? despPor.get(ant.dispatch_id) : null
-    const partida = !!ant && esSegundaTanda({ receta: ant.receta_numero ?? null, fin_at: ant.fin_at, m3: m3De(ant) }, { receta: c.receta_numero ?? null, inicio_at: c.inicio_at, m3: m3De(c), dispatch_id: c.dispatch_id }, despAnt ? num(despAnt.quantity_m3) : null)
+    const det = (fotoEv?.detalle as FotoGuardada) || null
+    const fotoTardia = !!det?.tardia
+    const foto = det && !det.tardia ? expandirFoto(det as FotoSombra) : null
+    // 2ª tanda: esta completa la anterior («completar» de una persona, o sin despacho por la regla); y la anterior
+    // compara m³ con la suma
+    const tandaDe = (a: Fila, n: Fila) => {
+      const dA = a.dispatch_id ? despPor.get(a.dispatch_id) : null
+      return esSegundaTanda({ id: a.id, receta: a.receta_numero ?? null, fin_at: a.fin_at, m3: m3Sel(a) }, { receta: n.receta_numero ?? null, inicio_at: n.inicio_at, m3: m3Sel(n), dispatch_id: n.dispatch_id, completa_de: n.completa_carga_id ?? null }, dA ? num(dA.quantity_m3) : null)
+    }
+    const partida = !!c.completa_carga_id || (!!ant && tandaDe(ant, c))
     const despC = c.dispatch_id ? despPor.get(c.dispatch_id) : null
-    const tanda = !!sig && esSegundaTanda({ receta: c.receta_numero ?? null, fin_at: c.fin_at, m3: m3De(c) }, { receta: sig.receta_numero ?? null, inicio_at: sig.inicio_at, m3: m3De(sig), dispatch_id: sig.dispatch_id }, despC ? num(despC.quantity_m3) : null)
+    const tanda = !!sig && tandaDe(c, sig)
     if (!(t >= desde && t < hasta)) continue
     const verdad: Verdad | null = despC ? {
       dispatch_id: despC.id, remito: despC.remito ?? null, remito_tipo: despC.remito_tipo ?? null, m3: num(despC.quantity_m3), mixer_id: despC.mixer_id ?? null, patente: despC.mixers?.license_plate || null,
       formula_id: despC.formula_id ?? null, formula: despC.formulas?.code ?? null, pedido_id: despC.scheduled_dispatch_id ?? null, viaje_id: viajePor.get(despC.id) ?? null, cliente: despC.clients?.name || null,
+      created_at: despC.created_at ?? null,
     } : null
-    const inicioC = c.inicio_at || foto?.inicio_at || null
-    const personaUnio = evs.some((e) => e.tipo === "union" && e.usuario && e.usuario !== USUARIO_PUENTE && e.usuario !== USUARIO_FALSO && (!inicioC || String(e.at) >= inicioC))
+    const inicioC = c.inicio_at || det?.inicio_at || null
+    // Una persona unió la carga a ESTE despacho: la última unión «unir» con `a` = el despacho (no cuentan «desunir»,
+    // «programado» ni las del puente)
+    const unio = evs.filter((e) => e.tipo === "union" && e.detalle?.modo === "unir" && !!c.dispatch_id && e.detalle?.a === c.dispatch_id)
+      .sort((a, b) => String(a.at).localeCompare(String(b.at)) || String(a.created_at).localeCompare(String(b.created_at))).pop()
+    const personaUnio = !!unio && !!unio.usuario && unio.usuario !== USUARIO_PUENTE && unio.usuario !== USUARIO_FALSO && (!inicioC || String(unio.at) >= inicioC)
     const explicaciones: Explicacion[] = evs.filter((e) => e.tipo === "sombra_revision" && CAMPOS.includes(e.detalle?.campo) && CAUSAS.includes(e.detalle?.causa))
       .map((e) => ({ campo: e.detalle.campo, causa: e.detalle.causa, nota: e.detalle.nota ?? null, usuario: e.usuario ?? null, at: e.at }))
     const dia = inicioC ? diaAR(inicioC) : null
     filas.push(veredictoSombra({
       carga: {
-        id: c.id, contador: num(c.contador_planta), inicio_at: c.inicio_at, fin_at: c.fin_at, m3: m3De(c), receta: c.receta_numero ?? null, dispatch_id: c.dispatch_id ?? null,
+        id: c.id, contador: num(c.contador_planta), inicio_at: c.inicio_at, fin_at: c.fin_at, m3: num(c.m3_cargados) ?? num(c.m3), receta: c.receta_numero ?? null, dispatch_id: c.dispatch_id ?? null,
         sin_despacho: c.resolucion?.modo === "sin_despacho", revisada: c.estado_auditoria === "revisada" || evs.some((e) => e.tipo === "revisada"), viaje_id: c.viaje_id ?? null, created_at: c.created_at,
       },
-      foto, vistaTarde: !c.inicio_at && !c.fin_at,
+      foto, fotoTardia, vistaTarde: !c.inicio_at && !c.fin_at,
       camion: textosEfectivos(sec(c, "camion"), sig ? primerValor(sec(sig, "camion")) : null, "patente"),
       remito: textosEfectivos(sec(c, "observacion"), sig ? primerValor(sec(sig, "observacion")) : null, "remito"),
-      verdad, personaUnio, partida, m3ConTanda: tanda && sig ? (m3De(c) || 0) + (m3De(sig) || 0) : null, explicaciones,
+      verdad, personaUnio, partida, m3ConTanda: tanda && sig ? (m3Sel(c) || 0) + (m3Sel(sig) || 0) : null, explicaciones,
       gps: dia && gpsPorDia.has(dia) ? gpsPorDia.get(dia)! : null, conGps,
     }))
   }

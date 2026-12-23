@@ -32,7 +32,8 @@ export const PARTIDA_MIN = 15
 /** Largos máximos de los textos de Indumix (provisorios: a confirmar en la prueba con planta parada) */
 export const LARGOS_INDUMIX = { cliente: 20, camion: 12, observacion: 20 } as const
 export const MAX_COLA = 40
-export const MAX_FOTO_BYTES = 8 * 1024
+/** Tope de la foto guardada (con las órdenes compactas entran las 40 de la cola con holgura) */
+export const MAX_FOTO_BYTES = 32 * 1024
 /** Capacidad del camión cuando no hay dato */
 export const CAPACIDAD_DEFECTO = 8
 /** Despachos de la cola: creados hasta 3 h antes del arranque */
@@ -63,6 +64,11 @@ export function textoParaIndumix(t: string | null | undefined, max: number): { t
 
 export type ResControl = "ok" | "freno" | "aviso" | "no_evaluable"
 export type Control = { r: ResControl; t?: string }
+/**
+ * Un control como se GUARDA en la foto: «f» (freno), «a» (aviso) o «n» (no evaluable), y «:texto» solo cuando el texto
+ * no se puede rearmar con la orden (lleva números o nombres). El texto se arma al mostrar (`controlesDe`).
+ */
+export type CodigoControl = string
 export type ClaveOrden = "remito" | "receta_mapa" | "receta_editada" | "receta_huella" | "tolva_1" | "m3_rango" | "m3_pedido" | "camion" | "textos" | "gps"
 export type ClavePlanta = "planta_libre" | "ventana"
 export type ClaveControl = ClaveOrden | ClavePlanta
@@ -78,7 +84,7 @@ export const ORDEN_CONTROLES: ClaveControl[] = ["remito", "receta_mapa", "receta
 export type Escribe = { receta: number | null; m3: number | null; cliente: string; camion: string; observacion: string }
 
 export type OrdenSombra = {
-  /** clave: "d:<despacho>", "v:<viaje>" o "p:<pedido>" */
+  /** clave: "d:<despacho>", "v:<viaje>" o "p:<pedido>" (en la foto guardada el id no se repite: ver `compactarFoto`) */
   k: string
   tipo: "despacho" | "viaje" | "pedido"
   dispatch_id?: string | null
@@ -92,8 +98,8 @@ export type OrdenSombra = {
   formula?: string | null
   mixer_id: string | null
   escribe: Escribe
-  /** controles de la orden que NO dieron ok (los que faltan, ok) */
-  c: Partial<Record<ClaveOrden, Control>>
+  /** controles de la orden que NO dieron ok, como código (los que faltan, ok o iguales para toda la foto) */
+  c: Partial<Record<ClaveOrden, CodigoControl>>
 }
 
 export type FotoSombra = {
@@ -114,9 +120,15 @@ export type FotoSombra = {
   recetas_editadas: number[]
   /** ¿había alguna receta de la planta leída? (sin eso, el contenido no se controla: 12.3) */
   recetas_leidas: boolean
-  /** órdenes que no entraron en la foto (tope de 8 KB) */
+  /** ¿había mapa de la Tolva 1 (una salida con alternativas)? Sin eso, `tolva_1` no se evalúa en ninguna orden */
+  tolva_mapa?: boolean
+  /** órdenes que no entraron en la foto (más de 40 o más de 32 KB) */
   recortada?: number
 }
+
+/** Una foto calculada más de 60 s después del arranque: no se calcula, solo queda anotada (cuenta como «sin datos»). */
+export type FotoTardia = { v: number; inicio_at: string; calculada_at: string; tardia: true; contador: number | null }
+export type FotoGuardada = FotoSombra | FotoTardia
 
 // ───────────────────────────── Órdenes y sus controles (4.1 y 4.3) ─────────────────────────────
 
@@ -180,48 +192,94 @@ function escribeDe(o: { formula_id: string | null; m3: number | null; cliente: s
   return { escribe, cli, cam, obs }
 }
 
-/** Controles de una orden (4.3). Devuelve solo los que no dieron ok. */
+const COD: Record<ResControl, string> = { freno: "f", aviso: "a", no_evaluable: "n", ok: "" }
+const RES: Record<string, ResControl> = { f: "freno", a: "aviso", n: "no_evaluable" }
+/** El código de un control: «f», «a» o «n», con «:texto» si hace falta */
+const cod = (r: ResControl, t?: string): CodigoControl => `${COD[r]}${t ? `:${t}` : ""}`
+
+/**
+ * Controles de una orden (4.3), como código. Devuelve solo los que no dieron ok. No guarda lo que se rearma con la
+ * foto: receta sin número, recetas sin leer (12.3) y Tolva 1 sin mapa (ver `controlesDe`).
+ */
 export function controlesOrden(o: {
   tipo: OrdenSombra["tipo"]; remito: string | null; formula_id: string | null; patente: string | null; capacidad: number | null; m3: number | null; limiteM3: number | null; cliente: string | null
-}, escribe: Escribe, ctx: ContextoOrden): Partial<Record<ClaveOrden, Control>> {
-  const c: Partial<Record<ClaveOrden, Control>> = {}
+}, escribe: Escribe, ctx: ContextoOrden): Partial<Record<ClaveOrden, CodigoControl>> {
+  const c: Partial<Record<ClaveOrden, CodigoControl>> = {}
   // remito: B exige el despacho (12.2)
-  if (o.tipo !== "despacho" || !o.remito) c.remito = { r: "freno", t: "Sin remito: primero se despacha" }
+  if (o.tipo !== "despacho" || !o.remito) c.remito = "f"
   // número de receta
   const n = escribe.receta
-  if (n == null) c.receta_mapa = { r: "freno", t: "Fórmula sin receta en la planta" }
-  // receta editada en las últimas 24 h
-  if (n == null) c.receta_editada = { r: "no_evaluable", t: "Sin número de receta" }
-  else {
-    const ed = ctx.editadas.filter((e) => e.receta === n && Date.parse(e.at) <= ctx.inicio && ctx.inicio - Date.parse(e.at) <= EDITADA_MS)
-    if (ed.length) c.receta_editada = { r: "freno", t: `La receta ${n} se editó en Indumix en las últimas 24 h` }
-  }
-  // contenido de la receta: solo con recetas leídas (12.3)
+  if (n == null) c.receta_mapa = "f"
+  // receta editada en las últimas 24 h (sin número: se rearma)
+  if (n != null && ctx.editadas.some((e) => e.receta === n && Date.parse(e.at) <= ctx.inicio && ctx.inicio - Date.parse(e.at) <= EDITADA_MS)) c.receta_editada = "f"
+  // contenido de la receta: solo con recetas leídas (12.3). Sin ninguna leída o sin número: se rearma
   const formula = o.formula_id ? ctx.formulas.get(o.formula_id) || null : null
-  const receta = n != null ? ctx.recetas.find((r) => r.numero === n) || null : null
-  if (n == null || !receta) c.receta_huella = { r: "no_evaluable", t: "El puente no lee las recetas todavía" }
-  else if (!formula) c.receta_huella = { r: "no_evaluable", t: "No se encontró la fórmula" }
-  else {
-    const ctl = controlReceta({ numero: n, receta, formula, salidas: ctx.salidas, materiales: ctx.materiales, tolerancias: ctx.tolerancias })
-    if (ctl.frenaReceta) c.receta_huella = { r: "freno", t: ctl.items.find((i) => i.clave === "receta")?.texto || "La receta no coincide con la fórmula" }
-    else if (ctl.aguaDistinta) c.receta_huella = { r: "aviso", t: "Agua de la receta distinta (no frena)" }
+  if (ctx.recetas.length && n != null) {
+    const receta = ctx.recetas.find((r) => r.numero === n) || null
+    if (!receta) c.receta_huella = "n"
+    else if (!formula) c.receta_huella = cod("no_evaluable", "No se encontró la fórmula")
+    else {
+      const ctl = controlReceta({ numero: n, receta, formula, salidas: ctx.salidas, materiales: ctx.materiales, tolerancias: ctx.tolerancias })
+      if (ctl.frenaReceta) c.receta_huella = cod("freno", ctl.items.find((i) => i.clave === "receta")?.texto || undefined)
+      else if (ctl.aguaDistinta) c.receta_huella = "a"
+    }
   }
-  // Tolva 1: solo aviso (12.9)
-  const t1 = controlTolva(formula, ctx.salidas, ctx.materiales)
-  if (t1.r !== "ok") c.tolva_1 = t1
+  // Tolva 1: solo aviso (12.9). Sin mapa: se rearma con la foto
+  if (hayMapaTolva(ctx.salidas)) {
+    const t1 = controlTolva(formula, ctx.salidas, ctx.materiales)
+    if (t1.r !== "ok") c.tolva_1 = cod(t1.r, t1.r === "aviso" ? t1.t : undefined)
+  }
   // m³
   const cap = o.capacidad && o.capacidad > 0 ? o.capacidad : CAPACIDAD_DEFECTO
-  if (o.m3 == null || !(o.m3 > 0)) c.m3_rango = { r: "freno", t: "Sin m³" }
-  else if (o.m3 > cap + 1e-9) c.m3_rango = { r: "freno", t: `${o.m3} m³ en un camión de ${cap}` }
-  if (o.limiteM3 == null) c.m3_pedido = { r: "no_evaluable", t: "Sin el pedido" }
-  else if (o.m3 != null && o.m3 > o.limiteM3 + 1e-6) c.m3_pedido = { r: "freno", t: o.tipo === "despacho" ? `${o.m3} m³, más que el pedido (${r2(o.limiteM3)})` : `${o.m3} m³, más que lo pendiente (${r2(o.limiteM3)})` }
+  if (o.m3 == null || !(o.m3 > 0)) c.m3_rango = "f"
+  else if (o.m3 > cap + 1e-9) c.m3_rango = cod("freno", `${m3t(o.m3)} m³ en un camión de ${m3t(cap)}`)
+  if (o.limiteM3 == null) c.m3_pedido = "n"
+  else if (o.m3 != null && o.m3 > o.limiteM3 + 1e-6) c.m3_pedido = cod("freno", o.tipo === "despacho" ? `${m3t(o.m3)} m³, más que el pedido (${m3t(o.limiteM3)})` : `${m3t(o.m3)} m³, más que lo pendiente (${m3t(o.limiteM3)})`)
   // camión
-  if (!normalizarPatente(o.patente)) c.camion = { r: "freno", t: "La orden no tiene camión" }
-  // textos
+  if (!normalizarPatente(o.patente)) c.camion = "f"
+  // textos (el cliente acortado solo avisa y se rearma con lo que se escribiría)
   const t = controlTextos({ remito: o.remito, patente: o.patente, cliente: o.cliente })
-  if (t.r !== "ok") c.textos = t
+  if (t.r === "freno") c.textos = cod("freno", t.t)
+  else if (t.r === "aviso") c.textos = "a"
   // GPS: se evalúa al vuelo con los viajes del GPS (veredicto)
   return c
+}
+
+const m3t = (x: number) => String(r2(x)).replace(".", ",")
+const hayMapaTolva = (salidas: SalidaMapa[]) => salidas.some((s) => s.alternativas?.length)
+
+/** Texto de un control guardado sin texto (se arma al mostrar) */
+const TEXTO_CONTROL: Record<ClaveOrden, Partial<Record<ResControl, (o: OrdenSombra) => string>>> = {
+  remito: { freno: () => "Sin remito: primero se despacha" },
+  receta_mapa: { freno: () => "Fórmula sin receta en la planta" },
+  receta_editada: { freno: (o) => `La receta ${o.escribe.receta} se editó en Indumix en las últimas 24 h` },
+  receta_huella: { no_evaluable: (o) => `La receta ${o.escribe.receta} no está entre las leídas`, freno: () => "La receta no coincide con la fórmula", aviso: () => "Agua de la receta distinta (no frena)" },
+  tolva_1: { no_evaluable: () => "No se encontró la fórmula", aviso: () => "La Tolva 1 no tiene la piedra que pide la fórmula" },
+  m3_rango: { freno: (o) => (o.escribe.m3 == null ? "Sin m³" : "Más m³ que la capacidad del camión") },
+  m3_pedido: { no_evaluable: () => "Sin el pedido", freno: () => "Más m³ que el pedido" },
+  camion: { freno: () => "La orden no tiene camión" },
+  textos: { aviso: (o) => `El cliente se acorta («${o.escribe.cliente}»)`, freno: () => "Un texto no entra igual en Indumix" },
+  gps: {},
+}
+
+/**
+ * Los controles de una orden con su texto, para mostrar y para «B habría…». Rearma los que no se guardan: receta sin
+ * número, recetas sin leer (12.3) y Tolva 1 sin mapa.
+ */
+export function controlesDe(o: OrdenSombra, foto?: Pick<FotoSombra, "recetas_leidas" | "tolva_mapa"> | null): Partial<Record<ClaveOrden, Control>> {
+  const out: Partial<Record<ClaveOrden, Control>> = {}
+  for (const [k, v] of Object.entries(o.c || {}) as [ClaveOrden, CodigoControl][]) {
+    if (!v) continue
+    const r = RES[v[0]]
+    if (!r) continue
+    const t = v.length > 2 && v[1] === ":" ? v.slice(2) : TEXTO_CONTROL[k]?.[r]?.(o)
+    out[k] = t ? { r, t } : { r }
+  }
+  const sinNumero = o.escribe.receta == null
+  if (sinNumero && !out.receta_editada) out.receta_editada = { r: "no_evaluable", t: "Sin número de receta" }
+  if (!out.receta_huella && (!foto?.recetas_leidas || sinNumero)) out.receta_huella = { r: "no_evaluable", t: !foto?.recetas_leidas ? "El puente no lee las recetas todavía" : "Sin número de receta" }
+  if (!out.tolva_1 && !foto?.tolva_mapa) out.tolva_1 = { r: "no_evaluable", t: "Sin mapa de la Tolva 1" }
+  return out
 }
 
 /** ¿Los textos entran en Indumix sin perder datos? Freno si se pierde algo del remito o de la patente; aviso si se acorta el cliente. */
@@ -284,7 +342,7 @@ export function ordenDesdeProgramado(p: ProgramadoOrden, ctx: ContextoOrden): Or
   })
 }
 
-/** Saca las claves nulas (la foto tiene que entrar en 8 KB). */
+/** Saca las claves nulas (la foto tiene que entrar en 32 KB). */
 function limpiar(o: OrdenSombra): OrdenSombra {
   for (const k of Object.keys(o) as (keyof OrdenSombra)[]) if (o[k] == null) delete o[k]
   return o
@@ -331,12 +389,33 @@ export function ventanaS(foto: Pick<FotoSombra, "inicio_at" | "planta" | "elegid
   return (Date.parse(foto.inicio_at) - Math.max(...ok)) / 1000
 }
 
-/** Recorta la cola hasta que la foto entre en `max` bytes (nunca saca la elegida ni la primera). */
+/** La orden como se guarda: sin el id que ya está en la clave `k`. */
+export function compactarOrden(o: OrdenSombra): OrdenSombra {
+  const x = { ...o }
+  if (x.tipo === "despacho") delete x.dispatch_id
+  else if (x.tipo === "viaje") delete x.viaje_id
+  else delete x.pedido_id
+  return x
+}
+
+/** La orden leída de la base: con el id de su clave. */
+export function expandirOrden(o: OrdenSombra): OrdenSombra {
+  const id = o.k.slice(2)
+  return o.tipo === "despacho" ? { ...o, dispatch_id: id } : o.tipo === "viaje" ? { ...o, viaje_id: id } : { ...o, pedido_id: id }
+}
+
+export const compactarFoto = (f: FotoSombra): FotoSombra => ({ ...f, cola: f.cola.map(compactarOrden) })
+export const expandirFoto = (f: FotoSombra): FotoSombra => ({ ...f, cola: (f.cola || []).map(expandirOrden) })
+export const largoFoto = (f: FotoSombra) => new TextEncoder().encode(JSON.stringify(compactarFoto(f))).length
+
+/**
+ * Recorta la cola hasta que la foto (compacta) entre en `max` bytes, desde el final (nunca saca la elegida ni la
+ * primera). Las que se sacan suman en `recortada`: una carga cuya orden no entró queda «sin datos», no «Sin orden».
+ */
 export function recortarFoto(f: FotoSombra, max = MAX_FOTO_BYTES): FotoSombra {
-  const largo = (x: unknown) => new TextEncoder().encode(JSON.stringify(x)).length
   let out = { ...f, cola: [...f.cola] }
   let quitadas = 0
-  while (largo(out) > max && out.cola.length > 1) {
+  while (largoFoto(out) > max && out.cola.length > 1) {
     let i = out.cola.length - 1
     while (i > 0 && (esLaElegida(out.elegida, out.cola[i]) || out.cola[i].k === out.fifo)) i--
     if (i <= 0) break
@@ -363,7 +442,7 @@ const igualTexto = (tipo: "patente" | "remito", a: string, b: string) =>
 
 /**
  * Camión o remito que tenía Indumix para la carga N: la secuencia de valores (carga_nueva, cada datos_carga y el fin),
- * sin rótulos ni repetidos seguidos. Un valor igual al PRIMERO de la carga N+1 (y distinto del primero de N) es de N+1
+ * sin rótulos ni repetidos seguidos (sin mirar espacios ni guiones). Un valor igual al PRIMERO de la carga N+1 (y distinto del primero de N) es de N+1
  * (corrimiento): se tacha. Vale el último no corrido.
  */
 export function textosEfectivos(secuencia: ValorTipeado[], primeroSiguiente: string | null | undefined, tipo: "patente" | "remito"): TextosEfectivos {
@@ -372,7 +451,8 @@ export function textosEfectivos(secuencia: ValorTipeado[], primeroSiguiente: str
     const v = textoPlanta(x.valor)
     if (!v) continue
     const ult = vals[vals.length - 1]
-    if (ult && ult.valor === v) continue
+    // repetido seguido: comparado sin espacios ni guiones («AA-303» = «AA303»)
+    if (ult && normalizarPatente(ult.valor) === normalizarPatente(v)) continue
     vals.push({ valor: v, at: x.at })
   }
   const sig = textoPlanta(primeroSiguiente)
@@ -391,14 +471,16 @@ export function primerValor(secuencia: ValorTipeado[]): string | null {
 // ───────────────────────────── Segunda tanda (Partida) ─────────────────────────────
 
 /**
- * ¿La carga N es la 2ª tanda de la N−1? N sin despacho, misma receta, arranca hasta 15 min después del fin de N−1 y
- * m³(N−1) + m³(N) = m³ del despacho de N−1 (± 0,1).
+ * ¿La carga N es la 2ª tanda de la N−1? Sí si una persona la unió como «completar» la N−1 (`completa_de`). Si no: N
+ * sin despacho, misma receta, arranca hasta 15 min después del fin de N−1 y m³(N−1) + m³(N) = m³ del despacho de N−1
+ * (± 0,1). Los m³ son los de la selección de Indumix.
  */
 export function esSegundaTanda(
-  ant: { receta: number | null; fin_at: string | null; m3: number | null } | null,
-  n: { receta: number | null; inicio_at: string | null; m3: number | null; dispatch_id: string | null },
+  ant: { id?: string | null; receta: number | null; fin_at: string | null; m3: number | null } | null,
+  n: { receta: number | null; inicio_at: string | null; m3: number | null; dispatch_id: string | null; completa_de?: string | null },
   m3DespachoAnt: number | null,
 ): boolean {
+  if (ant && n.completa_de) return !!ant.id && n.completa_de === ant.id
   if (!ant || n.dispatch_id || ant.receta == null || ant.receta !== n.receta || !ant.fin_at || !n.inicio_at || m3DespachoAnt == null) return false
   const dif = Date.parse(n.inicio_at) - Date.parse(ant.fin_at)
   if (!(dif >= -MIN && dif <= PARTIDA_MIN * MIN)) return false
@@ -428,6 +510,8 @@ export type Verdad = {
   /** el viaje que terminó en este despacho */
   viaje_id: string | null
   cliente: string | null
+  /** alta del despacho: si es anterior al arranque y no estaba en la foto, es «a explicar» (no «Sin orden») */
+  created_at?: string | null
 }
 
 export type ViajeGps = { mixer_id: string; llegada_previa: string | null; salida: string | null }
@@ -438,16 +522,18 @@ export type EntradaVeredicto = {
     dispatch_id: string | null; sin_despacho: boolean; revisada: boolean; viaje_id?: string | null; created_at?: string | null
   }
   foto: FotoSombra | null
+  /** la foto llegó más de 60 s después del arranque (no se calculó) */
+  fotoTardia?: boolean
   /** sin hora (visto_tarde) */
   vistaTarde?: boolean
   camion: TextosEfectivos
   remito: TextosEfectivos
   verdad: Verdad | null
-  /** una persona unió o cambió la unión después del arranque */
+  /** una persona unió la carga a ESTE despacho después del arranque (la última unión «unir» a este despacho) */
   personaUnio: boolean
   /** la carga es la 2ª tanda de la anterior */
   partida?: boolean
-  /** la carga tiene una 2ª tanda: m³ que se compara (la suma) */
+  /** la carga tiene una 2ª tanda: m³ que se compara (la suma de las selecciones de Indumix) */
   m3ConTanda?: number | null
   explicaciones: Explicacion[]
   /** viajes del GPS de la planta ese día (null: todavía no se armaron) */
@@ -508,7 +594,7 @@ export function controlGps(e: Pick<EntradaVeredicto, "gps" | "conGps" | "carga">
 
 /** «B habría…» para una orden: escribe si ningún control frena. */
 function bDeOrden(foto: FotoSombra, o: OrdenSombra, e: EntradaVeredicto): ResultadoB {
-  const controles: Partial<Record<ClaveControl, Control>> = { ...o.c, gps: controlGps(e, o.mixer_id ?? null), ...controlesPlanta(foto, o) }
+  const controles: Partial<Record<ClaveControl, Control>> = { ...controlesDe(o, foto), gps: controlGps(e, o.mixer_id ?? null), ...controlesPlanta(foto, o) }
   const motivos = ORDEN_CONTROLES.filter((k) => controles[k]?.r === "freno").map((k) => controles[k]!.t || NOMBRE_CONTROL[k])
   return { r: motivos.length ? "frena" : "escribe", motivos, orden: o.k, controles }
 }
@@ -536,16 +622,30 @@ export function veredictoSombra(e: EntradaVeredicto): FilaSombra {
   }
   // Verdad verificada: evidencia independiente de la «Próxima carga»
   const v = e.verdad
+  // Lo tipeado en Indumix (sin los corridos) que contradice la verdad. El GPS solo ve que el camión estaba en la
+  // planta (puede ser el que esperaba en el playón): contra lo tipeado, el GPS solo no verifica (queda «a explicar»).
+  const contra = { camion: false, remito: false }
   if (v) {
-    if (e.remito.valor && v.remito && digitos(e.remito.valor) && digitos(e.remito.valor) === digitos(v.remito)) base.evidencias.push("remito tipeado en Indumix")
-    if (e.camion.valor && v.patente && mismaPatente(e.camion.valor, v.patente)) base.evidencias.push("patente tipeada en Indumix")
-    if (e.gps && gpsEnPlanta(e.gps, v.mixer_id, inicio, c.fin_at)) base.evidencias.push("GPS en la planta")
+    const remOk = !!e.remito.valor && !!v.remito && !!digitos(e.remito.valor) && digitos(e.remito.valor) === digitos(v.remito)
+    const patOk = !!e.camion.valor && !!v.patente && mismaPatente(e.camion.valor, v.patente)
+    contra.remito = !!e.remito.valor && !!v.remito && !!digitos(e.remito.valor) && !remOk
+    contra.camion = !!e.camion.valor && !!v.patente && !patOk && !mismaPatente(v.patente, e.camion.valor)
+    const gpsVio = !!e.gps && gpsEnPlanta(e.gps, v.mixer_id, inicio, c.fin_at)
+    const otras = remOk || patOk || e.personaUnio || c.revisada
+    if (remOk) base.evidencias.push("remito tipeado en Indumix")
+    if (patOk) base.evidencias.push("patente tipeada en Indumix")
+    if (gpsVio && (otras || (!contra.camion && !contra.remito))) base.evidencias.push("GPS en la planta")
     if (e.personaUnio) base.evidencias.push("una persona unió la carga")
     if (c.revisada) base.evidencias.push("revisada en la auditoría")
     base.verificada = base.evidencias.length > 0
+    if (base.verificada || !gpsVio) { contra.camion = false; contra.remito = false }
   }
+  /** «?» (sin verificar), salvo que lo tipeado contradiga y solo el GPS confirme: «a explicar» */
+  const sinVerificar = (k: "camion" | "remito", x: Omit<ResultadoCampo, "r" | "nota">): ResultadoCampo =>
+    contra[k] ? { ...x, r: "a_explicar", nota: `Indumix dice otro ${k === "camion" ? "camión" : "remito"} y solo el GPS confirma el despacho` } : { ...x, r: "duda", nota: "Verdad sin verificar" }
 
   if (e.vistaTarde) return { ...base, motivo: "vista tarde (sin hora)" }
+  if (e.fotoTardia) return { ...base, motivo: "foto tardía (llegó más de 60 s después del arranque)" }
   if (!foto) return { ...base, motivo: "sin foto (antes del modo sombra o el puente no la sacó)" }
   if (foto.tardia) return { ...base, motivo: "foto tardía (llegó más de 60 s después del arranque)" }
   if (c.sin_despacho) return { ...base, grupo: "no_despacho", motivo: "No es de un despacho" }
@@ -562,7 +662,16 @@ export function veredictoSombra(e: EntradaVeredicto): FilaSombra {
   const S = ordenDeReferencia(foto.cola, v, c.viaje_id)
   base.s = S
   base.b = bElegida(foto, elegidaOrden, S, base.verificada, e)
-  if (!S) return { ...base, grupo: "sin_orden", orden: "sin_orden", motivo: "El remito se cargó después de arrancar" }
+  if (!S) {
+    // Ante la duda, en contra (S5): «Sin orden» (fuera del %) solo si el despacho se creó DESPUÉS de arrancar
+    if (foto.recortada) return { ...base, grupo: "sin_datos", motivo: `foto recortada (${foto.recortada} órdenes no entraron)` }
+    const creado = v.created_at ? Date.parse(v.created_at) : NaN
+    if (Number.isFinite(creado) && creado > Date.parse(foto.inicio_at)) return { ...base, grupo: "sin_orden", orden: "sin_orden", motivo: "El remito se cargó después de arrancar" }
+    const nota = Number.isFinite(creado) ? "El despacho existía al arrancar y no estaba en la foto" : "No se sabe cuándo se creó el despacho y no estaba en la foto"
+    const remito = aplicarExplicacion("remito", { r: "a_explicar", s: null, i: e.remito.valor, v: v.remito, nota }, e.explicaciones)
+    const rs = remito.r
+    return { ...base, grupo: "medida", orden: "sin_orden", motivo: nota, campos: { remito }, delSistema: rs === "sistema" || rs === "a_explicar", aExplicar: rs === "a_explicar", planta: rs === "planta" }
+  }
 
   base.grupo = "medida"
   base.orden = foto.elegida ? (esLaElegida(foto.elegida, S) ? "elegida" : "elegida_otra") : S.tipo === "despacho" ? "cola" : "programado"
@@ -595,7 +704,7 @@ export function veredictoSombra(e: EntradaVeredicto): FilaSombra {
     ? { r: "sistema", s: s.camion || null, i: iCam, v: vPat, nota: "Patente mal derivada del despacho" }
     : !s.camion ? { r: "proceso", s: null, i: iCam, v: vPat, nota: "La orden no tenía camión" }
     : (S.mixer_id ?? null) !== (v.mixer_id ?? null) ? { r: "proceso", s: s.camion, i: iCam, v: vPat, nota: S.tipo === "despacho" ? "Camión cambiado en el despacho después del arranque" : "El remito salió con otro camión que el programado" }
-    : !base.verificada ? { r: "duda", s: s.camion, i: iCam, v: vPat, nota: "Verdad sin verificar" }
+    : !base.verificada ? sinVerificar("camion", { s: s.camion, i: iCam, v: vPat })
     : !iCam || mismaPatente(iCam, v.patente) ? { r: "ok", s: s.camion, i: iCam, v: vPat }
     : { r: "planta", s: s.camion, i: iCam, v: vPat, nota: "Indumix tenía otro camión: B lo corregía" }
 
@@ -603,22 +712,21 @@ export function veredictoSombra(e: EntradaVeredicto): FilaSombra {
   const iRem = e.remito.valor
   camposRes.remito = S.tipo !== "despacho" ? { r: "proceso", s: null, i: iRem, v: v.remito, nota: "Sin remito al arrancar" }
     : digitos(s.observacion) !== digitos(S.remito) ? { r: "sistema", s: s.observacion, i: iRem, v: v.remito, nota: "El texto cortó el número" }
-    : !base.verificada ? { r: "duda", s: s.observacion, i: iRem, v: v.remito, nota: "Verdad sin verificar" }
+    : !base.verificada ? sinVerificar("remito", { s: s.observacion, i: iRem, v: v.remito })
     : iRem && digitos(iRem) === digitos(s.observacion) ? { r: "ok", s: s.observacion, i: iRem, v: v.remito }
     : { r: "planta", s: s.observacion, i: iRem, v: v.remito, nota: iRem ? "Indumix tenía otro remito: B lo corregía" : "No se escribió en Indumix: B lo escribía" }
 
-  // Cliente: se muestra, no se compara con Indumix
-  const tx = S.c.textos
+  // Cliente: se muestra, no se compara con Indumix y nunca frena solo. Con su propio texto: ¿se acorta?
+  const vCli = textoParaIndumix(v.cliente, LARGOS_INDUMIX.cliente)
+  const acorta = vCli.corto || vCli.perdio ? `Se acorta a «${vCli.texto}»` : undefined
   camposRes.cliente = !s.cliente ? { r: "duda", s: null, i: foto.indumix.cliente, v: v.cliente, nota: "La orden no tenía cliente" }
-    : tx?.r === "freno" && /cliente/.test(tx.t || "") ? { r: "sistema", s: s.cliente, i: foto.indumix.cliente, v: v.cliente, nota: tx.t }
-    : { r: "ok", s: s.cliente, i: foto.indumix.cliente, v: v.cliente, ...(tx?.r === "aviso" ? { nota: tx.t } : {}) }
+    : v.cliente && s.cliente !== vCli.texto ? { r: "proceso", s: s.cliente, i: foto.indumix.cliente, v: v.cliente, nota: "Cliente cambiado después del arranque" }
+    : { r: "ok", s: s.cliente, i: foto.indumix.cliente, v: v.cliente, ...(acorta ? { nota: acorta } : {}) }
 
   // Explicaciones de una persona (solo para lo que está «a explicar»): la última de cada campo
   for (const k of CAMPOS) {
     const x = camposRes[k]
-    if (!x || x.r !== "a_explicar") continue
-    const ex = e.explicaciones.filter((y) => y.campo === k).sort((a, b) => b.at.localeCompare(a.at))[0]
-    if (ex) camposRes[k] = { ...x, r: ex.causa, explicada: ex }
+    if (x) camposRes[k] = aplicarExplicacion(k, x, e.explicaciones)
   }
   base.campos = camposRes
   const rs = Object.values(camposRes).map((x) => x!.r)
@@ -626,6 +734,13 @@ export function veredictoSombra(e: EntradaVeredicto): FilaSombra {
   base.aExplicar = rs.includes("a_explicar")
   base.planta = rs.includes("planta")
   return base
+}
+
+/** La última explicación de una persona para un campo «a explicar» (lo demás no se toca). */
+function aplicarExplicacion(k: Campo, x: ResultadoCampo, explicaciones: Explicacion[]): ResultadoCampo {
+  if (x.r !== "a_explicar") return x
+  const ex = explicaciones.filter((y) => y.campo === k).sort((a, b) => b.at.localeCompare(a.at))[0]
+  return ex ? { ...x, r: ex.causa, explicada: ex } : x
 }
 
 /**
@@ -688,7 +803,7 @@ export function resumenDia(dia: string, filas: FilaSombra[]): ResumenDia {
     b: { escribe: conB.filter((f) => f.b!.r === "escribe").length, frena: conB.filter((f) => f.b!.r === "frena").length, otra: conB.filter((f) => f.b!.r === "otra").length },
     seleccion: { ok: sel.filter((f) => f.seleccion.elegida).length, n: sel.length },
     fifo: { ok: fifo.filter((f) => f.seleccion.fifo).length, n: fifo.length },
-    conOrdenPct: med.length + sinOrden ? med.length / (med.length + sinOrden) : null,
+    conOrdenPct: med.length + sinOrden ? med.filter((f) => f.s).length / (med.length + sinOrden) : null,
     recetaEvaluable: fs.some((f) => f.foto?.recetas_leidas),
     cuenta: false,
   }

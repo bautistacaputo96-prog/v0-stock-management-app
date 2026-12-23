@@ -18,8 +18,7 @@ import { CAMPOS_RECETA, EVENTOS_DE_CARGA, EVENTOS_QUE_CREAN, diaAR, horaCorregid
 import { notificar, type ResultadoNotificar } from "@/lib/avisos-servidor"
 import { horaEstimada, segundosPlc } from "@/lib/carga/reloj"
 import { SALIDAS, grupoDeSalida, normalizarPatente, type ReportePlanta, type Salida } from "@/lib/carga/tipos"
-import { fotoConCorte, guardarSombra, pedidoSombra } from "@/lib/carga/sombra-servidor"
-import type { FotoSombra } from "@/lib/carga/sombra"
+import { guardarSombra, pedidoSombra, sacarFoto } from "@/lib/carga/sombra-servidor"
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type SB = any
@@ -504,7 +503,9 @@ async function abrirAlertaProgramada(sb: SB, puesto: PuestoMin, c: Fila, o: { mo
  * evento para que el puente lo reintente. Más de TOPE_CARGAS_HORA cargas nuevas por hora: se anota y no se crea nada.
  * Lo del puente falso (instancia "falso…") queda con el pedido "falso-…" y la carga marcada (H5).
  * Modo sombra (spec 2026-12-23): por cada `carga_nueva` del puesto real en A, una foto de lo que la etapa B hubiera
- * escrito (`lib/carga/sombra-servidor.ts`), como evento `sombra`. Nunca frena ni cambia lo de arriba.
+ * escrito (`lib/carga/sombra-servidor.ts`), como evento `sombra`. Se saca ANTES de grabar el evento del puente (si la
+ * función muere en esos 2 s, el reintento no queda «duplicado» y la carga no se pierde). Nunca frena ni cambia lo de
+ * arriba.
  */
 export async function procesarEventosEstado(sb: SB, puesto: PuestoMin, eventos: EventoPuente[], o: { deriva: number; ahora: number; instancia: string }): Promise<Record<string, "ok" | "duplicado" | "rechazado">> {
   const falso = o.instancia.startsWith("falso")
@@ -527,16 +528,13 @@ export async function procesarEventosEstado(sb: SB, puesto: PuestoMin, eventos: 
         continue
       }
     }
+    // Modo sombra: la foto, antes de grabar el evento y de procesar (antes de que se consuma la «Próxima carga»). Solo
+    // lee, corta a los 2 s y nunca tira error (si falla, la carga se procesa igual y queda «sin datos»)
+    const foto = ev.tipo === "carga_nueva" && at && puesto.sistema === "indumix" && puesto.etapa === "lectura" ? await sacarFoto(sb, puesto, ev, at, o.ahora) : null
     const nuevo = await registrarEventoSb(sb, { carga_id: null, puesto_id: puesto.id, tipo: ev.tipo, at: at || new Date(o.ahora).toISOString(), detalle, usuario, pedido })
     if (!nuevo) { resultado[ev.id] = "duplicado"; continue }
     if (ev.tipo === "receta_editada" && !falso) await avisarRecetaEditada(sb, puesto, ev, at || new Date(o.ahora).toISOString())
     if (deCarga) {
-      // Modo sombra (spec 2026-12-23): la foto se saca ANTES de procesar (antes de que se consuma la «Próxima carga»),
-      // solo con lecturas y con su propio try/catch: si falla, la carga se procesa igual (queda «sin datos»)
-      let foto: FotoSombra | null = null
-      if (ev.tipo === "carga_nueva" && at && puesto.sistema === "indumix" && puesto.etapa === "lectura") {
-        try { foto = await fotoConCorte(sb, puesto, ev, at, o.ahora) } catch (e) { console.warn("[carga] modo sombra: no se pudo sacar la foto:", (e as Error)?.message || e) }
-      }
       let r: Awaited<ReturnType<typeof procesarEventoCarga>>
       try {
         r = await procesarEventoCarga(sb, puesto, ev, at, o.ahora, { falso })
