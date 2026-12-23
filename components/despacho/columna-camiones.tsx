@@ -41,7 +41,7 @@ const TONO_CARGA: Record<Indicador["tono"], string> = {
 
 export function ColumnaCamiones({
   camiones, planta, plantas, filtro, setFiltro, ahora, puedeDespachar, hayViajeElegido, sobre,
-  onTocar, onVolvio, onTaller, onDisponible, cargas,
+  onTocar, onVolvio, onTaller, onDisponible, cargas, onAgregarAlquilado, onDevolver,
 }: {
   camiones: CamionT[]
   planta: string
@@ -59,12 +59,16 @@ export function ColumnaCamiones({
   onDisponible: (id: string) => void
   /** carga de planta por camión (solo con el interruptor de funciones nuevas y la migración aplicada) */
   cargas?: Record<string, Indicador>
+  /** «+ Alquilado»: abre la carga de un camión alquilado (solo quien despacha) */
+  onAgregarAlquilado?: () => void
+  /** «Devolver» un alquilado: sale de la lista */
+  onDevolver?: (id: string) => void
 }) {
   const [buscar, setBuscar] = useState("")
   const nombre = (id: string | null) => plantas.find((p) => p.id === id)?.name || "planta"
   const libresAca = camiones.filter((c) => c.e.clave === "planta" && c.e.plantaId === planta).length
   const lista = camiones.filter((c) => {
-    if (!coincide(buscar, c.patente, c.chofer, c.e.etiqueta, c.obra)) return false
+    if (!coincide(buscar, c.patente, c.chofer, c.e.etiqueta, c.obra, c.empresa, c.alquilado ? "alquilado" : null)) return false
     if (filtro === "libres") return c.e.clave === "planta"
     if (filtro === "viaje") return ["yendo", "obra", "volviendo"].includes(c.e.clave)
     if (filtro === "taller") return c.e.clave === "taller" || c.e.clave === "fuera"
@@ -77,6 +81,9 @@ export function ColumnaCamiones({
         <h2 className="text-xs font-medium">Camiones</h2>
         <span className="text-xs text-muted-foreground">{libresAca} libre{libresAca === 1 ? "" : "s"} en {nombre(planta)}</span>
         <span className="flex-1" />
+        {puedeDespachar && onAgregarAlquilado && (
+          <button type="button" onClick={onAgregarAlquilado} className="h-7 rounded border border-dashed px-1.5 text-xs text-blue-800 hover:bg-blue-50" title="Sumar un camión alquilado (patente y empresa)">+ Alquilado</button>
+        )}
         <div className="flex">
           {filtros.map(([k, l]) => (
             <button key={k} onClick={() => setFiltro(k)} className={cn("h-7 rounded px-1.5 text-xs", filtro === k ? "text-foreground underline underline-offset-4" : "text-muted-foreground")}>{l}</button>
@@ -116,6 +123,7 @@ export function ColumnaCamiones({
                 <div className="w-[62px] shrink-0 text-center leading-tight">
                   <Truck className="mx-auto h-5 w-5 text-amber-500" aria-hidden />
                   <div className="truncate text-[11px] font-medium tracking-wide text-blue-700">{c.patente}</div>
+                  {c.alquilado && <div className="truncate rounded bg-violet-100 px-0.5 text-[9.5px] font-medium text-violet-800" title={c.empresa ? `Alquilado · ${c.empresa}` : "Alquilado"}>{c.empresa || "Alquilado"}</div>}
                 </div>
                 <div className="w-[78px] shrink-0 leading-tight">
                   <div className="flex items-center gap-1 text-[11px] tabular-nums">
@@ -153,6 +161,7 @@ export function ColumnaCamiones({
                           ? <DropdownMenuItem className="min-h-[32px]" onClick={() => onDisponible(c.id)}>✅ Disponible (salió del taller)</DropdownMenuItem>
                           : e.clave !== "fuera" && <DropdownMenuItem className="min-h-[32px]" onClick={() => onTaller(c.id)}>🔧 Mandar a taller</DropdownMenuItem>}
                         {c.status === "in_transit" && <DropdownMenuItem className="min-h-[32px]" onClick={() => onVolvio(c.id)}>🏁 Volvió a planta</DropdownMenuItem>}
+                        {c.alquilado && onDevolver && <DropdownMenuItem className="min-h-[32px]" onClick={() => onDevolver(c.id)}>↩️ Devolver (sale de la lista)</DropdownMenuItem>}
                         <DropdownMenuSeparator />
                       </>
                     )}

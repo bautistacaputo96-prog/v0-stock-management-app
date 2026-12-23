@@ -68,6 +68,9 @@ export type CamionT = {
   notaTaller: string | null
   /** remito del despacho en curso (para la confirmación de "Volvió a planta" cuando todavía no salió) */
   remito: string | null
+  /** camión alquilado (no es de la flota) y de qué empresa */
+  alquilado: boolean
+  empresa: string | null
 }
 
 export type ViajeT = ViajeDia

@@ -206,7 +206,7 @@ export type GpsCamion = {
   probable_obra?: boolean
 } | null
 
-export type MixerDia = { id: string; license_plate: string; status: string; estado_desde?: string | null; updated_at?: string | null; plant_id?: string | null }
+export type MixerDia = { id: string; license_plate: string; status: string; estado_desde?: string | null; updated_at?: string | null; plant_id?: string | null; alquilado?: boolean | null; empresa?: string | null }
 
 /** El último despacho de hoy del camión, con los horarios de su viaje (fase 2) si los tiene. */
 export type DespachoCamion = {

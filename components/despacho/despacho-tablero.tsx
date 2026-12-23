@@ -52,6 +52,7 @@ import { CancelarDialog, FinalizarDialog } from "./finalizar-dialog"
 import { RemitirBombeo } from "./remitir-bombeo"
 import { HumedadAcopio } from "./humedad-acopio"
 import { usarArrastre } from "./usar-arrastre"
+import { AlquiladoDialog, devolverAlquilado } from "./alquilado-dialog"
 import type { CamionT, DespachoT, PedidoT, Planta, TipoResuelto, ViajeT } from "./tipos"
 import { avisarNp, estadoNpDePedido, useNp, type NpFila } from "@/lib/zomatik/np-cliente"
 import { ETIQUETA_RESOLVER, remitirPedido, resolverAMano, useRemitos, type Resolver } from "@/lib/zomatik/z1-cliente"
@@ -155,6 +156,7 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
   const [motivoTotal, setMotivoTotal] = useState("")
   const [gerenciar, setGerenciar] = useState<PedidoGerenciador | null>(null)
   const [taller, setTaller] = useState<string | null>(null)
+  const [alquiladoAbierto, setAlquiladoAbierto] = useState(false)
   // "Volvió a planta" de un camión con remito que el GPS todavía no vio salir: se confirma
   const [liberarEsperando, setLiberarEsperando] = useState<string | null>(null)
   const [notaTaller, setNotaTaller] = useState("")
@@ -379,6 +381,8 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
         despachoId: m.status === "in_transit" ? d?.id || null : null,
         notaTaller: notasTaller[m.id] || null,
         remito: m.status === "in_transit" ? d?.remito || null : null,
+        alquilado: !!m.alquilado,
+        empresa: m.empresa || null,
       }
     })
     return out.sort((a, b) => ordenCamion(a.e, planta) - ordenCamion(b.e, planta) || a.patente.localeCompare(b.patente))
@@ -532,6 +536,15 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
     logActivity({ action: "editar", entity: "camion", entityId: id, reference: c?.patente || null, plantId: planta, details: { Estado: `${c?.e.etiqueta || "-"} → taller`, Nota: notaTaller.trim() || "-", Origen: "Despacho diario" } })
     toast({ title: `${c?.patente} en taller`, description: "No aparece como libre para despachar" })
     setTaller(null); setNotaTaller("")
+    cargar()
+  }
+  async function devolver(id: string) {
+    const c = camionPorId(id)
+    if (!c) return
+    const enViaje = c.status === "in_transit" || ["yendo", "obra", "volviendo"].includes(c.e.clave)
+    const error = await devolverAlquilado(id, c.patente, enViaje, planta)
+    if (error) { toast({ title: "No se pudo devolver", description: error, variant: "destructive" }); return }
+    toast({ title: `${c.patente} devuelto`, description: "Ya no aparece en la lista de camiones. Sus despachos quedan en el historial." })
     cargar()
   }
   async function disponible(id: string) {
@@ -690,6 +703,7 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
         puedeDespachar={puedeDespachar} hayViajeElegido={!!selViaje || !!arrastre.fantasma} sobre={arrastre.sobre}
         onTocar={tocarCamion} onVolvio={volvio} onTaller={(id) => { setNotaTaller(""); setTaller(id) }} onDisponible={disponible}
         cargas={cargasCamion}
+        onAgregarAlquilado={esHoy ? () => setAlquiladoAbierto(true) : undefined} onDevolver={devolver}
       />
     ),
     pedidos: (
@@ -878,6 +892,16 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Camión alquilado (+ Alquilado en la columna Camiones) */}
+      <AlquiladoDialog
+        abierto={alquiladoAbierto} planta={planta} onClose={() => setAlquiladoAbierto(false)}
+        onListo={(r) => {
+          setAlquiladoAbierto(false)
+          toast({ title: `${r.patente} agregado`, description: r.reactivado ? "Estaba devuelto: vuelve a la lista, libre para despachar." : "Ya está en la lista, libre para despachar." })
+          cargar()
+        }}
+      />
 
       <SuspenderDialog pedido={suspender} onClose={() => setSuspender(null)} onConfirmar={hacerSuspender} />
       <ReabrirDialog
