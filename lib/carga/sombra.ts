@@ -13,7 +13,7 @@
  */
 import { mismaPatente } from "@/lib/carga/auditoria"
 import { diaAR, textoPlanta } from "@/lib/carga/indumix"
-import { controlReceta } from "@/lib/carga/receta"
+import { controlReceta, recetaPorContenido, type AsignacionReceta, type RecetaPorContenido } from "@/lib/carga/receta"
 import { digitos, normalizarPatente, patenteParaPlanta, type FormulaSistema, type MaterialSistema, type RecetaPlanta, type SalidaMapa, type Tolerancias } from "@/lib/carga/tipos"
 
 const MIN = 60_000
@@ -96,6 +96,8 @@ export type OrdenSombra = {
   at: string | null
   formula_id: string | null
   formula?: string | null
+  /** la fórmula no estaba en el mapa y el número salió «por contenido igual» a esta (código de la fórmula del mapa) */
+  igual?: string | null
   mixer_id: string | null
   escribe: Escribe
   /** controles de la orden que NO dieron ok, como código (los que faltan, ok o iguales para toda la foto) */
@@ -137,6 +139,11 @@ export type ContextoOrden = {
   inicio: number
   /** fórmula → número de receta de la planta (puesto_recetas) */
   mapa: Map<string, number>
+  /**
+   * Las filas de puesto_recetas con su tipo: para la fórmula que no está en el mapa se busca una receta fija con el
+   * mismo contenido (`recetaPorContenido`). Sin esto, no se busca.
+   */
+  asignaciones?: AsignacionReceta[]
   /** recetas editadas en Indumix: número y hora */
   editadas: { receta: number; at: string }[]
   /** recetas leídas de la planta (vacío con el puente v2) */
@@ -185,11 +192,22 @@ function escribeDe(o: { formula_id: string | null; m3: number | null; cliente: s
   const cli = textoParaIndumix(o.cliente, LARGOS_INDUMIX.cliente)
   const cam = textoParaIndumix(o.patente ? patenteParaPlanta(o.patente) : "", LARGOS_INDUMIX.camion)
   const obs = textoParaIndumix(o.remito ?? "", LARGOS_INDUMIX.observacion)
+  const delMapa = o.formula_id ? ctx.mapa.get(o.formula_id) ?? null : null
+  const rc = o.formula_id && delMapa == null ? porContenido(o.formula_id, ctx) : null
   const escribe: Escribe = {
-    receta: o.formula_id ? ctx.mapa.get(o.formula_id) ?? null : null,
+    receta: delMapa ?? rc?.numero ?? null,
     m3: o.m3, cliente: cli.texto, camion: cam.texto, observacion: o.remito ? obs.texto : "",
   }
-  return { escribe, cli, cam, obs }
+  return { escribe, cli, cam, obs, rc }
+}
+
+/** Fórmula fuera del mapa: la receta fija con el mismo contenido (null si no hay con qué buscar). */
+function porContenido(formulaId: string, ctx: ContextoOrden): RecetaPorContenido | null {
+  if (!ctx.asignaciones?.length || !ctx.recetas.length) return null
+  return recetaPorContenido({
+    formula: ctx.formulas.get(formulaId) || null, asignaciones: ctx.asignaciones, recetas: ctx.recetas, formulaDe: (id) => ctx.formulas.get(id),
+    salidas: ctx.salidas, materiales: ctx.materiales, tolerancias: ctx.tolerancias,
+  })
 }
 
 const COD: Record<ResControl, string> = { freno: "f", aviso: "a", no_evaluable: "n", ok: "" }
@@ -203,13 +221,14 @@ const cod = (r: ResControl, t?: string): CodigoControl => `${COD[r]}${t ? `:${t}
  */
 export function controlesOrden(o: {
   tipo: OrdenSombra["tipo"]; remito: string | null; formula_id: string | null; patente: string | null; capacidad: number | null; m3: number | null; limiteM3: number | null; cliente: string | null
-}, escribe: Escribe, ctx: ContextoOrden): Partial<Record<ClaveOrden, CodigoControl>> {
+}, escribe: Escribe, ctx: ContextoOrden, rc?: RecetaPorContenido | null): Partial<Record<ClaveOrden, CodigoControl>> {
   const c: Partial<Record<ClaveOrden, CodigoControl>> = {}
   // remito: B exige el despacho (12.2)
   if (o.tipo !== "despacho" || !o.remito) c.remito = "f"
   // número de receta
   const n = escribe.receta
-  if (n == null) c.receta_mapa = "f"
+  // (sin número: la fórmula no está en el mapa y no hay UNA receta fija igual; con más de una, el texto lo dice)
+  if (n == null) c.receta_mapa = rc?.motivo === "varias" ? cod("freno", `Más de una receta igual (${rc.candidatos.join(", ")}): asignala a mano`) : "f"
   // receta editada en las últimas 24 h (sin número: se rearma)
   if (n != null && ctx.editadas.some((e) => e.receta === n && Date.parse(e.at) <= ctx.inicio && ctx.inicio - Date.parse(e.at) <= EDITADA_MS)) c.receta_editada = "f"
   // contenido de la receta: solo con recetas leídas (12.3). Sin ninguna leída o sin número: se rearma
@@ -276,6 +295,8 @@ export function controlesDe(o: OrdenSombra, foto?: Pick<FotoSombra, "recetas_lei
     out[k] = t ? { r, t } : { r }
   }
   const sinNumero = o.escribe.receta == null
+  // Número «por contenido igual»: ok, con la constancia de a qué fórmula del mapa es igual
+  if (!out.receta_mapa && !sinNumero && o.igual) out.receta_mapa = { r: "ok", t: `Receta ${o.escribe.receta} · igual a ${o.igual}` }
   if (sinNumero && !out.receta_editada) out.receta_editada = { r: "no_evaluable", t: "Sin número de receta" }
   if (!out.receta_huella && (!foto?.recetas_leidas || sinNumero)) out.receta_huella = { r: "no_evaluable", t: !foto?.recetas_leidas ? "El puente no lee las recetas todavía" : "Sin número de receta" }
   if (!out.tolva_1 && !foto?.tolva_mapa) out.tolva_1 = { r: "no_evaluable", t: "Sin mapa de la Tolva 1" }
@@ -321,11 +342,11 @@ export function controlTolva(formula: FormulaSistema | null, salidas: SalidaMapa
 /** La orden de un despacho (4.1): receta del mapa, m³ del despacho, patente, remito como Observación. */
 export function ordenDesdeDespacho(d: DespachoOrden, ctx: ContextoOrden): OrdenSombra {
   const m3 = d.quantity_m3 != null && Number(d.quantity_m3) > 0 ? Number(d.quantity_m3) : null
-  const { escribe } = escribeDe({ formula_id: d.formula_id, m3, cliente: d.cliente, patente: d.patente, remito: d.remito }, ctx)
-  const c = controlesOrden({ tipo: "despacho", remito: d.remito, formula_id: d.formula_id, patente: d.patente, capacidad: d.capacidad, m3, limiteM3: d.m3_pedido, cliente: d.cliente }, escribe, ctx)
+  const { escribe, rc } = escribeDe({ formula_id: d.formula_id, m3, cliente: d.cliente, patente: d.patente, remito: d.remito }, ctx)
+  const c = controlesOrden({ tipo: "despacho", remito: d.remito, formula_id: d.formula_id, patente: d.patente, capacidad: d.capacidad, m3, limiteM3: d.m3_pedido, cliente: d.cliente }, escribe, ctx, rc)
   return limpiar({
     k: `d:${d.id}`, tipo: "despacho", dispatch_id: d.id, pedido_id: d.scheduled_dispatch_id ?? null, remito: d.remito, remito_tipo: d.remito_tipo ?? null,
-    at: d.created_at, formula_id: d.formula_id, formula: ctx.formulas.get(d.formula_id || "")?.code ?? null, mixer_id: d.mixer_id, escribe, c,
+    at: d.created_at, formula_id: d.formula_id, formula: ctx.formulas.get(d.formula_id || "")?.code ?? null, igual: rc?.igual_a?.code ?? null, mixer_id: d.mixer_id, escribe, c,
   })
 }
 
@@ -334,11 +355,11 @@ export function ordenDesdeProgramado(p: ProgramadoOrden, ctx: ContextoOrden): Or
   const m3Pedido = p.pendiente != null ? Math.min(p.pendiente, Number(p.m3_por_viaje) || 8) : null
   const m3raw = p.tipo === "viaje" ? p.m3 : m3Pedido
   const m3 = m3raw != null && m3raw > 0 ? r2(m3raw) : null
-  const { escribe } = escribeDe({ formula_id: p.formula_id, m3, cliente: p.cliente, patente: p.patente, remito: null }, ctx)
-  const c = controlesOrden({ tipo: p.tipo, remito: null, formula_id: p.formula_id, patente: p.patente, capacidad: p.capacidad, m3, limiteM3: p.pendiente, cliente: p.cliente }, escribe, ctx)
+  const { escribe, rc } = escribeDe({ formula_id: p.formula_id, m3, cliente: p.cliente, patente: p.patente, remito: null }, ctx)
+  const c = controlesOrden({ tipo: p.tipo, remito: null, formula_id: p.formula_id, patente: p.patente, capacidad: p.capacidad, m3, limiteM3: p.pendiente, cliente: p.cliente }, escribe, ctx, rc)
   return limpiar({
     k: p.tipo === "viaje" ? `v:${p.viaje_id}` : `p:${p.pedido_id}`, tipo: p.tipo, viaje_id: p.viaje_id, pedido_id: p.pedido_id,
-    at: p.hora, formula_id: p.formula_id, formula: ctx.formulas.get(p.formula_id || "")?.code ?? null, mixer_id: p.mixer_id, escribe, c,
+    at: p.hora, formula_id: p.formula_id, formula: ctx.formulas.get(p.formula_id || "")?.code ?? null, igual: rc?.igual_a?.code ?? null, mixer_id: p.mixer_id, escribe, c,
   })
 }
 
@@ -697,7 +718,7 @@ export function veredictoSombra(e: EntradaVeredicto): FilaSombra {
   const iRec = foto.indumix.receta
   camposRes.receta = s.receta == null ? { r: "duda", s: null, i: iRec != null ? String(iRec) : null, v: v.formula ?? null, nota: "Sin número en el mapa: B frenaba" }
     : iRec == null ? { r: "duda", s: String(s.receta), i: null, v: v.formula ?? null, nota: "Indumix no dio la receta" }
-    : s.receta === iRec ? { r: "ok", s: String(s.receta), i: String(iRec), v: v.formula ?? null }
+    : s.receta === iRec ? { r: "ok", s: String(s.receta), i: String(iRec), v: v.formula ?? null, ...(S.igual ? { nota: `igual a ${S.igual}` } : {}) }
     : { r: "a_explicar", s: String(s.receta), i: String(iRec), v: v.formula ?? null, nota: "No se sabe cuál es la buena sin leer las recetas" }
 
   // m³ (con la 2ª tanda, la suma)

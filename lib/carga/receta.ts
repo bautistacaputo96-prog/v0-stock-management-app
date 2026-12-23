@@ -292,3 +292,78 @@ export function fichaParaIndumix(
   }
   return { lineas, aguaPendiente }
 }
+
+// ───────────────────────────── Receta por contenido igual (23/12) ─────────────────────────────
+
+/** Una fila de `puesto_recetas`: qué fórmula va en cada número. Las rotativas se cambian seguido: no se usan para esto. */
+export type AsignacionReceta = { numero: number; formula_id: string | null; tipo: "fija" | "rotativa" | string | null }
+
+export type RecetaPorContenido =
+  /** una sola receta fija igual: se usa ese número */
+  | { numero: number; igual_a: { formula_id: string; code: string }; candidatos: number[]; motivo: "una" }
+  /** ninguna o más de una: freno (ante la duda, a mano) */
+  | { numero: null; igual_a: null; candidatos: number[]; motivo: "ninguna" | "varias" }
+
+/** Diferencia que todavía es «el mismo número» al comparar dos fórmulas entre sí (kg/m³) */
+const EPS_FORMULA = 1e-6
+
+/**
+ * ¿Dos fórmulas tienen la misma composición, kilo por kilo, en lo que pasa por Indumix? Mismos materiales y mismas
+ * cantidades por m³ (sin tolerancia). Quedan afuera el aditivo de obra y la fibra, como en `compararReceta`; un material
+ * que no está en la lista de la planta cuenta (ante la duda, distinto).
+ */
+export function mismaComposicion(a: FormulaSistema, b: FormulaSistema, materiales: MaterialSistema[]): boolean {
+  const porId = new Map(materiales.map((m) => [m.id, m]))
+  const suma = (f: FormulaSistema) => {
+    const out = new Map<string, number>()
+    for (const fm of f.materiales || []) {
+      const mat = porId.get(fm.material_id)
+      if (mat && !grupoDeMaterial(mat.tipo)) continue
+      out.set(fm.material_id, (out.get(fm.material_id) || 0) + (Number(fm.cantidad) || 0))
+    }
+    return out
+  }
+  const sa = suma(a), sb = suma(b)
+  for (const id of new Set([...sa.keys(), ...sb.keys()])) if (Math.abs((sa.get(id) || 0) - (sb.get(id) || 0)) > EPS_FORMULA) return false
+  return true
+}
+
+/**
+ * Número de receta para una fórmula que NO está en el mapa (`puesto_recetas`): el de la única receta FIJA del mapa que
+ * es igual a ella. Igual quiere decir las tres cosas:
+ * - la fórmula y la fórmula asignada a ese número tienen la misma composición, kilo por kilo (`mismaComposicion`);
+ * - la receta leída de Indumix con ese número coincide con la fórmula, con la comparación y las tolerancias del
+ *   control de receta (`compararReceta`, agua incluida y sin salidas que pesen sin material);
+ * - y coincide igual con la fórmula asignada.
+ * Sin receta leída para ese número (o vacía), o sin la fórmula asignada, no hay coincidencia. Las rotativas no cuentan
+ * (cambian). Cero o más de una coincidencia: `numero` null (frena). Puro: lo usan el modo sombra y la etapa B.
+ */
+export function recetaPorContenido(e: {
+  formula: FormulaSistema | null
+  asignaciones: AsignacionReceta[]
+  recetas: (Pick<RecetaPlanta, "numero" | "salidas"> & { nombre?: string | null })[]
+  /** la fórmula (con materiales) de cada asignación */
+  formulaDe: (id: string) => FormulaSistema | null | undefined
+  salidas: SalidaMapa[]
+  materiales: MaterialSistema[]
+  tolerancias?: Tolerancias
+}): RecetaPorContenido {
+  const candidatos: { numero: number; formula_id: string; code: string }[] = []
+  const f = e.formula
+  if (f) {
+    for (const a of e.asignaciones) {
+      if (a.tipo !== "fija" || !a.formula_id || a.formula_id === f.id) continue
+      const receta = e.recetas.find((r) => r.numero === a.numero) || null
+      if (!receta || !(receta.salidas || []).some((s) => Number(s.valor) > 0)) continue
+      const fa = e.formulaDe(a.formula_id)
+      if (!fa) continue
+      if (!mismaComposicion(f, fa, e.materiales)) continue
+      if (!compararReceta(receta, f, e.salidas, e.materiales, e.tolerancias).ok) continue
+      if (!compararReceta(receta, fa, e.salidas, e.materiales, e.tolerancias).ok) continue
+      candidatos.push({ numero: a.numero, formula_id: fa.id, code: fa.code })
+    }
+  }
+  const nums = candidatos.map((c) => c.numero).sort((x, y) => x - y)
+  if (candidatos.length === 1) return { numero: candidatos[0].numero, igual_a: { formula_id: candidatos[0].formula_id, code: candidatos[0].code }, candidatos: nums, motivo: "una" }
+  return { numero: null, igual_a: null, candidatos: nums, motivo: candidatos.length ? "varias" : "ninguna" }
+}

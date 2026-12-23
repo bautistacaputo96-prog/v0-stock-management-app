@@ -74,7 +74,7 @@ export async function fotoSombra(sb: SB, puesto: PuestoMin, ev: EventoPuente, at
     leer(sb.from("dispatches").select("id, remito, remito_tipo, created_at, quantity_m3, mixer_id, formula_id, scheduled_dispatch_id, mixers(license_plate, capacity_m3), clients(name)")
       .eq("plant_id", puesto.plant_id).eq("is_test_dispatch", false).gte("created_at", desdeCola).lte("created_at", at).order("created_at").limit(200)),
     programadosDeHoy(sb, puesto, ahora, null, { conProxima: true }),
-    leer(sb.from("puesto_recetas").select("numero, formula_id").eq("puesto_id", puesto.id)),
+    leer(sb.from("puesto_recetas").select("numero, formula_id, tipo").eq("puesto_id", puesto.id)),
     leer(sb.from("cargas_eventos").select("at, detalle").eq("puesto_id", puesto.id).eq("tipo", "receta_editada").gte("at", new Date(inicio - EDITADA_MS).toISOString()).lte("at", at).limit(200)),
     leer(sb.from("cargas").select("id, contador_planta, inicio_at, fin_at, estado").eq("puesto_id", puesto.id).eq("origen", "indumix").lt("inicio_at", at)
       .gte("inicio_at", new Date(inicio - 12 * HORA).toISOString()).order("inicio_at", { ascending: false }).limit(5)),
@@ -111,15 +111,22 @@ export async function fotoSombra(sb: SB, puesto: PuestoMin, ev: EventoPuente, at
   ])
   const pedidoPor = new Map((pedidos as Fila[]).map((p) => [p.id, p]))
   const capPor = new Map((mixers as Fila[]).map((m) => [m.id, num(m.capacity_m3)]))
-  const formulaIds = [...new Set([...libres.map((x) => x.formula_id), ...progs.map((p) => pedidoPor.get(p.pedido_id)?.formula_id)].filter(Boolean))] as string[]
-  const formulas = formulaIds.length ? await cargarFormulas(sb, formulaIds) : []
-
   // Solo cuentan como leídas las recetas con algún valor (con el puente v2 no hay ninguna)
   const recetas = (recetasF as Fila[]).map((r) => ({ numero: Number(r.numero), nombre: r.nombre ?? null, salidas: (Array.isArray(r.valores) ? r.valores : []) as RecetaPlanta["salidas"] }))
     .filter((r) => r.salidas.some((x) => Number(x.valor) > 0))
+  const asignaciones = (mapa as Fila[]).map((x) => ({ numero: Number(x.numero), formula_id: (x.formula_id as string) ?? null, tipo: (x.tipo as string) ?? null }))
+  const enMapa = new Set(asignaciones.map((x) => x.formula_id).filter(Boolean))
+  const formulaIds = [...new Set([...libres.map((x) => x.formula_id), ...progs.map((p) => pedidoPor.get(p.pedido_id)?.formula_id)].filter(Boolean))] as string[]
+  // Alguna fórmula fuera del mapa y recetas leídas: también las fórmulas de las recetas fijas (para «por contenido igual»)
+  const buscarIgual = recetas.length > 0 && formulaIds.some((id) => !enMapa.has(id))
+  const fijas = buscarIgual ? asignaciones.filter((x) => x.tipo === "fija" && x.formula_id).map((x) => x.formula_id as string) : []
+  const todasF = [...new Set([...formulaIds, ...fijas])]
+  const formulas = todasF.length ? await cargarFormulas(sb, todasF) : []
+
   const ctx: ContextoOrden = {
     inicio,
-    mapa: new Map((mapa as Fila[]).filter((x) => x.formula_id).map((x) => [x.formula_id, Number(x.numero)])),
+    mapa: new Map(asignaciones.filter((x) => x.formula_id).map((x) => [x.formula_id as string, x.numero])),
+    asignaciones,
     editadas: (editadas as Fila[]).map((e) => ({ receta: Number(e.detalle?.receta), at: e.at })).filter((e) => Number.isFinite(e.receta)),
     recetas,
     formulas: new Map(formulas.map((f) => [f.id, f])),

@@ -450,3 +450,27 @@ Reglas que se agregan o cambian después de la primera revisión de la rama (man
   los de la selección de Indumix, no los cargados.
 - **Cliente**: nunca frena ni es «✕ sistema» solo. Si se acorta, se avisa; si cambió en el despacho después del
   arranque, es «proceso».
+
+## Receta por contenido igual (23/12)
+
+Caso: en Canning hay fórmulas distintas en el sistema con la misma receta (p. ej. una «Pavimento» idéntica kilo por
+kilo a otra que ya tiene la receta 1). El mapa (`puesto_recetas`) no admite la misma fórmula en dos números ni dos
+fórmulas en un número, y la planta la carga con la receta 1: sin esto, `receta_mapa` frenaba siempre.
+
+- Si la fórmula **no está en el mapa**, se busca entre las recetas **fijas** del mapa (las `rotativa` no, porque cambian)
+  una que sea igual. Igual = las tres cosas:
+  1. la fórmula y la fórmula asignada a ese número tienen la **misma composición, kilo por kilo** (mismos materiales y
+     cantidades por m³, sin tolerancia; quedan afuera el aditivo de obra y la fibra, que no pasan por Indumix);
+  2. la **receta leída** de Indumix con ese número coincide con la fórmula, con la comparación y las tolerancias del
+     control de receta (`compararReceta`, agua incluida y sin salidas que pesen sin material);
+  3. y coincide igual con la fórmula asignada.
+- **Exactamente una** → se usa ese número y queda la constancia en la orden de la foto (`igual`: el código de la
+  fórmula del mapa). En el detalle: «Receta 1 · igual a …» y el control «Número de receta» en ok con ese texto.
+- **Ninguna** → freno `receta_mapa` como antes («Fórmula sin receta en la planta»). **Más de una** → freno «Más de una
+  receta igual (1, 5): asignala a mano».
+- Sin la receta leída de ese número (o vacía), o sin la fórmula asignada, no hay coincidencia (ante la duda, freno).
+  Con el puente sin leer recetas, no cambia nada.
+- Función pura `recetaPorContenido` (y `mismaComposicion`) en `lib/carga/receta.ts`, para reusar en la etapa B. La foto
+  lee el `tipo` del mapa y, solo si alguna fórmula de la cola no está en el mapa y hay recetas leídas, también las
+  fórmulas de las recetas fijas. Sin cambio de esquema. La etapa A (`controlDeFormula`) no cambia.
+- Pruebas 17a–17f en `lib/__tests__/carga-sombra.test.mjs`.

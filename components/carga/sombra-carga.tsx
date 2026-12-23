@@ -185,7 +185,7 @@ function DetalleSombra({ f, puedeEditar, onCerrar, onCambio }: { f: Fila; puedeE
             <div className="rounded-md border px-2 py-1">
               <div className="mb-0.5 text-[11px] text-slate-500">El sistema hubiera escrito{o && o !== f.s ? " (la orden que tomaba B)" : ""}</div>
               {o ? <table className="w-full text-xs"><tbody>
-                {([["Receta", o.escribe.receta ?? "sin número"], ["m³", o.escribe.m3 ?? "—"], ["Cliente", o.escribe.cliente || "—"], ["Camión", o.escribe.camion || "—"], ["Observación", o.escribe.observacion || "(vacía)"]] as [string, string | number][]).map(([k, v]) => <tr key={k}><td className="w-24 text-slate-500">{k}</td><td className="font-mono">{v}</td></tr>)}
+                {([["Receta", o.escribe.receta == null ? "sin número" : o.igual ? `${o.escribe.receta} · igual a ${o.igual}` : o.escribe.receta], ["m³", o.escribe.m3 ?? "—"], ["Cliente", o.escribe.cliente || "—"], ["Camión", o.escribe.camion || "—"], ["Observación", o.escribe.observacion || "(vacía)"]] as [string, string | number][]).map(([k, v]) => <tr key={k}><td className="w-24 text-slate-500">{k}</td><td className="font-mono">{v}</td></tr>)}
               </tbody></table> : <div className="text-slate-500">No había una orden para este remito.</div>}
               {foto && <div className="mt-1 space-y-0.5 text-[11px]">
                 <Orden o={elegida} titulo="Elegida en /carga" />
