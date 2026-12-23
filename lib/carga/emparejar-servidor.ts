@@ -741,8 +741,10 @@ export async function corregirUnionConReporte(sb: SB, puesto: PuestoMin, carga: 
 export async function procesarReporte(sb: SB, puesto: PuestoMin, cuerpo: CuerpoReporte, o: {
   huella: string; deriva: number; ahora: number; corregir: (pc: string | null) => string | null
   mapa?: MapaReporte; humedadConfirmada?: boolean; textosConfirmados?: boolean
+  /** puente falso: queda marcado (se borra con --limpiar) y nunca toca una carga que no sea del falso */
+  falso?: boolean
 }) {
-  const pedido = `rep:${o.huella}`
+  const pedido = `${o.falso ? PREFIJO_FALSO : ""}rep:${o.huella}`
   if (await yaProcesadoSb(sb, pedido)) return { ok: true, duplicado: true }
   const r = reporteDesdeIndumix(cuerpo.crudo, o.mapa ?? MAPA_REPORTE)
   if (!r.ok) return { ok: true, descartado: r.motivo }
@@ -778,6 +780,7 @@ export async function procesarReporte(sb: SB, puesto: PuestoMin, cuerpo: CuerpoR
       .gte("created_at", new Date(o.ahora - 7 * 24 * HORA).toISOString()).order("created_at", { ascending: false }).limit(5)
     carga = ((viejas || []) as Fila[]).find((c) => !c.inicio_plc || c.inicio_plc === rep.inicio_plc) || null
   }
+  if (o.falso && carga && carga.created_by !== USUARIO_FALSO && carga.nota !== NOTA_FALSO) return { ok: true, descartado: "El puente falso no toca cargas reales." }
   if (carga) {
     const cambios: Record<string, unknown> = { ...sinNulos(datos) }
     if (fin && (!carga.fin_at || carga.hora_estimada)) { cambios.fin_at = fin; cambios.hora_estimada = estimada }
@@ -788,7 +791,8 @@ export async function procesarReporte(sb: SB, puesto: PuestoMin, cuerpo: CuerpoR
   } else {
     const { data: ins, error } = await sb.from("cargas").insert({
       ...sinNulos(datos), contador_planta: rep.numero, puesto_id: puesto.id, plant_id: puesto.plant_id, estado: "leida", origen: "indumix", m3: rep.m3,
-      inicio_at: inicio, fin_at: fin, hora_estimada: !inicio || estimada || !fin, dia_planta: fin || inicio ? diaAR((fin || inicio)!) : null, created_by: USUARIO_PUENTE,
+      inicio_at: inicio, fin_at: fin, hora_estimada: !inicio || estimada || !fin, dia_planta: fin || inicio ? diaAR((fin || inicio)!) : null, created_by: o.falso ? USUARIO_FALSO : USUARIO_PUENTE,
+      ...(o.falso ? { nota: NOTA_FALSO } : {}),
     }).select("*").single()
     if (error) throw error
     carga = ins
@@ -814,7 +818,7 @@ export async function procesarReporte(sb: SB, puesto: PuestoMin, cuerpo: CuerpoR
     await sb.from("cargas").update({ estado_auditoria: conDesvio ? "con_desvios" : "ok" }).eq("id", carga.id)
   }
   if (rep.agua_extra) {
-    const { error } = await sb.from("cargas_agua_extra").insert({ carga_id: carga.id, dispatch_id: carga.dispatch_id ?? null, at: fin || new Date(o.ahora).toISOString(), litros: rep.agua_extra, despues_de_terminar: false, origen: "indumix_reporte", pedido: `rep-agua:${o.huella}` })
+    const { error } = await sb.from("cargas_agua_extra").insert({ carga_id: carga.id, dispatch_id: carga.dispatch_id ?? null, at: fin || new Date(o.ahora).toISOString(), litros: rep.agua_extra, despues_de_terminar: false, origen: "indumix_reporte", pedido: `${o.falso ? PREFIJO_FALSO : ""}rep-agua:${o.huella}` })
     if (error && !esDuplicado(error)) throw error
   }
   // Corrimiento (9.3): con P5 confirmado, el remito del reporte corrige una unión automática equivocada
@@ -826,7 +830,7 @@ export async function procesarReporte(sb: SB, puesto: PuestoMin, cuerpo: CuerpoR
       numero: rep.numero, receta: rep.receta, m3: rep.m3, materiales: rep.lineas.length, hora_estimada: estimada, camion: rep.camion, observacion: rep.observacion,
       ...(humedadCambio ? { humedad_cambio: true } : {}), ...(corr ? { corrimiento: corr.accion } : {}),
     },
-    usuario: USUARIO_PUENTE, pedido,
+    usuario: o.falso ? USUARIO_FALSO : USUARIO_PUENTE, pedido,
   })
   const union = corr && corr.accion !== "avisar" ? corr.union : carga.union_remito || em.union || null
   return { ok: true, carga_id: carga.id, union }

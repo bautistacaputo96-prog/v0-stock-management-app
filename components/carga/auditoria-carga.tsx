@@ -20,15 +20,18 @@ import { cargarPuestos, elegirPuesto, type Puesto } from "@/lib/carga/datos"
 import { accionParaUnir } from "@/lib/carga/asignar"
 import { CLAVE_PUESTO, preferidoGuardado } from "./usar-datos-carga"
 import { UnirDialog, usarUnir } from "./asignar-despacho"
-import { NOMBRE_BANDERA, banderas, resumenAguaExtra, tiempos, type Bandera, type CargaAuditoria, type FilaAuditoria, type MaterialAuditoria } from "@/lib/carga/auditoria"
+import { NOMBRE_BANDERA, aguaDeCarga, banderas, resumenAguaExtra, tiempos, type Bandera, type CargaAuditoria, type FilaAuditoria, type MaterialAuditoria } from "@/lib/carga/auditoria"
 import { INFO_SALIDA, SALIDAS, nf, type Salida } from "@/lib/carga/tipos"
 import { Btn, CartelLectura, CartelSimulada, Tag, hhmm, m3t, minTxt, mmss } from "./comun"
 import { ReporteDialog, type FilaReporte } from "./dialogos-carga"
 import { Buscador, coincide } from "@/components/despacho/buscador"
 import { SombraCarga } from "./sombra-carga"
+import { intervencionesDeCarga, TIPOS_INTERVENCION } from "@/lib/carga/manual"
 
 type Planta = { id: string; name: string }
-const CATS: Bandera[] = ["sinRemito", "esperaRemito", "sinCarga", "difVol", "desv", "receta", "aguaDist", "aguaExtra", "indumix", "parada", "noDespacho"]
+const CATS: Bandera[] = ["sinRemito", "esperaRemito", "sinCarga", "difVol", "desv", "receta", "aguaDist", "aguaExtra", "indumix", "parada", "noDespacho", "manual", "reporteOtro"]
+/** Banderas que no son un problema (no cuentan en «Con problemas»): la intervención manual no es un error del sistema. */
+const NO_PROBLEMA: Bandera[] = ["aguaExtra", "simulada", "manual"]
 const diaHoy = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` }
 
 export function AuditoriaCarga({ plants }: { plants: Planta[] }) {
@@ -62,6 +65,8 @@ function Auditoria({ plants }: { plants: Planta[] }) {
   // «Auditoría · Modo sombra» (spec 2026-12-23, 6.1): solo con el puesto real
   const [vista, setVista] = useState<"auditoria" | "sombra">("auditoria")
   const sombra = vista === "sombra" && puesto?.sistema === "indumix"
+  // Humedad medida del acopio del día por material (para el A/C con humedad medida, 9.4)
+  const [medidaMat, setMedidaMat] = useState<Record<string, number>>({})
 
   const leer = useCallback(async () => {
     if (!planta) return
@@ -86,13 +91,25 @@ function Auditoria({ plants }: { plants: Planta[] }) {
     const cargas = (cg.data || []) as any[]
     const ids = cargas.map((c) => c.id)
     const dIds = [...new Set([...cargas.map((c) => c.dispatch_id).filter(Boolean), ...((ds.data || []) as any[]).map((d) => d.id)])]
-    const [cm, ex, gps, dExtra] = await Promise.all([
+    const [cm, ex, gps, dExtra, evs, hum] = await Promise.all([
       ids.length ? sb.from("cargas_materiales").select("*").in("carga_id", ids).eq("ciclo", 0) : Promise.resolve({ data: [] }),
       ids.length ? sb.from("cargas_agua_extra").select("*").in("carga_id", ids).order("at") : Promise.resolve({ data: [] }),
       dIds.length ? sb.from("viajes_gps").select("dispatch_id, salida_planta").in("dispatch_id", dIds) : Promise.resolve({ data: [] }),
       // Despachos de las cargas que no son del día (se despachó ayer y se cargó hoy, raro pero posible)
       (() => { const faltan = cargas.map((c) => c.dispatch_id).filter((x) => x && !((ds.data || []) as any[]).some((d) => d.id === x)); return faltan.length ? sb.from("dispatches").select("id, remito, remito_tipo, created_at, dispatch_date, quantity_m3, mixer_id, mixers(license_plate), clients(name), construction_sites(name), formulas(code)").in("id", faltan) : Promise.resolve({ data: [] }) })(),
+      // Intervenciones manuales y cortes unidos a cada carga, y el remito que dice el reporte de Indumix (puente v4)
+      ids.length ? sb.from("cargas_eventos").select("carga_id, tipo, at, detalle").in("carga_id", ids).in("tipo", [...TIPOS_INTERVENCION, "reporte"]) : Promise.resolve({ data: [] }),
+      sb.from("daily_stockpile_humidity").select("material_id, humidity_percent, created_at").eq("plant_id", planta).eq("reading_date", dia).order("created_at", { ascending: false }),
     ])
+    const eventos = (evs.data || []) as any[]
+    const mm: Record<string, number> = {}
+    for (const h of (hum.data || []) as any[]) if (mm[h.material_id] == null && h.humidity_percent != null) mm[h.material_id] = Number(h.humidity_percent)
+    setMedidaMat(mm)
+    const intervencionDe = (c: any): string | null => {
+      const x = intervencionesDeCarga(eventos.filter((e) => e.carga_id === c.id && e.tipo !== "reporte"), ((ex.data || []) as any[]).filter((a) => a.carga_id === c.id).map((a) => ({ litros: Number(a.litros), at: a.at, despues_de_terminar: !!a.despues_de_terminar })))
+      return x.manual ? x.texto : null
+    }
+    const remitoReporte = (c: any): string | null => eventos.filter((e) => e.carga_id === c.id && e.tipo === "reporte").sort((a, b) => String(b.at).localeCompare(String(a.at)))[0]?.detalle?.observacion ?? null
     const matN = new Map(((mats.data || []) as any[]).map((m) => [m.id, m.name]))
     const despachos = new Map([...((ds.data || []) as any[]), ...((dExtra.data || []) as any[])].map((d) => [d.id, d]))
     const salida = new Map(((gps.data || []) as any[]).map((g) => [g.dispatch_id, g.salida_planta]))
@@ -108,6 +125,7 @@ function Auditoria({ plants }: { plants: Planta[] }) {
       autorizada: !!c.autorizacion, parada: c.resolucion?.modo && !["cancelada", "sin_despacho"].includes(c.resolucion.modo) ? c.resolucion.modo : c.estado === "parada" ? "sin resolver" : null,
       sin_despacho: c.resolucion?.modo === "sin_despacho", programado: !c.dispatch_id && !!c.pedido_id, created_at: c.created_at,
       completa_carga_id: c.completa_carga_id, materiales: materialesDe(c.id), plantista: c.arrancada_por, patente_planta: c.patente_planta, observacion_planta: c.observacion_planta, revisada: c.estado_auditoria === "revisada",
+      intervencion: intervencionDe(c), remito_reporte: remitoReporte(c),
     })
     const aDesp = (d: any) => ({
       id: d.id, remito: d.remito, remito_tipo: d.remito_tipo, patente: d.mixers?.license_plate || null, despachado_at: d.created_at, salio_at: d.dispatch_date,
@@ -158,7 +176,7 @@ function Auditoria({ plants }: { plants: Planta[] }) {
 
   const ahora = Date.now()
   const todas = useMemo(() => (conSinCarga ? [...filas, ...sinCargaFilas] : filas).map((f) => ({ f, b: banderas(f, ahora, puesto?.tolerancias.pesaje) })), [filas, sinCargaFilas, conSinCarga, puesto]) // eslint-disable-line react-hooks/exhaustive-deps
-  const vis = todas.filter((x) => (!cat || x.b.includes(cat)) && (!soloProblemas || x.b.some((b) => b !== "aguaExtra" && b !== "simulada"))
+  const vis = todas.filter((x) => (!cat || x.b.includes(cat)) && (!soloProblemas || x.b.some((b) => !NO_PROBLEMA.includes(b)))
     && coincide(buscar, x.f.despacho?.remito, x.f.despacho?.patente, x.f.despacho?.cliente, x.f.despacho?.obra, x.f.despacho?.formula, x.f.cargas[0]?.patente_planta, x.f.cargas[0]?.plantista, x.f.cargas[0] ? extraInfo[x.f.cargas[0].id]?.formula : null))
   const cnt = (b: Bandera) => todas.filter((x) => x.b.includes(b)).length
   const agua = useMemo(() => resumenAguaExtra(filas), [filas])
@@ -170,6 +188,15 @@ function Auditoria({ plants }: { plants: Planta[] }) {
   const promEspera = conE.length ? conE.reduce((s, x) => s + x, 0) / conE.length : null
   const nCargas = filas.reduce((s, f) => s + f.cargas.length, 0)
 
+  /** A/C de la fila (9.4): con la humedad de Indumix y, si hay, con la medida del acopio. Solo una carga (no completadas). */
+  const acDe = (f: FilaAuditoria) => {
+    if (f.cargas.length !== 1) return null
+    const ms = f.cargas[0].materiales
+    const med: Partial<Record<Salida, number>> = {}
+    for (const m of ms) if (m.grupo === "arido" && m.material_id && medidaMat[m.material_id] != null) med[m.salida] = medidaMat[m.material_id]
+    return { ag: aguaDeCarga(ms, f.extras, Object.keys(med).length ? med : null), med: Object.keys(med).length ? med : null }
+  }
+
   async function exportar() {
     const XLSX = await import("xlsx")
     const filasX = vis.map(({ f, b }) => {
@@ -180,6 +207,7 @@ function Auditoria({ plants }: { plants: Planta[] }) {
         "Carga N°": c?.contador ?? "", "Espera en cola (min)": t.colaMin != null ? Math.round(t.colaMin) : "", Inicio: hhmm(c?.inicio_at), Fin: hhmm(c?.fin_at), "Tiempo de carga (min)": t.cargaMin != null ? Math.round(t.cargaMin * 10) / 10 : "",
         "Salió (GPS)": f.salida_gps ? hhmm(f.salida_gps) : "", "Espera hasta salir (min)": t.esperaSalidaMin != null ? Math.round(t.esperaSalidaMin) : "",
         "m³ carga": f.cargas.reduce((s, x) => s + Number(x.m3_cargados ?? x.m3 ?? 0), 0) || "", Receta: c?.receta_numero ?? "", "Agua extra (L)": f.extras.reduce((s, e) => s + e.litros, 0) || "",
+        "A/C planta": acDe(f)?.ag?.ac_planta ?? "", "A/C humedad medida": acDe(f)?.ag?.ac_medida ?? "", "Intervención manual": f.cargas.map((x) => x.intervencion).filter(Boolean).join(" · "),
         Plantista: c?.plantista || "", Unión: f.union || "", Simulada: c?.simulada ? "sí" : "", Problemas: b.map((x) => NOMBRE_BANDERA[x]).join(", "),
       }
     })
@@ -248,7 +276,7 @@ function Auditoria({ plants }: { plants: Planta[] }) {
             <span><span className="text-slate-500">Espera en cola prom. </span><b className="font-medium">{promCola != null ? minTxt(promCola) : "—"}</b></span>
             <span><span className="text-slate-500">Tiempo de carga prom. </span><b className="font-medium">{promCarga != null ? mmss(promCarga * 60) : "—"}</b></span>
             <span><span className="text-slate-500">Espera hasta salir prom. </span><b className="font-medium">{promEspera != null ? `${nf(promEspera, 1)} min` : "—"}</b></span>
-            <span><span className="text-slate-500">Con problemas </span><b className="font-medium text-red-700">{todas.filter((x) => x.b.some((b) => b !== "aguaExtra" && b !== "simulada")).length}</b></span>
+            <span><span className="text-slate-500">Con problemas </span><b className="font-medium text-red-700">{todas.filter((x) => x.b.some((b) => !NO_PROBLEMA.includes(b))).length}</b></span>
           </div>
           <div className="flex flex-wrap gap-1">
             <button onClick={() => setCat(null)} className={cn("h-[26px] rounded border border-slate-200 px-2 text-xs", !cat && "border-slate-500 bg-slate-100")}><span className="tabular-nums">{todas.length}</span> Todas</button>
@@ -268,13 +296,15 @@ function Auditoria({ plants }: { plants: Planta[] }) {
               <table className="w-full min-w-[1180px] border-collapse text-xs">
                 <thead><tr className="bg-muted/50 text-left text-[11px] text-slate-500">
                   {["Remito", "Camión", "Despacho", "Fórmula", "m³"].map((h) => <th key={h} className={cn("border-b px-1.5 py-0.5 font-medium", h === "m³" && "text-right")}>{h}</th>)}
-                  {["Carga", "En cola", "Inicio", "Fin", "Carga", "Salió (GPS)", "Espera salir", "m³", "Receta", "Agua extra", "Problemas"].map((h, i) => <th key={h + i} className={cn("border-b px-1.5 py-0.5 font-medium", i === 0 && "border-l-2", [1, 4, 6, 7, 9].includes(i) && "text-right")}>{h}</th>)}
+                  {["Carga", "En cola", "Inicio", "Fin", "Carga", "Salió (GPS)", "Espera salir", "m³", "Receta", "Agua extra", "A/C", "Problemas"].map((h, i) => <th key={h + i} className={cn("border-b px-1.5 py-0.5 font-medium", i === 0 && "border-l-2", [1, 4, 6, 7, 9, 10].includes(i) && "text-right")}>{h}</th>)}
                 </tr></thead>
                 <tbody>
                   {vis.map(({ f, b }, i) => {
                     const c = f.cargas[0]
                     const t = tiempos(f)
                     const ex = f.extras.reduce((s, e) => s + e.litros, 0)
+                    const ac = acDe(f)?.ag
+                    const manual = f.cargas.map((x) => x.intervencion).filter(Boolean).join(" · ")
                     return (
                       <tr key={i} className={cn(c && "cursor-pointer hover:bg-muted/40")} onClick={() => c && setAbierta(f)}>
                         <td className="border-b px-1.5 py-0.5">{f.despacho ? <><Tag tono={f.despacho.remito_tipo === "X" ? "X" : "R"}>{f.despacho.remito_tipo || "R"}</Tag> {f.despacho.remito}</> : c?.origen === "prueba" ? <Tag tono="slate">PRUEBA</Tag> : <span className="font-medium text-red-700">sin remito</span>}</td>
@@ -292,15 +322,16 @@ function Auditoria({ plants }: { plants: Planta[] }) {
                         <td className="border-b px-1.5 py-0.5 text-right tabular-nums">{c ? m3t(f.cargas.reduce((s, x) => s + Number(x.m3_cargados ?? x.m3 ?? 0), 0)) : "—"}</td>
                         <td className="border-b px-1.5 py-0.5">{c?.receta_numero ?? "—"}</td>
                         <td className="border-b px-1.5 py-0.5 text-right tabular-nums">{ex ? `${nf(ex)} L` : ""}</td>
-                        <td className="whitespace-normal border-b px-1.5 py-0.5">{b.length ? b.map((x) => <span key={x} className={cn("d3c-tag mr-0.5 inline-block rounded px-1 text-[10.5px]", x === "simulada" ? "bg-amber-100 text-amber-900" : x === "aguaExtra" ? "bg-blue-50 text-blue-800" : x === "indumix" ? "bg-sky-50 text-sky-900" : x === "parada" ? "bg-slate-200 text-slate-800" : "bg-red-50 text-red-700")}>{NOMBRE_BANDERA[x]}</span>) : <Tag tono="ok">OK</Tag>}{c?.revisada ? <Tag tono="ok" className="ml-0.5">revisada</Tag> : null}</td>
+                        <td className="border-b px-1.5 py-0.5 text-right tabular-nums" title={ac?.ac_medida != null ? `Con humedad medida: ${nf(ac.ac_medida, 2)} (estimado)` : undefined}>{ac?.ac_planta != null ? nf(ac.ac_planta, 2) : ""}</td>
+                        <td className="whitespace-normal border-b px-1.5 py-0.5">{b.length ? b.map((x) => <span key={x} title={x === "manual" ? manual : undefined} className={cn("d3c-tag mr-0.5 inline-block rounded px-1 text-[10.5px]", x === "simulada" || x === "manual" ? "bg-amber-100 text-amber-900" : x === "aguaExtra" ? "bg-blue-50 text-blue-800" : x === "indumix" ? "bg-sky-50 text-sky-900" : x === "parada" ? "bg-slate-200 text-slate-800" : "bg-red-50 text-red-700")}>{NOMBRE_BANDERA[x]}</span>) : <Tag tono="ok">OK</Tag>}{c?.revisada ? <Tag tono="ok" className="ml-0.5">revisada</Tag> : null}</td>
                       </tr>
                     )
                   })}
-                  {!vis.length && <tr><td colSpan={16} className="py-8 text-center text-slate-500">No hay cargas{cat ? " con esa categoría" : ""} ese día.</td></tr>}
+                  {!vis.length && <tr><td colSpan={17} className="py-8 text-center text-slate-500">No hay cargas{cat ? " con esa categoría" : ""} ese día.</td></tr>}
                 </tbody>
               </table>
             </div>
-            <div className="px-2 py-1 text-[11px] text-slate-500">Secuencia A: despacho → cola → carga → salida. «Despacho» es la hora fija del remito (cuando se grabó); «En cola», del despacho al inicio de la carga; «Inicio» y «Fin», las de la carga (hora del puente); «Salió», la salida de la geocerca de la planta por GPS (viajes_gps). Unión: por id (la carga salió del sistema), por remito en «Observación» o por camión y hora. «Sin carga» cuenta solo los días con cargas.</div>
+            <div className="px-2 py-1 text-[11px] text-slate-500">Secuencia A: despacho → cola → carga → salida. «Despacho» es la hora fija del remito (cuando se grabó); «En cola», del despacho al inicio de la carga; «Inicio» y «Fin», las de la carga (hora del puente); «Salió», la salida de la geocerca de la planta por GPS (viajes_gps). Unión: por id (la carga salió del sistema), por remito en «Observación», por camión y hora o por el reporte de Indumix. «Sin carga» cuenta solo los días con cargas. «A/C»: agua pesada + extra + la de los áridos (humedad de Indumix) sobre cemento; con el mouse, con la humedad medida (estimado). «Intervención manual»: se cargó a mano, se suspendió, se paró o se cortó; no es un error del sistema.</div>
           </div>
         </>
       )}
@@ -314,6 +345,7 @@ function Auditoria({ plants }: { plants: Planta[] }) {
             filas={filasR} extras={abierta.extras}
             tiempos={{ despachado: abierta.despacho?.despachado_at || null, inicio: c.inicio_at, fin: abierta.cargas[abierta.cargas.length - 1].fin_at, salida: abierta.salida_gps }}
             banderas={banderas(abierta, ahora, puesto?.tolerancias.pesaje)} onCerrar={() => setAbierta(null)}
+            intervencion={abierta.cargas.map((x) => x.intervencion).filter(Boolean).join(" · ") || null} humedadMedida={acDe(abierta)?.med || null}
             pie={<div className="flex flex-wrap items-center gap-1">
               {puesto?.sistema === "indumix" && c.origen === "indumix" && !c.simulada && c.estado === "leida" && puede("carga", accionParaUnir({ fin_at: c.fin_at, inicio_at: c.inicio_at, created_at: c.created_at }, ahora)) && (
                 abierta.despacho || c.sin_despacho

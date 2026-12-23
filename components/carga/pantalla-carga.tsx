@@ -38,7 +38,9 @@ import { RecetasPlanta } from "./recetas-planta"
 import { usarDatosCarga, preferidoGuardado, CLAVE_PUESTO, ESTADOS_COLA, ESTADOS_PLANTA, type AlertaFila, type CargaFila } from "./usar-datos-carga"
 import { PorCargarLista, ProximaCarga, QueCamion, Subtitulo, UnirDialog } from "./asignar-despacho"
 import { cargasSinDespacho, proximaVencida, textoProgramado } from "@/lib/carga/asignar"
-import { estadoDibujoDesdeVivo, estadoSenal, pesosDesdeVivo } from "@/lib/carga/indumix"
+import { diaAR, estadoDibujoDesdeVivo, estadoSenal, pesosDesdeVivo } from "@/lib/carga/indumix"
+import { intervencionesDeCarga, TIPOS_INTERVENCION } from "@/lib/carga/manual"
+import { AlarmasPlanta, HumedadPlanta, usarIntervenciones } from "./humedad-planta"
 import { usarPuenteSimulado } from "./usar-puente-simulado"
 import { Buscador, coincide } from "@/components/despacho/buscador"
 import { agregarMuestraDespacho, asentamientoValido } from "@/lib/muestra"
@@ -92,19 +94,19 @@ function Pantalla({ plants, puedeCargar, puedeEditar, puedeResolver, puedeMuestr
   const [tolva, setTolva] = useState(false)
   const [prueba, setPrueba] = useState(false)
   const [resolver, setResolver] = useState<AlertaFila | null>(null)
-  const [reporte, setReporte] = useState<{ carga: CargaFila; filas: FilaReporte[] } | null>(null)
+  const [reporte, setReporte] = useState<{ carga: CargaFila; filas: FilaReporte[]; intervencion: string | null; remitoReporte: string | null; medida: Partial<Record<Salida, number>> | null } | null>(null)
   const [humAcopio, setHumAcopio] = useState<number | null>(null)
   const [muestra, setMuestra] = useState<CargaFila | null>(null)
   const [buscarCola, setBuscarCola] = useState("")
 
-  // Humedad del acopio de la Arena Fina (aviso si difiere de la de Indumix más de 1,5 puntos; no frena)
+  // Humedad del acopio de la Arena Fina (aviso si difiere de la de Indumix más de 1,5 puntos; no frena). De ESTA planta
+  // y del día de Argentina (spec 2026-12-23, 8: antes usaba el día del navegador y no filtraba la planta).
   useEffect(() => {
     const af = ctx?.materiales.find((m) => m.name === "Arena Fina")
-    if (!af) return
-    const d = new Date(); const dia = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
-    createClient().from("daily_stockpile_humidity").select("humidity_percent").eq("material_id", af.id).eq("reading_date", dia).order("created_at", { ascending: false }).limit(1)
+    if (!af || !planta) return
+    createClient().from("daily_stockpile_humidity").select("humidity_percent").eq("plant_id", planta).eq("material_id", af.id).eq("reading_date", diaAR(Date.now())).order("created_at", { ascending: false }).limit(1)
       .then((r: any) => setHumAcopio(r.data?.[0] ? Number(r.data[0].humidity_percent) : null))
-  }, [ctx?.materiales])
+  }, [ctx?.materiales, planta])
 
   // ── Derivados ──
   const sinInternet = enPlanta && !P.internet
@@ -192,14 +194,28 @@ function Pantalla({ plants, puedeCargar, puedeEditar, puedeResolver, puedeMuestr
       j.cambios ? `Cambiaron las recetas ${j.cambiadas.join(", ")} (quedó la versión anterior y la alerta).` : `${mapeo.filter((m) => m.formula_id).length} fórmulas con número. La 13 es la real de la foto (frena por cemento).`)
   }
   async function verReporte(k: CargaFila) {
-    const { data } = await createClient().from("cargas_materiales").select("*").eq("carga_id", k.id).eq("ciclo", 0)
+    const sb = createClient()
+    // Lo que se hizo a mano (eventos unidos a la carga y agua extra), el remito que dice el reporte de Indumix y la
+    // humedad medida del acopio de ese día (para el A/C con humedad medida)
+    const [{ data }, ev, ag, rep, hum] = await Promise.all([
+      sb.from("cargas_materiales").select("*").eq("carga_id", k.id).eq("ciclo", 0),
+      sb.from("cargas_eventos").select("tipo, at, detalle").eq("carga_id", k.id).in("tipo", [...TIPOS_INTERVENCION]),
+      sb.from("cargas_agua_extra").select("litros, at, despues_de_terminar").eq("carga_id", k.id),
+      sb.from("cargas_eventos").select("detalle").eq("carga_id", k.id).eq("tipo", "reporte").order("at", { ascending: false }).limit(1),
+      sb.from("daily_stockpile_humidity").select("material_id, humidity_percent, created_at").eq("plant_id", planta).eq("reading_date", diaAR(k.fin_at || k.inicio_at || k.created_at)).order("created_at", { ascending: false }),
+    ])
+    const it = intervencionesDeCarga((ev.data || []) as any[], ((ag.data || []) as any[]).map((a) => ({ litros: Number(a.litros), at: a.at, despues_de_terminar: !!a.despues_de_terminar })))
+    const medidaMat: Record<string, number> = {}
+    for (const h of (hum.data || []) as any[]) if (medidaMat[h.material_id] == null && h.humidity_percent != null) medidaMat[h.material_id] = Number(h.humidity_percent)
     const orden = (s: string) => SALIDAS.indexOf(s as Salida)
     const filas: FilaReporte[] = ((data || []) as any[]).sort((a, b) => orden(a.salida) - orden(b.salida)).map((m) => ({
       salida: m.salida, nombre: ctx?.materiales.find((x) => x.id === m.material_id)?.name || null, receta_por_m3: m.receta_por_m3 == null ? null : Number(m.receta_por_m3),
       formula_por_m3: m.formula_por_m3 == null ? null : Number(m.formula_por_m3), teorico: m.teorico == null ? null : Number(m.teorico), humedad_pct: m.humedad_pct == null ? null : Number(m.humedad_pct),
       teorico_corregido: m.teorico_corregido == null ? null : Number(m.teorico_corregido), real: m.real == null ? null : Number(m.real), unidad: m.unidad,
     }))
-    setReporte({ carga: k, filas })
+    const medida: Partial<Record<Salida, number>> = {}
+    for (const m of (data || []) as any[]) if (grupoDeSalida(m.salida) === "arido" && m.material_id && medidaMat[m.material_id] != null) medida[m.salida as Salida] = medidaMat[m.material_id]
+    setReporte({ carga: k, filas, intervencion: it.manual ? it.texto : null, remitoReporte: ((rep.data || []) as any[])[0]?.detalle?.observacion ?? null, medida: Object.keys(medida).length ? medida : null })
   }
   async function responderMuestra(k: CargaFila, tomada: boolean, datos?: { numero: string; asentamiento: number }) {
     if (tomada && datos && k.dispatch_id) {
@@ -535,7 +551,8 @@ function Pantalla({ plants, puedeCargar, puedeEditar, puedeResolver, puedeMuestr
       )}
       {muestra && <MuestraDialog k={muestra} onGuardar={(d) => responderMuestra(muestra, true, d)} onCerrar={() => setMuestra(null)} />}
       {reporte && (
-        <ReporteCarga k={reporte.carga} filas={reporte.filas} extras={D.extras.filter((x) => x.carga_id === reporte.carga.id)} ahora={ahora} onCerrar={() => setReporte(null)} />
+        <ReporteCarga k={reporte.carga} filas={reporte.filas} extras={D.extras.filter((x) => x.carga_id === reporte.carga.id)} ahora={ahora} onCerrar={() => setReporte(null)}
+          intervencion={reporte.intervencion} remitoReporte={reporte.remitoReporte} medida={reporte.medida} />
       )}
     </div>
   )
@@ -574,6 +591,8 @@ function PlantaReal({ ctx, cargas, alertas, vivo, puedeCargar, ahora, medio, cad
   // Viajes que ya tienen una carga (leída o en curso): no van en «Por cargar» aunque la lista del servidor todavía no se haya leído
   const ocupados = new Set(cargas.filter((c) => c.viaje_id && c.estado !== "pendiente" && !["cancelada", "anulada"].includes(c.estado)).map((c) => c.viaje_id as string))
   const clavePorCargar = `${proxima?.id || ""}|${proxima?.viaje_id || ""}|${deHoy.length}|${deHoy.filter((c) => c.pedido_id).length}`
+  // Cargas con intervención manual o corte (Bautista, 23/12): etiqueta «Manual» con el detalle
+  const manuales = usarIntervenciones(deHoy.map((c) => c.id))
   return (
     <>
       <section className="d3c-col flex max-h-[80vh] min-h-0 flex-col overflow-hidden rounded-md border bg-card md:max-h-none">
@@ -588,6 +607,7 @@ function PlantaReal({ ctx, cargas, alertas, vivo, puedeCargar, ahora, medio, cad
                 <span className="text-[13px] font-medium">{estadoReal === "suspendida" ? "Suspendida" : "Cargando"}</span>
                 <span className="tabular-nums">N° {v?.carga_abierta ?? v?.contador ?? "—"}</span>
                 {enCurso?.inicio_at && <span className="text-[11px] tabular-nums text-slate-700">desde {hhmm(enCurso.inicio_at)}</span>}
+                {enCurso && manuales[enCurso.id] && <Tag tono="warn" title={manuales[enCurso.id]}>Manual</Tag>}
                 <span className="flex-1" />
                 <span className="whitespace-nowrap font-medium tabular-nums">{m3t(v?.m3 ?? null)} m³</span>
               </div>
@@ -606,6 +626,7 @@ function PlantaReal({ ctx, cargas, alertas, vivo, puedeCargar, ahora, medio, cad
               <div key={k.id} className={cn("d3c-card cursor-pointer rounded-md border border-r-[3px] border-slate-200 bg-slate-50 px-2 py-1 text-xs leading-tight", k.dispatch_id ? "border-r-violet-700" : sd ? "border-r-slate-400" : prog ? "border-r-blue-600" : "border-r-amber-500")} onClick={() => onReporte(k)}>
                 <div className="flex items-center gap-1 text-[11px] text-slate-500">
                   <span className="tabular-nums">{hhmm(k.fin_at || k.inicio_at)}</span><span>· N° {k.contador_planta ?? "—"}</span><span>· receta {k.receta_numero ?? "—"}</span>
+                  {manuales[k.id] && <Tag tono="warn" title={manuales[k.id]}>Manual</Tag>}
                   <span className="flex-1" /><span className="tabular-nums text-foreground">{m3t(k.m3 || null)} m³</span>
                 </div>
                 {k.dispatch_id ? (
@@ -631,6 +652,8 @@ function PlantaReal({ ctx, cargas, alertas, vivo, puedeCargar, ahora, medio, cad
         <div className="flex min-h-[31px] items-center gap-1.5 border-b px-2.5 py-1"><h2 className="text-[13px] font-medium">Planta en vivo</h2><span className="text-[11px] text-slate-700">· leída de Indumix</span></div>
         <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-auto p-1.5">
           <div className="shrink-0 space-y-1.5">
+          <AlarmasPlanta vivo={v} />
+          <HumedadPlanta puestoId={ctx.puesto.id} plantId={ctx.puesto.plant_id} salidas={ctx.salidas} materiales={ctx.materiales} vivo={v} />
           <QueCamion puestoId={ctx.puesto.id} cargas={sinDesp} puedeCargar={puedeCargar} onCambio={onCambio} />
           {/* Arriba, la línea de estado de la carga; debajo, el dibujo de la planta (maqueta del 18/12). Sin pesos en vivo el objetivo sale de la receta. */}
           <LineaEstadoPlanta estado={estadoReal} numero={enCargaReal ? v?.carga_abierta ?? v?.contador ?? null : v?.contador ?? null}
@@ -922,14 +945,17 @@ function ComparacionCompacta({ cmp, numero }: { cmp: NonNullable<ReturnType<type
   )
 }
 
-function ReporteCarga({ k, filas, extras, ahora, onCerrar }: { k: CargaFila; filas: FilaReporte[]; extras: { litros: number; at: string; despues_de_terminar: boolean; usuario: string | null }[]; ahora: number; onCerrar: () => void }) {
+function ReporteCarga({ k, filas, extras, ahora, onCerrar, intervencion, remitoReporte, medida }: {
+  k: CargaFila; filas: FilaReporte[]; extras: { litros: number; at: string; despues_de_terminar: boolean; usuario: string | null }[]; ahora: number; onCerrar: () => void
+  intervencion?: string | null; remitoReporte?: string | null; medida?: Partial<Record<Salida, number>> | null
+}) {
   const fila: FilaAuditoria = {
     despacho: k.dispatch_id ? { id: k.dispatch_id, remito: k.remito, remito_tipo: k.remito_tipo, patente: k.mixers?.license_plate || null, despachado_at: k.despacho?.created_at || null, salio_at: k.despacho?.dispatch_date || null, cliente: k.despacho?.cliente || "", obra: k.despacho?.obra || "", formula: k.formulas?.code || "", m3: k.despacho?.quantity_m3 ?? k.m3 } : null,
     cargas: [{
       id: k.id, origen: k.origen, simulada: k.simulada, estado: k.estado, contador: k.contador_planta, inicio_at: k.inicio_at, fin_at: k.fin_at, m3: k.m3, m3_cargados: k.m3_cargados, ciclos: k.ciclos,
       receta_numero: k.receta_numero, receta_ok: !(k.bloqueo?.items || []).some((i) => i.clave === "receta" && (!i.ok || i.aviso)), agua_distinta: k.agua_distinta, autorizada: !!k.autorizacion,
       parada: k.resolucion?.modo && !["cancelada", "sin_despacho"].includes(k.resolucion.modo) ? k.resolucion.modo : null, completa_carga_id: k.completa_carga_id, sin_despacho: k.resolucion?.modo === "sin_despacho",
-      programado: !k.dispatch_id && !!k.pedido_id,
+      programado: !k.dispatch_id && !!k.pedido_id, intervencion: intervencion || null, remito_reporte: remitoReporte || null,
       materiales: filas.map((f) => ({ ...f, material_id: null, grupo: INFO_SALIDA[f.salida].grupo, unidad: f.unidad || "" })) as any, plantista: k.arrancada_por, patente_planta: k.patente_planta, observacion_planta: k.observacion_planta, revisada: k.estado_auditoria === "revisada",
     }],
     extras, salida_gps: k.salida_gps || null, union: (k.union_remito as any) || null,
@@ -941,6 +967,7 @@ function ReporteCarga({ k, filas, extras, ahora, onCerrar }: { k: CargaFila; fil
       filas={filas} extras={extras}
       tiempos={{ despachado: k.despacho?.created_at || null, inicio: k.inicio_at, fin: k.fin_at || k.parada_at, salida: k.salida_gps || null }}
       banderas={banderas(fila, ahora)} nota={k.resolucion?.efecto?.texto || null} onCerrar={onCerrar}
+      intervencion={intervencion || null} humedadMedida={medida || null}
     />
   )
 }

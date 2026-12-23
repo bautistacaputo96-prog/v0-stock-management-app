@@ -26,8 +26,20 @@
 //   --textos           (modo sombra) manda en cada carga camión y remito tipeados como en Indumix (inventados: patentes
 //                      «AA 90n AA», remitos 990n): una corrección del remito y, antes del fin, el camión de la carga
 //                      siguiente (un corrimiento). Las fotos del modo sombra quedan con pedido "falso-sombra-…".
+//   --version N        versión del puente que dice ser (por defecto 1; con las opciones del v4 de abajo, 4)
+// Opciones del puente v4 (spec 2026-12-23, 15.1). Mandan el estado v2, como el script v4:
+//   --humedad          humedad de Indumix por árido (Arena 3 % → 5 % después de la 1ª carga): bloque «Humedad» de /carga
+//                      (cargá antes en Humedad de acopios una medida de hoy para ver el aviso ámbar)
+//   --alarma           una alarma activa durante la 2ª carga (Entrada I1_PE), en rojo en /carga
+//   --manual           en la 1ª carga: suspensión, agua extra a mano (Caudal_Agua_Extra 0 → 12) y reanudación: «Manual»
+//   --recetas          las 20 recetas (barrido) al arrancar y, después de la 1ª carga, la 13 con otro cemento (editor):
+//                      «Recetas de la planta» y la alerta «La receta 13 cambió». Las recetas se llaman «FALSO …».
+//   --reporte-materiales  el reporte de cada carga al terminar, con materiales (mapa de prueba) y 20 L de agua extra
+//                      en la 1ª: el detalle de la carga con agua real, agua extra y A/C. Con --textos, el reporte
+//                      dice el camión y el remito de ESA carga (criterio 15.1.4: corrige el corrimiento)
+// Ninguna de estas pide las llaves del puesto (el servidor reconoce la instancia «falso…»: no escribe en Indumix).
 //   --si               mandar (o borrar) de verdad
-//   --limpiar          lista lo que creó el puente falso (cargas, eventos y alertas) y, con --si, lo borra. Usa la
+//   --limpiar          lista lo que creó el puente falso (cargas, eventos, alertas, recetas) y, con --si, lo borra. Usa la
 //                      base directo: PGCONN = POSTGRES_URL_NON_POOLING de .env.rebucret (sin imprimirla), como
 //                      scripts/probar-seguridad-rls.mjs. No necesita el código del puesto.
 // Si el preview está protegido: PUENTE_BYPASS=<token de "Protection Bypass" de Vercel> (va en x-vercel-protection-bypass).
@@ -53,6 +65,9 @@ const TEXTOS = flag("--textos")
 const patenteFalsa = (n) => `AA ${String(901 + (n % 9)).padStart(3, "0")} AA`
 const remitoFalso = (n) => String(9901 + n)
 const SI = flag("--si")
+const HUMEDAD = flag("--humedad"), ALARMA = flag("--alarma"), MANUAL = flag("--manual"), RECETAS = flag("--recetas"), REPORTES = flag("--reporte-materiales")
+const V4 = HUMEDAD || ALARMA || MANUAL || RECETAS || REPORTES
+const VERSION = Number(arg("--version", V4 ? 4 : 1))
 const ORIGEN = "http://192.168.0.10"
 // Las mismas marcas que lib/carga/emparejar-servidor.ts (USUARIO_FALSO, NOTA_FALSO, PREFIJO_FALSO)
 const USUARIO_FALSO = "Puente falso"
@@ -73,18 +88,24 @@ async function limpiar() {
     await cli.query("BEGIN")
     const cargas = (await cli.query("SELECT id, contador_planta, created_at, dispatch_id FROM public.cargas WHERE created_by = $1 OR nota = $2 ORDER BY created_at", [USUARIO_FALSO, NOTA_FALSO])).rows
     const ids = cargas.map((c) => c.id)
+    // Las versiones de recetas que creó el falso (v4): las dice el evento recetas_leidas (pedido «falso-rl:…»)
+    const rIds = [...new Set((await cli.query("SELECT detalle FROM public.cargas_eventos WHERE tipo = 'recetas_leidas' AND pedido LIKE $1", [PREFIJO_FALSO + "%"])).rows
+      .flatMap((e) => (Array.isArray(e.detalle?.ids_nuevas) ? e.detalle.ids_nuevas : [])).filter((x) => /^[0-9a-f-]{36}$/.test(x)))]
+    // Alertas: las de sus cargas, las de sus recetas (o que las tienen como anterior) y las de humedad del falso
     const eventos = (await cli.query("SELECT count(*)::int AS n FROM public.cargas_eventos WHERE pedido LIKE $1 OR carga_id = ANY($2::uuid[])", [PREFIJO_FALSO + "%", ids])).rows[0].n
-    const alertas = (await cli.query("SELECT count(*)::int AS n FROM public.alertas_carga WHERE carga_id = ANY($1::uuid[])", [ids])).rows[0].n
+    const alertas = (await cli.query("SELECT count(*)::int AS n FROM public.alertas_carga WHERE carga_id = ANY($1::uuid[]) OR receta_planta_id::text = ANY($2::text[]) OR (detalle->>'anterior_id') = ANY($2::text[]) OR (tipo = 'humedad' AND detalle->>'falso' = 'true')", [ids, rIds])).rows[0].n
     const fotos = (await cli.query("SELECT count(*)::int AS n FROM public.cargas_eventos WHERE pedido LIKE $1", [PREFIJO_FALSO + "sombra-%"])).rows[0].n
     console.log(`Cargas del puente falso: ${cargas.length}`)
     for (const c of cargas) console.log(`  N° ${c.contador_planta ?? "—"} · ${new Date(c.created_at).toLocaleString("es-AR")}${c.dispatch_id ? " · unida a un despacho (se borra solo la carga)" : ""}`)
-    console.log(`Eventos: ${eventos} (fotos del modo sombra: ${fotos}) · Alertas: ${alertas}`)
+    console.log(`Eventos: ${eventos} (fotos del modo sombra: ${fotos}) · Alertas: ${alertas} · Versiones de recetas: ${rIds.length}`)
     if (!SI) { await cli.query("ROLLBACK"); console.log("Sin --si no se borró nada."); return }
-    await cli.query("DELETE FROM public.alertas_carga WHERE carga_id = ANY($1::uuid[])", [ids])
+    await cli.query("DELETE FROM public.alertas_carga WHERE carga_id = ANY($1::uuid[]) OR receta_planta_id::text = ANY($2::text[]) OR (detalle->>'anterior_id') = ANY($2::text[]) OR (tipo = 'humedad' AND detalle->>'falso' = 'true')", [ids, rIds])
+    await cli.query("DELETE FROM public.recetas_planta WHERE id = ANY($1::uuid[])", [rIds]) // vuelve a quedar la versión anterior
     await cli.query("DELETE FROM public.cargas_eventos WHERE pedido LIKE $1 OR carga_id = ANY($2::uuid[])", [PREFIJO_FALSO + "%", ids])
     await cli.query("DELETE FROM public.cargas WHERE id = ANY($1::uuid[])", [ids]) // materiales y agua extra se van en cascada
     await cli.query("COMMIT")
     console.log("Borrado.")
+    if (rIds.length) console.log("Si quedó abierta alguna alerta «no coincide» de esas recetas, se cierra sola con la próxima lectura real.")
   } catch (e) {
     await cli.query("ROLLBACK").catch(() => {})
     throw e
@@ -107,11 +128,22 @@ let contador = 100 + Math.floor(Math.random() * 50)
 let eventos = []
 const t0 = Date.now()
 
+// Lo que lee el v4 aparte del núcleo (los nombres de VARIABLES_EXTRA en lib/carga/indumix.ts)
+const HUM = { arido_1: 3, arido_2: 0, arido_3: 2.5, arido_4: 0 }
+let alarmaOn = false, aguaExtra = 0
+function extras() {
+  const x = {}
+  if (HUMEDAD) Object.values(HUM).forEach((h, i) => { x[`Receta.Parametros.Humedad${i + 1}`] = String(h) })
+  if (ALARMA) x["@GV.I1_PE"] = alarmaOn ? "1" : "0"
+  if (MANUAL) x["@GV.Caudal_Agua_Extra"] = String(aguaExtra)
+  return x
+}
+
 function valores(estado) {
   return {
     "@GV.nReceta": "1", "@GV.Registro.m3Carga": String(M3), "@GV.Cliente": "Cliente", "@GV.Camion": "Camion", "@GV.Observacion": "Observacion",
     "@GV.Registro.NCiclo": String(ciclos), "@GV.Registro.NaCiclo": String(estado.ciclo), "@GV.Registro.m3Ciclo": String(M3 / ciclos),
-    "Receta.Proceso": estado.cargando ? "Descarga" : "Fin", "@GV.PB_INICIO": "0", "@GV.PB_PARADA": "0", "@GV.PB_SUSPENCION": "0", "@GV.Cont_Ciclo": String(contador),
+    "Receta.Proceso": estado.cargando ? "Descarga" : "Fin", "@GV.PB_INICIO": "0", "@GV.PB_PARADA": "0", "@GV.PB_SUSPENCION": estado.suspendida ? "1" : "0", "@GV.Cont_Ciclo": String(contador),
   }
 }
 
@@ -132,9 +164,10 @@ async function enviar(estado) {
   if (CORTAR != null && Date.now() - t0 > CORTAR) return
   const lote = eventos.slice(0, 10)
   const cuerpo = {
-    v: 1, version: 1, instancia: INSTANCIA, pc_at: new Date().toISOString(), indumix_ok: !CAIDO, indumix_error: CAIDO ? "Indumix respondió 503 (puente falso)" : null,
+    v: VERSION >= 4 ? 2 : 1, version: VERSION, instancia: INSTANCIA, pc_at: new Date().toISOString(), indumix_ok: !CAIDO, indumix_error: CAIDO ? "Indumix respondió 503 (puente falso)" : null,
     valores: CAIDO ? {} : valores(estado), actividad: CAIDO ? "desconocido" : estado.cargando ? "cargando" : "libre", carga_abierta: estado.cargando ? contador : null,
     por_subir: eventos.length, eventos: lote,
+    ...(VERSION >= 4 ? { extras: CAIDO ? {} : extras(), latencia_ms: { mediana: 120, maxima: 300 }, cuarentena: [], recetas: null } : {}),
   }
   const r = await pedir("/api/carga/puente/estado", "POST", cuerpo)
   if (r.status === 200 || !SI) { eventos = eventos.slice(lote.length); if (lote.length) console.log(new Date().toLocaleTimeString("es-AR"), "eventos:", lote.map((e) => `${e.tipo} ${e.contador ?? ""}`).join(", "), SI ? JSON.stringify(r.json.eventos) : "") }
@@ -146,32 +179,75 @@ async function quieto(ms, estado) {
   while (Date.now() < fin) { await enviar(estado); await espera(CADA) }
 }
 
+/** Una receta FALSA en campos del editor de Indumix (Receta_Editar.*, sin el prefijo). */
+function recetaFalsa(n, cemento = 300 + n * 5) {
+  return { numero: n, campos: { Nombre: `FALSO ${n}`, Arido1: "1000", Arido2: "800", Arido3: "0", Arido4: "0", Cemento1: String(cemento), Cemento2: "0", Agua1: "180", Aditivo1: "3000", Aditivo2: "0", SecArido1: "1", SecArido2: "2", SecArido3: "3", SecArido4: "4", Habilitado: "true" } }
+}
+async function mandarRecetas(origen, recetas) {
+  const r = await pedir("/api/carga/puente/recetas", "POST", { v: 1, instancia: INSTANCIA, pc_at: new Date().toISOString(), origen, completo: origen === "barrido", recetas })
+  console.log(new Date().toLocaleTimeString("es-AR"), `recetas (${origen}) →`, r.status, SI ? JSON.stringify(r.json) : "")
+}
+/** El reporte de la carga N (mapa de prueba: R/T/C 1–9 = Tolva 1..4, Rosca 1, 2, Aditivo 1, 2, Agua). */
+async function mandarReporte(numero, ini, fin, aguaExt, textos = null) {
+  const P = "Receta.Reporte_WEB."
+  const porM3 = [1000, 800, 0, 0, 300, 0, 3000, 0, 180]
+  const hora = (t) => new Date(t).toLocaleTimeString("es-AR", { hour12: false })
+  const crudo = { [P + "HoraIni"]: hora(ini), [P + "HoraFin"]: hora(fin), [P + "Cliente"]: "Cliente", [P + "Camion"]: textos?.camion || "Camion", [P + "Observacion"]: textos?.observacion || "Observacion",
+    [P + "Receta"]: "1", [P + "RecetaT"]: "FALSO 1", [P + "M3"]: String(M3), [P + "NCiclos"]: String(ciclos), [P + "NCarga"]: String(numero), [P + "CAguaExt"]: String(aguaExt) }
+  porM3.forEach((r, i) => {
+    if (!r) return
+    const t = Math.round(r * M3 * (i === 0 || i === 1 ? 1.03 : 1)) // los áridos con 3 % de humedad
+    crudo[P + "R" + (i + 1)] = String(r); crudo[P + "T" + (i + 1)] = String(t); crudo[P + "C" + (i + 1)] = String(Math.round(t * (1 + (i % 2 ? 0.01 : -0.005))))
+  })
+  const r = await pedir("/api/carga/puente/reporte", "POST", { v: 1, instancia: INSTANCIA, pc_at: new Date().toISOString(), leido_pc_at: new Date().toISOString(), crudo, vivo: { inicio_pc: new Date(ini).toISOString(), fin_pc: new Date(fin).toISOString() } })
+  console.log(new Date().toLocaleTimeString("es-AR"), `reporte N° ${numero} →`, r.status, SI ? JSON.stringify(r.json) : "")
+}
+
 const cfg = await pedir("/api/carga/puente/config", "GET")
 console.log("config:", cfg.status, SI ? JSON.stringify({ puesto: cfg.json.puesto, lee_reportes: cfg.json.lee_reportes, contador_sube_al: cfg.json.contador_sube_al }) : "")
 if (SI && cfg.status !== 200) process.exit(1)
-ev("puente_arranco", { contador: null, datos: { modo: "falso", version: 1 } })
+ev("puente_arranco", { contador: null, datos: { modo: "falso", version: VERSION } })
+if (HUMEDAD) ev("humedad", { contador: null, datos: { ...HUM } })
+if (RECETAS) await mandarRecetas("barrido", Array.from({ length: 20 }, (_, i) => recetaFalsa(i + 1)))
 await quieto(REPOSO, { cargando: false, ciclo: ciclos })
 for (let n = 0; n < CARGAS; n++) {
   // Con --textos: la carga arranca con el camión que el plantista ya había tipeado (el de la anterior lo corrió)
   const camionInicial = TEXTOS && n > 0 ? patenteFalsa(n) : null
   const datos = { receta: 1, m3: M3, ciclos, m3_ciclo: M3 / ciclos, cliente: null, camion: camionInicial, observacion: null }
   if (SUBE_AL === "inicio") { contador++; ev("carga_nueva", { datos }) }
-  console.log(`Carga N° ${SUBE_AL === "inicio" ? contador : contador + 1} · ${M3} m³ en ${ciclos} ciclos${TEXTOS ? ` · ${patenteFalsa(n)} · remito ${remitoFalso(n)}` : ""}`)
+  const numero = SUBE_AL === "inicio" ? contador : contador + 1, ini = Date.now()
+  console.log(`Carga N° ${numero} · ${M3} m³ en ${ciclos} ciclos${TEXTOS ? ` · ${patenteFalsa(n)} · remito ${remitoFalso(n)}` : ""}`)
   let txt = { camion: camionInicial, observacion: null }
   const tipear = (cambios) => { txt = { ...txt, ...cambios }; if (SUBE_AL === "inicio") ev("datos_carga", { datos: { ...txt } }) }
+  if (ALARMA && n === Math.min(1, CARGAS - 1)) { alarmaOn = true; ev("alarma", { contador: numero, datos: { variable: "@GV.I1_PE", texto: "Entrada I1_PE", valor: "1" } }) }
   for (let c = 1; c <= ciclos; c++) {
     if (TEXTOS && c === 1) {
       tipear({ camion: patenteFalsa(n) })
       tipear({ observacion: `${remitoFalso(n)}-1` }) // se equivoca…
       tipear({ observacion: remitoFalso(n) }) // …y lo corrige
     }
+    if (MANUAL && n === 0 && c === 1) await intervencionManual(numero)
     await quieto(CICLO, { cargando: true, ciclo: c })
   }
+  if (alarmaOn) { alarmaOn = false; ev("alarma_fin", { contador: numero, datos: { variable: "@GV.I1_PE", texto: "Entrada I1_PE", valor: "0" } }) }
   // Corrimiento: antes del fin tipea el camión de la carga siguiente
   if (TEXTOS && n + 1 < CARGAS) tipear({ camion: patenteFalsa(n + 1) })
   if (SUBE_AL === "fin") { contador++; ev("carga_terminada", { datos }) }
   else ev("fin_sospechado", { fin_estimado: true, datos: { por: "ciclos", ...(TEXTOS ? txt : {}) } })
   await quieto(REPOSO, { cargando: false, ciclo: ciclos })
+  if (REPORTES) await mandarReporte(numero, ini, Date.now() - REPOSO, n === 0 ? 20 : 0, TEXTOS ? { camion: patenteFalsa(n), observacion: remitoFalso(n) } : null)
+  if (n === 0 && HUMEDAD) { ev("humedad", { contador: null, datos: { salida: "arido_1", de: HUM.arido_1, a: 5 } }); HUM.arido_1 = 5 }
+  if (n === 0 && RECETAS) await mandarRecetas("editor", [recetaFalsa(13, 390)])
 }
-if (cfg.json?.lee_reportes) console.log("La llave de reportes está prendida: el puente falso no manda reportes (eso se prueba con la planta).")
+
+/** Lo que hace el operario cuando se interrumpe: suspende, abre el agua extra a mano y reanuda (Bautista, 23/12). */
+async function intervencionManual(numero) {
+  ev("suspendida", { contador: numero })
+  await quieto(CADA * 2, { cargando: true, ciclo: 1, suspendida: true })
+  aguaExtra = 12
+  ev("manual", { contador: numero, datos: { variable: "@GV.Caudal_Agua_Extra", texto: "Agua extra", de: 0, a: 12, momento: "suspendida" } })
+  await quieto(CADA * 2, { cargando: true, ciclo: 1, suspendida: true })
+  aguaExtra = 0
+  ev("reanudada", { contador: numero })
+}
 console.log("Listo. Cortá el puente falso para ver «Sin señal de la planta» a los 60 s.")

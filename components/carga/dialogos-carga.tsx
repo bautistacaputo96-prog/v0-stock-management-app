@@ -7,7 +7,7 @@ import { CampoMotivo, motivoValido } from "@/components/motivo"
 import { cn } from "@/lib/utils"
 import { cantidadPorM3, type Comparacion } from "@/lib/carga/receta"
 import { INFO_SALIDA, nf, type Salida } from "@/lib/carga/tipos"
-import { NOMBRE_BANDERA, desvio, type Bandera } from "@/lib/carga/auditoria"
+import { NOMBRE_BANDERA, aguaDeCarga, desvio, type Bandera } from "@/lib/carga/auditoria"
 import { Btn, hhmm, hms, minTxt, mmss } from "./comun"
 import { nombreCorto } from "./planta-vivo"
 
@@ -162,14 +162,17 @@ export type FilaReporte = {
   teorico_corregido: number | null; real: number | null; unidad: string | null
 }
 
-/** Reporte de una carga: material por material, tiempos, agua extra y banderas (5.6, 19.5, 19.6). */
-export function ReporteDialog({ titulo, cabecera, filas, extras, tiempos, banderas, nota, onCerrar, pie }: {
+/**
+ * Reporte de una carga: material por material, tiempos, agua extra y banderas (5.6, 19.5, 19.6). Desde el puente v4
+ * (spec 2026-12-23, 9.4 y 10.2): la línea del agua real y los dos A/C, y lo que se hizo a mano (`intervencion`).
+ */
+export function ReporteDialog({ titulo, cabecera, filas, extras, tiempos, banderas, nota, onCerrar, pie, intervencion, humedadMedida }: {
   titulo: string; cabecera: React.ReactNode; filas: FilaReporte[]; extras: { litros: number; at: string; despues_de_terminar: boolean; usuario: string | null }[]
   tiempos: { despachado: string | null; inicio: string | null; fin: string | null; salida: string | null }; banderas: Bandera[]; nota?: string | null; onCerrar: () => void; pie?: React.ReactNode
+  intervencion?: string | null; humedadMedida?: Partial<Record<Salida, number>> | null
 }) {
   const ex = extras.reduce((s, e) => s + Number(e.litros || 0), 0)
-  const agua = filas.find((f) => f.salida === "agua")?.real || 0
-  const cem = filas.filter((f) => f.salida.startsWith("cemento")).reduce((s, f) => s + Number(f.real || 0), 0)
+  const ag = aguaDeCarga(filas.map((f) => ({ salida: f.salida, grupo: INFO_SALIDA[f.salida].grupo, real: f.real, humedad_pct: f.humedad_pct })), extras, humedadMedida)
   const desp = tiempos.despachado ? new Date(tiempos.despachado).getTime() : null
   const ini = tiempos.inicio ? new Date(tiempos.inicio).getTime() : null, fin = tiempos.fin ? new Date(tiempos.fin).getTime() : null, sal = tiempos.salida ? new Date(tiempos.salida).getTime() : null
   return (
@@ -189,6 +192,7 @@ export function ReporteDialog({ titulo, cabecera, filas, extras, tiempos, bander
           </div>
           <div className="flex flex-wrap gap-1">{banderas.length ? banderas.map((b) => <span key={b} className={cn("d3c-tag rounded px-1 text-[10.5px] font-medium", b === "simulada" ? "bg-amber-100 text-amber-900" : b === "aguaExtra" ? "bg-blue-50 text-blue-800" : "bg-red-50 text-red-700")}>{NOMBRE_BANDERA[b]}</span>) : <span className="d3c-tag rounded bg-emerald-50 px-1 text-[10.5px] font-medium text-emerald-800">Sin problemas</span>}</div>
           {nota && <div className="rounded-md bg-amber-50 px-2 py-1.5 text-xs text-amber-900">{nota}</div>}
+          {intervencion && <div className="rounded-md bg-amber-50 px-2 py-1.5 text-xs text-amber-900"><b className="font-medium">Intervención manual:</b> {intervencion}. No es un error del sistema.</div>}
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-xs">
               <thead><tr className="bg-muted/50 text-left text-[11px] text-slate-500">
@@ -216,11 +220,20 @@ export function ReporteDialog({ titulo, cabecera, filas, extras, tiempos, bander
                   <td className="border-b px-1.5 py-0.5">Agua extra</td>
                   <td colSpan={5} className="border-b px-1.5 py-0.5 text-slate-500">{extras.map((e) => `${nf(e.litros)} L ${hhmm(e.at)}${e.despues_de_terminar ? " (después de terminar)" : ""} · ${e.usuario || "—"}`).join(" · ") || "no se agregó"}</td>
                   <td className="border-b px-1.5 py-0.5 text-right font-medium tabular-nums">{nf(ex)} L</td>
-                  <td className="border-b px-1.5 py-0.5 text-right text-[11px] text-slate-500">agua total {nf(agua + ex)} L · a/c {cem ? nf((agua + ex) / cem, 2) : "—"}</td>
+                  <td className="border-b px-1.5 py-0.5 text-right text-[11px] text-slate-500">{ag ? `agua total ${nf(ag.dosificada)} L` : "sin agua pesada"}</td>
                 </tr>
               </tbody>
             </table>
           </div>
+          {ag && (
+            <div className="rounded-md border px-2.5 py-1 text-xs">
+              <b className="font-medium">Agua {nf(ag.agua)} L{ag.extra ? ` + extra ${nf(ag.extra)} L` : ""}</b>
+              {ag.aridos != null ? ` · áridos ${nf(ag.aridos)} L` : " · agua de los áridos: sin la humedad de Indumix"}
+              {` · A/C planta ${ag.ac_planta != null ? nf(ag.ac_planta, 2) : "—"}`}
+              {ag.ac_medida != null ? ` · con humedad medida ${nf(ag.ac_medida, 2)}` : ""}
+              {ag.ac_medida != null && <span className="block text-[11px] text-slate-500">Con humedad medida: estimado (humedad medida una vez por día; sin absorción).</span>}
+            </div>
+          )}
           <div className="text-[11px] text-slate-500">Teórico corregido: árido húmedo = seco × (1 + H%) y agua descontada la de los áridos, como hace Indumix. Tolerancias de pesaje: cemento ±1 %, áridos ±2 %, agua ±3 %, aditivos ±3 %. Las horas son las del puente (la PC). Aditivo en g.</div>
           {pie}
         </div>

@@ -1146,3 +1146,20 @@ otra rama.
 
 **Fuera de esta rama:** la lectura de las 20 recetas (puente v4), el arreglo del corrimiento en el emparejador de la
 etapa A (12.8) y la etapa B en sí.
+
+### Puente v4 «lee todo» (23/12/2026, rama `feat/puente-lee-todo`, sin publicar)
+
+Spec: [`../specs/2026-12-23-puente-lee-todo.md`](../specs/2026-12-23-puente-lee-todo.md), con las decisiones de Bautista del 23/12 y la sección «Intervenciones manuales y cortes». **Sin cambios de base.**
+
+**Qué hay:**
+- **Script v4** (`public/puente/indumix-v4.js`; v2 y v3 no se tocaron): turnero único para todos los pedidos a Indumix con presupuesto (≥ 250 ms entre pedidos, ≤ 20 en 10 s, ≤ 60 variables, freno si la demora sube); variables extra por grupo (humedad, pesos, alarmas, consumos, manual) con cuarentena; eventos `humedad`, `alarma`/`alarma_fin`, `manual`, `indumix_corte`/`indumix_vuelve`; PARAR y suspensión con el contador de la carga; lectura pasiva del editor de RECETAS (sin escribir); barrido de las 20 recetas y pasada de reportes por `escribirIndice`, la **única** función que escribe (solo `Receta.neReceta` 1..20 y `Receta.neReporte` 1..10), con «reposo seguro» antes de cada escritura (planta libre, sin `PB_*`, sin RECETAS/REPORTE abiertas, sin intervención manual en 30 min, un solo puente, llave prendida, configuración fresca) y restauración del índice; «Descubrir» en el diagnóstico (solo lee).
+- **Llaves** `lee_reportes` y `lee_recetas`, independientes, **apagadas**; barrido automático en 0 (solo a mano con «Leer las 20 recetas ahora») hasta la semana de prueba (decisión 2).
+- **Servidor:** estado v2 (extras, demora, cuarentena, recetas); `/api/carga/puente/recetas` (nueva; guarda versiones en `recetas_planta` con la misma función que el simulador); reporte con receta/teórico/real por salida y teórico corregido con la humedad de Indumix (solo con el mapa confirmado; `MAPA_REPORTE` sigue sin confirmar hasta P4); corrimiento de remito (`CORRIMIENTO_REPORTE`, detrás de `REPORTE_TEXTOS_CONFIRMADO = false` hasta P5); aviso de humedad a Juan una vez por día y material (> 1,5 puntos; no frena).
+- **Pantallas:** bloque «Humedad» y alarmas en `/carga`; etiqueta «Manual» en las cargas con intervención (suspensión, PARAR, corte, cambio a mano, agua extra); detalle de la carga con agua real, agua extra y A/C (de planta y con la humedad medida); Auditoría con columna A/C y banderas «Intervención manual» (no cuenta como problema) y «Reporte: otro remito»; «Puente de la planta» con selector de versión del marcador (4 · 3 · 2), las dos llaves, demora, cuarentena, último barrido y escrituras de la última hora; «Recetas de la planta» con la última lectura completa y la del editor.
+- **Puente falso:** `--humedad`, `--alarma`, `--manual`, `--recetas`, `--reporte-materiales` (estado v2, sin pedir las llaves: no escribe en Indumix) y `--limpiar` que borra también sus versiones de recetas y alertas de humedad.
+
+**Enganche con el modo sombra:** `intervencionesDeCarga(eventos, agua).manual` (`lib/carga/manual.ts`) dice si una carga tuvo intervención manual (no es error del sistema); `recetaFresca` (`lib/carga/receta.ts`) para el control `receta_huella`.
+
+**Pendiente:** instalar en la PC de la planta (spec 11, fase 4a con las llaves apagadas); prueba con planta parada P1–P8 con Bautista; confirmar los grupos de variables extra (`confirmado: false` hasta verlos en la planta) y el mapa del reporte (P4) y los textos (P5).
+
+**Pruebas:** `npm run test:carga` (165; 35 del v4 en `lib/__tests__/carga-puente-v4.test.mjs`).

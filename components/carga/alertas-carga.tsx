@@ -50,7 +50,9 @@ export function AlertasCarga({ alertas, ctx, formulas, cargas, puedeResolver, pu
       {!lista.length && <div className="py-8 text-center text-xs text-slate-500">No hay alertas abiertas.</div>}
       {lista.map((a) => {
         const frena = a.detalle?.frena !== false && a.tipo === "receta_no_coincide"
-        const tono = a.estado === "resuelta" || a.estado === "cerrada_sola" ? "border-l-emerald-500 opacity-80" : a.tipo === "receta_cambiada" || (a.tipo === "receta_no_coincide" && !frena) ? "border-l-amber-500" : a.tipo === "carga_desde_indumix" || a.tipo === "receta_nueva" ? "border-l-slate-500" : "border-l-red-600"
+        // La humedad de Indumix distinta de la medida no frena nada: ámbar (spec 2026-12-23, 10.1)
+        const ambar = a.tipo === "receta_cambiada" || a.tipo === "humedad" || (a.tipo === "receta_no_coincide" && !frena)
+        const tono = a.estado === "resuelta" || a.estado === "cerrada_sola" ? "border-l-emerald-500 opacity-80" : ambar ? "border-l-amber-500" : a.tipo === "carga_desde_indumix" || a.tipo === "receta_nueva" ? "border-l-slate-500" : "border-l-red-600"
         return (
           <div key={a.id} className={cn("d3c-card flex flex-wrap items-start gap-2 rounded-md border border-l-[3px] border-slate-200 bg-slate-50 px-2 py-1 text-xs", tono)}>
             <div className="min-w-[240px] flex-1">
@@ -69,7 +71,7 @@ export function AlertasCarga({ alertas, ctx, formulas, cargas, puedeResolver, pu
               {(a.resuelta_por || a.motivo) && <div className="mt-px text-[11px] text-slate-500"><b className="font-medium">Hecho:</b> {[a.motivo, a.resuelta_por].filter(Boolean).join(" · ")}</div>}
               <div className="mt-px text-[11px] text-slate-500">{hhmm(a.created_at)}{a.detalle?.simulada ? " · planta simulada" : ""}</div>
             </div>
-            <Tag tono={a.estado === "resuelta" || a.estado === "cerrada_sola" ? "ok" : a.estado === "esperando_planta" ? "blue" : frena || a.tipo !== "receta_no_coincide" ? "bad" : "warn"}>{ETQ[a.estado]}</Tag>
+            <Tag tono={a.estado === "resuelta" || a.estado === "cerrada_sola" ? "ok" : a.estado === "esperando_planta" ? "blue" : a.tipo === "humedad" ? "warn" : frena || a.tipo !== "receta_no_coincide" ? "bad" : "warn"}>{ETQ[a.estado]}</Tag>
             {a.tipo === "receta_no_coincide" && ["abierta", "esperando_planta"].includes(a.estado) && puedeResolver && <Btn tono="pri" className="h-[26px] text-xs" onClick={() => setResolver(a)}>Resolver</Btn>}
             {["abierta", "esperando_planta"].includes(a.estado) && puedeDescartar && <Btn tono="ghost" className="h-[26px] text-xs" onClick={() => setDescartar(a)}>Descartar…</Btn>}
           </div>

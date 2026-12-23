@@ -29,11 +29,12 @@ export async function POST(req: Request) {
     if (texto == null) return json({ error: "El envío es demasiado grande." }, 413, origen)
     const v = validarRecetas(texto)
     if (!v.ok) return json({ error: v.error }, v.status, origen)
-    if (v.cuerpo.origen !== "editor" && !x.credencial.lee_recetas) return json({ error: "La lectura de las 20 recetas está apagada en el sistema." }, 409, origen)
+    // La llave cuida las escrituras en Indumix; el puente falso no escribe en Indumix, así que no la pide
+    const falso = v.cuerpo.instancia.startsWith("falso")
+    if (!falso && v.cuerpo.origen !== "editor" && !x.credencial.lee_recetas) return json({ error: "La lectura de las 20 recetas está apagada en el sistema." }, 409, origen)
     const ahora = Date.now()
     const deriva = derivaMs(v.cuerpo.pc_at, ahora) ?? 0
     const leida = horaCorregida(v.cuerpo.pc_at, deriva, ahora) || new Date(ahora).toISOString()
-    const falso = v.cuerpo.instancia.startsWith("falso")
     const r = await procesarRecetasPuente(sb, x.puesto, v.cuerpo, {
       ahora, leida, falso, aQuien: AVISO_RECETA_EDITADA, usuario: falso ? USUARIO_FALSO : USUARIO_PUENTE,
       registrar: (e) => registrarEventoSb(sb, e),

@@ -20,20 +20,22 @@ export async function POST(req: Request) {
     const x = await exigirPuente(req, sb)
     if (!x.ok) return x.respuesta
     origen = x.origen
-    if (!x.credencial.lee_reportes) return json({ error: "La lectura de reportes está apagada en el sistema." }, 409, origen)
     const texto = await leerCuerpo(req, LIMITE_REPORTE)
     if (texto == null) return json({ error: "El envío es demasiado grande." }, 413, origen)
     const v = validarReporte(texto)
     if (!v.ok) return json({ error: v.error }, v.status, origen)
+    // La llave cuida las escrituras en Indumix; el puente falso no escribe en Indumix, así que no la pide (para probar el
+    // preview sin prender la llave del puesto real mientras el puente de la planta está abierto)
+    const falso = v.cuerpo.instancia.startsWith("falso")
+    if (!falso && !x.credencial.lee_reportes) return json({ error: "La lectura de reportes está apagada en el sistema." }, 409, origen)
     const ahora = Date.now()
     const { data: ult } = await sb.from("cargas_eventos").select("id").eq("puesto_id", x.puesto.id).eq("tipo", "reporte").gte("created_at", new Date(ahora - 3600_000).toISOString()).limit(31)
     if ((ult || []).length >= 30) return json({ error: "Demasiados reportes en la última hora." }, 429, origen, { "Retry-After": "300" })
     const deriva = derivaMs(v.cuerpo.pc_at, ahora) ?? 0
     // El puente falso (instancia «falso…») usa el mapa de prueba, con la humedad y los textos «confirmados»
-    const falso = v.cuerpo.instancia.startsWith("falso")
     const r = await procesarReporte(sb, x.puesto, v.cuerpo, {
       huella: huellaReporte(textoHuellaReporte(x.puesto.id, v.cuerpo.crudo)), deriva, ahora, corregir: (pc) => (pc ? horaCorregida(pc, deriva, ahora) : null),
-      ...(falso ? { mapa: MAPA_REPORTE_PRUEBA, humedadConfirmada: true, textosConfirmados: true } : {}),
+      ...(falso ? { mapa: MAPA_REPORTE_PRUEBA, humedadConfirmada: true, textosConfirmados: true, falso: true } : {}),
     })
     return json(r, 200, origen)
   } catch (e) {

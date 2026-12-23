@@ -4,9 +4,9 @@
 import { useCallback, useEffect, useState } from "react"
 import { useToast } from "@/hooks/use-toast"
 import { createClient } from "@/lib/supabase/client"
-import { CAMPOS_RECETA, VERSION_SCRIPT, armarMarcador, rutaScript, baseMarcador, textoCambioReceta, type CampoReceta, type ModoMarcador } from "@/lib/carga/indumix"
+import { CAMPOS_RECETA, VERSIONES_MARCADOR, VERSION_SCRIPT, armarMarcador, rutaScript, baseMarcador, textoCambioReceta, type CampoReceta, type EstadoRecetasPuente, type ModoMarcador } from "@/lib/carga/indumix"
 import { cn } from "@/lib/utils"
-import { controlReceta } from "@/lib/carga/receta"
+import { cantidadPorM3, controlReceta } from "@/lib/carga/receta"
 import type { Contexto, Puesto } from "@/lib/carga/datos"
 import { INFO_SALIDA, SALIDAS, type FormulaSistema } from "@/lib/carga/tipos"
 import { Btn, Tag, hhmm } from "./comun"
@@ -38,6 +38,7 @@ export function RecetasPlanta({ ctx, formulas, puedeEditar, enPlanta, ultimaLect
     <div className="space-y-2">
       {real && puedeEditar && <PuentePlanta puestoId={ctx.puesto.id} vivo={vivo || null} />}
       {real && <CambiosRecetas puestoId={ctx.puesto.id} salidas={ctx.salidas} />}
+      {real && <LecturaRecetas puestoId={ctx.puesto.id} />}
       <div className="d3c-card rounded-md border bg-card">
         <div className="flex flex-wrap items-center gap-2 border-b px-2.5 py-1">
           <h2 className="text-[13px] font-medium">Las {ctx.puesto.max_recetas} recetas de la planta · {ctx.puesto.nombre}</h2>
@@ -87,7 +88,9 @@ export function RecetasPlanta({ ctx, formulas, puedeEditar, enPlanta, ultimaLect
                     </tr>,
                     open && !vacia ? (
                       <tr key={`${n}-d`}><td colSpan={7} className="border-b px-2 py-1.5">
-                        {ctl?.cmp ? <TablaComparacion cmp={ctl.cmp} /> : <span className="text-slate-500">Receta de Indumix sin fórmula en el sistema.</span>}
+                        {ctl?.cmp ? <TablaComparacion cmp={ctl.cmp} /> : (
+                          <div className="text-slate-500">Receta de Indumix sin fórmula en el sistema.{r && <span className="block text-slate-700">{r.salidas.filter((x) => x.valor > 0).map((x) => `${ctx.salidas.find((y) => y.salida === x.salida)?.nombre_planta || INFO_SALIDA[x.salida].nombre} ${cantidadPorM3(INFO_SALIDA[x.salida].grupo, x.valor)}`).join(" · ")}</span>}</div>
+                        )}
                         {ctl?.items.filter((i) => i.clave === "tolva").map((i) => <div key={i.texto} className={cn("mt-1 text-[11px]", i.ok ? "text-slate-500" : "font-medium text-red-700")}>{i.texto}</div>)}
                       </td></tr>
                     ) : null,
@@ -135,15 +138,19 @@ export function RecetasPlanta({ ctx, formulas, puedeEditar, enPlanta, ultimaLect
 
 /**
  * "Puente de la planta" (spec 2026-12-17, 5.3), con carga.editar: el código del puesto (se ve una sola vez), el
- * marcador con la huella del script publicado, la llave «Leer reportes de Indumix» y el estado del puente.
+ * marcador con la huella del script publicado, las llaves «Leer reportes» y «Leer las 20 recetas» y el estado del
+ * puente. Desde el v4 (spec 2026-12-23, 10.5): selector de versión del marcador, demora de Indumix, cuarentena,
+ * último barrido y escrituras de la última hora.
  */
 function PuentePlanta({ puestoId, vivo }: { puestoId: string; vivo: { vivo: Record<string, any> | null; vivo_at: string | null } | null }) {
   const { toast } = useToast()
-  const [info, setInfo] = useState<{ existe: boolean; creado_at: string | null; creado_por: string | null; ultimos4: string | null; lee_reportes: boolean; ultimo_diagnostico: { at: string; detalle: any } | null } | null>(null)
+  const [info, setInfo] = useState<{ existe: boolean; creado_at: string | null; creado_por: string | null; ultimos4: string | null; lee_reportes: boolean; lee_recetas?: boolean; ultimo_diagnostico: { at: string; detalle: any } | null } | null>(null)
   const [codigo, setCodigo] = useState<string | null>(null)
   const [ocupado, setOcupado] = useState(false)
   const [modo, setModo] = useState<ModoMarcador>("propia")
   const [publicado, setPublicado] = useState<{ version: number; huella: string } | null>(null)
+  // Versión del marcador: 4 la recomendada; 3 y 2 para volver atrás
+  const [version, setVersion] = useState<number>(VERSION_SCRIPT)
   const [verDiag, setVerDiag] = useState(false)
   const leer = useCallback(async () => {
     const r = await fetch(`/api/carga/puente/credencial?puesto_id=${encodeURIComponent(puestoId)}`)
@@ -151,10 +158,11 @@ function PuentePlanta({ puestoId, vivo }: { puestoId: string; vivo: { vivo: Reco
     if (r.ok) setInfo(j)
   }, [puestoId])
   useEffect(() => { void leer() }, [leer])
-  // La huella del script publicado (en https hay crypto.subtle)
+  // La huella del script publicado de esa versión (en https hay crypto.subtle)
   useEffect(() => {
     let vivoE = true
-    fetch(rutaScript(VERSION_SCRIPT), { cache: "no-store" }).then(async (r) => {
+    setPublicado(null)
+    fetch(rutaScript(version), { cache: "no-store" }).then(async (r) => {
       const buf = await r.arrayBuffer()
       const txt = new TextDecoder().decode(buf)
       const version = Number(txt.match(/var VERSION = (\d+)/)?.[1] || 0)
@@ -163,7 +171,7 @@ function PuentePlanta({ puestoId, vivo }: { puestoId: string; vivo: { vivo: Reco
       if (vivoE) setPublicado({ version, huella: `sha384-${b64}` })
     }).catch(() => { /* sin el script no se arma el marcador */ })
     return () => { vivoE = false }
-  }, [])
+  }, [version])
   async function accion(body: Record<string, unknown>) {
     setOcupado(true)
     const r = await fetch("/api/carga/puente/credencial", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ puesto_id: puestoId, ...body }) })
@@ -179,6 +187,10 @@ function PuentePlanta({ puestoId, vivo }: { puestoId: string; vivo: { vivo: Reco
   const v = vivo?.vivo || null
   const marcador = publicado ? armarMarcador({ base: baseMarcador(typeof window !== "undefined" ? window.location.origin : ""), huella: publicado.huella, version: publicado.version, modo }) : null
   const versionPuente = Number(v?.version) || null
+  const nombreMarcador = modo === "escuchar" ? "Puente · escuchar" : version === VERSION_SCRIPT ? `Puente v${version}` : `Puente v${version} (respaldo)`
+  const rec = (v?.recetas || null) as EstadoRecetasPuente | null
+  const lat = (v?.latencia_ms || null) as { mediana: number; maxima: number } | null
+  const cuar = (Array.isArray(v?.cuarentena) ? v.cuarentena : []) as string[]
   return (
     <div className="d3c-card rounded-md border bg-card">
       <div className="flex flex-wrap items-center gap-2 border-b px-2.5 py-1">
@@ -202,12 +214,23 @@ function PuentePlanta({ puestoId, vivo }: { puestoId: string; vivo: { vivo: Reco
           )}
           <label className={cn("mt-1 flex items-start gap-1.5", !info?.existe && "opacity-50")}>
             <input type="checkbox" className="mt-0.5" disabled={!info?.existe || ocupado} checked={!!info?.lee_reportes}
-              onChange={async (e) => { const on = e.target.checked; if (on && !window.confirm("Leer reportes ESCRIBE en Indumix el lugar del reporte (Receta.neReporte). Prendé solo después de confirmarlo con DevTools en la planta y con el OK de Egacom. ¿Seguir?")) return; await accion({ accion: "lee_reportes", valor: on }) }} />
-            <span>Leer reportes de Indumix<span className="block text-[11px] text-slate-500">Prender solo después de confirmar con DevTools en la planta y con el OK de Egacom.</span></span>
+              onChange={async (e) => { const on = e.target.checked; if (on && !window.confirm("Leer reportes ESCRIBE en Indumix el lugar del reporte (Receta.neReporte), solo con la planta en reposo, y lo deja como estaba. Prendé solo después de la prueba con planta parada. ¿Seguir?")) return; await accion({ accion: "lee_reportes", valor: on }) }} />
+            <span>Leer reportes de Indumix<span className="block text-[11px] text-slate-500">Prendé solo después de la prueba con planta parada.</span></span>
           </label>
+          <label className={cn("flex items-start gap-1.5", !info?.existe && "opacity-50")}>
+            <input type="checkbox" className="mt-0.5" disabled={!info?.existe || ocupado} checked={!!info?.lee_recetas}
+              onChange={async (e) => { const on = e.target.checked; if (on && !window.confirm("Leer las 20 recetas ESCRIBE en Indumix el índice de RECETAS (Receta.neReceta), solo con la planta en reposo y sin nadie en RECETAS, y lo deja como estaba. Prendé solo después de la prueba con planta parada. ¿Seguir?")) return; await accion({ accion: "lee_recetas", valor: on }) }} />
+            <span>Leer las 20 recetas (escribe el índice de RECETAS)<span className="block text-[11px] text-slate-500">Prendé solo después de la prueba con planta parada. Por ahora se leen solo a mano, desde la pestaña del puente.</span></span>
+          </label>
+          <div className="text-[11px] text-slate-500">Apagar cualquiera de las dos frena las escrituras en menos de 1 minuto. Nunca se escribe una receta ni se toca un botón de la planta.</div>
         </div>
         <div className="space-y-1.5">
           <div className="font-medium">Marcador para la PC de la planta</div>
+          <label className="flex items-center gap-1">Versión
+            <select className="h-[26px] rounded-md border bg-card px-1 text-xs" value={version} onChange={(e) => setVersion(Number(e.target.value))}>
+              {VERSIONES_MARCADOR.map((x) => <option key={x} value={x}>{x === VERSION_SCRIPT ? `${x} (recomendada)` : x === 2 ? `${x} (volver atrás, respaldo)` : `${x}`}</option>)}
+            </select>
+          </label>
           <label className="flex items-center gap-1">Abre
             <select className="h-[26px] rounded-md border bg-card px-1 text-xs" value={modo} onChange={(e) => setModo(e.target.value as ModoMarcador)}>
               <option value="propia">Pestaña propia (recomendado)</option>
@@ -217,8 +240,8 @@ function PuentePlanta({ puestoId, vivo }: { puestoId: string; vivo: { vivo: Reco
             </select>
           </label>
           <Btn tono="pri" disabled={!marcador} onClick={() => marcador && void copiar(marcador, "Marcador")}>Copiar el marcador</Btn>
-          <div className="text-[11px] text-slate-500">En la PC de la planta: barra de marcadores › Agregar página › nombre «{modo === "escuchar" ? "Puente · escuchar" : "Puente Rebucret"}» › pegá esto en URL.</div>
-          {publicado && <div className="text-[11px] text-slate-500">Script publicado: versión {publicado.version}{publicado.version !== VERSION_SCRIPT ? ` (el sistema espera la ${VERSION_SCRIPT})` : ""}</div>}
+          <div className="text-[11px] text-slate-500">En la PC de la planta (Edge): barra de favoritos › Agregar favorito › nombre «{nombreMarcador}» › pegá esto en URL.</div>
+          {publicado && <div className="text-[11px] text-slate-500">Script publicado: versión {publicado.version}{publicado.version !== VERSION_SCRIPT ? ` (la recomendada es la ${VERSION_SCRIPT})` : ""}</div>}
           {publicado && versionPuente != null && publicado.version > versionPuente && <div className="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] text-amber-900">Hay una versión nueva del puente: actualizá el marcador en la PC de la planta.</div>}
         </div>
       </div>
@@ -228,6 +251,12 @@ function PuentePlanta({ puestoId, vivo }: { puestoId: string; vivo: { vivo: Reco
         <span>{v ? (v.indumix_ok ? "Indumix responde" : `Indumix no responde${v.indumix_error ? ` (${v.indumix_error})` : ""}`) : "—"}</span>
         <span>Hora de la PC: {typeof v?.deriva_s === "number" ? (Math.abs(v.deriva_s) <= 5 ? "en hora" : `corrida ${v.deriva_s > 0 ? "atrasada" : "adelantada"} ${Math.abs(v.deriva_s)} s`) : "—"}</span>
         <span>Por subir: {v?.por_subir ?? "—"}</span>
+        {versionPuente != null && versionPuente >= 4 && <>
+          <span>Demora de Indumix: {lat ? `${lat.mediana} ms (máx. ${lat.maxima})` : "—"}</span>
+          <span className={cn(cuar.length > 0 && "text-amber-800")} title={cuar.join("\n") || undefined}>Cuarentena: {cuar.length ? `${cuar.length} variable${cuar.length > 1 ? "s" : ""}` : "vacía"}</span>
+          <span>Recetas: {rec?.ultimo_barrido_pc ? `último barrido ${new Date(rec.ultimo_barrido_pc).toLocaleString("es-AR")}${rec.resultado ? ` (${rec.resultado})` : ""}` : "sin barrido"}{rec?.esperando ? ` · esperando: ${rec.esperando}` : ""}</span>
+          <span className={cn(rec?.bloqueado && "font-medium text-red-700")}>Escrituras en Indumix (última hora): {rec?.escritas_hora ?? 0}{rec?.bloqueado ? ` · frenadas: ${rec.bloqueado}` : ""}</span>
+        </>}
         <span>Último diagnóstico: {info?.ultimo_diagnostico ? <button className="text-blue-800 underline" onClick={() => setVerDiag((x) => !x)}>{new Date(info.ultimo_diagnostico.at).toLocaleString("es-AR")} ({info.ultimo_diagnostico.detalle?.modo || "—"})</button> : "ninguno"}</span>
       </div>
       {verDiag && info?.ultimo_diagnostico && (
@@ -316,6 +345,35 @@ function CambiosRecetas({ puestoId, salidas }: { puestoId: string; salidas: Cont
             </tbody></table>
           </div>
         )}
+    </div>
+  )
+}
+
+/**
+ * Cuándo se leyeron las recetas de Indumix (spec 2026-12-23, 10.3): la última lectura completa (barrido) y la última
+ * receta leída del editor, de los eventos `recetas_leidas` que graba el servidor.
+ */
+function LecturaRecetas({ puestoId }: { puestoId: string }) {
+  const [ev, setEv] = useState<{ at: string; detalle: any }[] | null>(null)
+  useEffect(() => {
+    let vivoE = true
+    const leer = async () => {
+      const { data } = await createClient().from("cargas_eventos").select("at, detalle").eq("puesto_id", puestoId).eq("tipo", "recetas_leidas").order("at", { ascending: false }).limit(50)
+      if (vivoE) setEv((data || []) as any[])
+    }
+    void leer()
+    const t = setInterval(() => void leer(), 60_000)
+    return () => { vivoE = false; clearInterval(t) }
+  }, [puestoId])
+  if (!ev) return null
+  const completa = ev.find((e) => e.detalle?.completo)
+  const editor = ev.find((e) => e.detalle?.origen === "editor")
+  const dia = (t: string) => (diaLocal(t) === diaLocal(Date.now()) ? hhmm(t) : new Date(t).toLocaleString("es-AR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }))
+  return (
+    <div className="rounded-md border px-2.5 py-1 text-[11px] text-slate-600">
+      {!ev.length ? "El puente todavía no leyó las recetas de Indumix."
+        : <>{completa ? `Última lectura completa ${dia(completa.at)} (${completa.detalle?.origen === "barrido" ? "barrido" : completa.detalle?.origen || "—"})` : "Sin lectura completa todavía"}
+          {editor ? ` · receta ${(editor.detalle?.numeros || []).join(", ") || "?"} leída ${dia(editor.at)} (editor)` : ""}</>}
     </div>
   )
 }
