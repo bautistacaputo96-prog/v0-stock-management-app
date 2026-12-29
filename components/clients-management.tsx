@@ -1,6 +1,7 @@
 "use client"
 
 import { useState, useEffect, useRef } from "react"
+import { useSearchParams } from "next/navigation"
 import { createClient } from "@/lib/supabase/client"
 import { ObraUbicacion, DireccionDelMapa, type UbicacionObra } from "@/components/obra-ubicacion"
 import { completarVacios, usarDelMapa, normalizarLocalidad, FALTA_LOCALIDAD, type DireccionMapa } from "@/lib/geo-direccion"
@@ -15,13 +16,15 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { useToast } from "@/hooks/use-toast"
-import { Plus, Pencil, Search, Trash2 } from "lucide-react"
+import { Plus, Pencil, Search, Trash2, LineChart } from "lucide-react"
 import { usePermisos } from "@/lib/current-user"
 import { logActivity, logCambio, logDeletion } from "@/lib/activity-log"
 import { CampoMotivo, ConfirmarConMotivo, motivoValido } from "@/components/motivo"
 import { BuscarZomatik } from "@/components/zomatik/buscar-zomatik"
 import { ConflictoAlta, pedirAlta, type RespuestaAlta } from "@/components/clientes/alta-conflicto"
 import { documentoValido } from "@/lib/clientes-buscar"
+import { ConsumoPanel } from "@/components/consumo/consumo-panel"
+import { ConsumoObraDialog } from "@/components/consumo/consumo-obra-dialog"
 
 type Client = {
   id: string
@@ -153,6 +156,10 @@ export function ClientsManagement() {
   const [guardando, setGuardando] = useState(false)
   const enCurso = useRef(false)
   const { toast } = useToast()
+  // Consumo (spec 2026-12-28-consumo-aditivos, fase 1): /clientes?cliente=<id> abre ese cliente; diálogo por obra
+  const searchParams = useSearchParams()
+  const clienteDeLaUrl = searchParams.get("cliente")
+  const [consumoObra, setConsumoObra] = useState<{ id: string; name: string } | null>(null)
 
   const [clientForm, setClientForm] = useState({ ...EMPTY_CLIENT_FORM })
   const [siteForm, setSiteForm] = useState({ ...EMPTY_SITE_FORM })
@@ -189,6 +196,8 @@ export function ClientsManagement() {
       toast({ title: "Error", description: "No se pudieron cargar los clientes", variant: "destructive" })
     } else {
       setClients(data || [])
+      // Viene de Materias Primas › Consumo › Por cliente: abre ese cliente (solo si no hay otro abierto)
+      if (clienteDeLaUrl) setSelectedClient((prev) => prev ?? (data || []).find((c) => c.id === clienteDeLaUrl) ?? null)
       // El cliente abierto se refresca con lo recién guardado: si no, una segunda edición de la obra parte de los datos
       // viejos y pisa lo que se guardó antes (dirección y ubicación volvían atrás, 10/11/2026).
       setSelectedClient((prev) => (prev ? (data || []).find((c) => c.id === prev.id) ?? prev : prev))
@@ -627,7 +636,7 @@ export function ClientsManagement() {
                       <TableHead className="h-9 text-xs text-center">Viaje</TableHead>
                       <TableHead className="h-9 text-xs text-center">Descarga</TableHead>
                       <TableHead className="h-9 text-xs text-center">Bomba</TableHead>
-                      <TableHead className="h-9 w-[70px]"></TableHead>
+                      <TableHead className="h-9 w-[100px]"></TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -651,6 +660,7 @@ export function ClientsManagement() {
                           </TableCell>
                           <TableCell className="py-2">
                             <div className="flex items-center gap-0.5">
+                              <Button variant="ghost" size="icon" className="h-7 w-7" title="Consumo de la obra" aria-label={`Consumo de ${site.name}`} onClick={() => setConsumoObra({ id: site.id, name: site.name })}><LineChart className="h-3.5 w-3.5" /></Button>
                               {puede("clientes", "editar") && <Button variant="ghost" size="icon" className="h-7 w-7" onClick={() => openEditSite(site)}><Pencil className="h-3.5 w-3.5" /></Button>}
                               {puede("clientes", "borrar") && <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive hover:text-destructive" onClick={() => setDeleteSiteConfirm(site)}><Trash2 className="h-3.5 w-3.5" /></Button>}
                             </div>
@@ -660,6 +670,11 @@ export function ClientsManagement() {
                     )}
                   </TableBody>
                 </Table>
+                {/* Consumo del cliente: por obra y en el tiempo (super = 33S + de obra; el 90E es un material más) */}
+                <div className="mt-4 border-t px-4 pt-3">
+                  <p className="mb-2 text-sm font-semibold">Consumo de {selectedClient.name}</p>
+                  <ConsumoPanel key={selectedClient.id} modo="cliente" cliente={{ id: selectedClient.id, name: selectedClient.name }} onAbrirObra={setConsumoObra} />
+                </div>
               </CardContent>
             </>
           ) : (
@@ -951,6 +966,15 @@ export function ClientsManagement() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {selectedClient && (
+        <ConsumoObraDialog
+          open={!!consumoObra}
+          onOpenChange={(open) => !open && setConsumoObra(null)}
+          cliente={{ id: selectedClient.id, name: selectedClient.name }}
+          obra={consumoObra}
+        />
+      )}
 
       {/* Baja de cliente y eliminar obra: con motivo (fase 0c-1) */}
       <ConfirmarConMotivo

@@ -11,7 +11,7 @@ import { MaterialFilter } from "@/components/material-filter"
 import { HumidityExcessTable } from "@/components/humidity-excess-table"
 import { StockEvolutionChart } from "@/components/stock-evolution-chart"
 import { SuppliersTable } from "@/components/suppliers-table"
-import { TrendingUp, Droplets, Loader2, Package, BarChart3, Truck, Download, ClipboardCheck, Scale, RefreshCw, Search } from "lucide-react"
+import { TrendingUp, Droplets, Loader2, Package, BarChart3, Truck, Download, ClipboardCheck, Scale, RefreshCw, Search, LineChart } from "lucide-react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { cn } from "@/lib/utils"
@@ -27,6 +27,7 @@ import { ControlIngresosZomatik } from "@/components/control-ingresos-zomatik"
 import { ControlStockZomatik } from "@/components/control-stock-zomatik"
 import { useToast } from "@/hooks/use-toast"
 import { esArenaFina } from "@/lib/ingresos/muestras"
+import { ConsumoPanel } from "@/components/consumo/consumo-panel"
 
 /** Estado de la importación de ingresos desde Zomatik (docs/ingresos-mp-zomatik.md), de /api/ingresos-zomatik. */
 type EstadoImportacion = {
@@ -232,6 +233,8 @@ function MateriasPrimasContent() {
     { id: "ingresos", label: "Ingresos", icon: TrendingUp },
     { id: "humedad", label: "Excedentes de Humedad", icon: Droplets },
     { id: "proveedores", label: "Proveedores", icon: Truck },
+    // Consumo por período y por cliente (spec 2026-12-28-consumo-aditivos, fase 1)
+    { id: "consumo", label: "Consumo", icon: LineChart },
     ...(veControl ? [{ id: "control", label: "Control con Zomatik", icon: ClipboardCheck }] : []),
     ...(veControl ? [{ id: "control-stock", label: "Control de stock", icon: Scale }] : []),
   ]
@@ -284,7 +287,7 @@ function MateriasPrimasContent() {
             <tab.icon className="h-4 w-4" />
             <span className="hidden sm:inline">{tab.label}</span>
             <span className="sm:hidden">
-              {tab.id === "stock" ? "Stock" : tab.id === "ingresos" ? "Ingresos" : tab.id === "humedad" ? "Humedad" : tab.id === "control" ? "Control" : tab.id === "control-stock" ? "Stock MP" : "Proveedores"}
+              {tab.id === "stock" ? "Stock" : tab.id === "ingresos" ? "Ingresos" : tab.id === "humedad" ? "Humedad" : tab.id === "control" ? "Control" : tab.id === "control-stock" ? "Stock MP" : tab.id === "consumo" ? "Consumo" : "Proveedores"}
             </span>
           </Link>
         ))}
@@ -401,6 +404,9 @@ function MateriasPrimasContent() {
           {selectedPlant && <SuppliersTable plantId={selectedPlant} />}
         </>
       )}
+
+      {/* Consumo: por período y por cliente (super = 33S + de obra; el 90E es un material más) */}
+      {activeTab === "consumo" && <ConsumoPanel modo="materia-prima" plants={plants} />}
 
       {/* Control con Zomatik */}
       {activeTab === "control" && veControl && <ControlIngresosZomatik plants={plants} />}

@@ -443,3 +443,15 @@ corregir el 33S teórico ya descontado (queda como está, marcado).
   descuenta sola (confirma el diseño de la fase 2).
 - **Primero se programa la fase 1 (informes).** A1 (unidad), A3–A6 de la fase 2 quedan con la recomendación y se
   confirman con Bautista antes de programar la fase 2.
+
+## Fase 1 · cómo quedó programada (28/12)
+
+- Migración `supabase/migrations/202612281200_consumo_materiales.sql` (**sin aplicar**): solo crea la función de
+  lectura `consumo_materiales`. Consultas de control en `docs/specs/2026-12-28-consumo-aditivos-control.sql`.
+- El super sale en los informes como **«Super (33S)»** en L (no «Superfluidificante»); `p_materiales` acepta los dos
+  nombres. La función es `plpgsql` (para frenar un `p_agrupar` inválido con un mensaje claro).
+- Piezas comunes de las tres pantallas en `components/consumo/consumo-comun.tsx` (filtros, tabla, carga, Excel), así
+  el panel y el diálogo de la obra no se importan entre sí.
+- «Por m³» de los materiales: en seco (como la fórmula); el total es lo descontado (en arena fina, húmedo).
+- Excel en formato largo: una fila por grupo y material, con la unidad y la clase (real / teórico) en columnas.
+- Pruebas: `npm run test:consumo`.

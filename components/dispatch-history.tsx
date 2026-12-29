@@ -27,6 +27,7 @@ import { ChoferSelect } from "@/components/chofer-select"
 import { cargarChoferes, type Chofer } from "@/lib/maestros"
 import { rangoDiasAR } from "@/lib/despacho"
 import { errorFibraKgM3, fibraKgM3, kgDeFibra, kgFibraDeMateriales, textoBolsitas, textoKg } from "@/lib/fibra"
+import { MSJ_CONSUMO, nf as nfConsumo, sumarFiltrado, textoFiltrado, type DespachoFiltrado } from "@/lib/consumo/consumo"
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LineChart, Line, Legend } from "recharts"
 
 type Plant = { id: string; name: string }
@@ -54,6 +55,9 @@ type ScheduledDispatch = {
   /** Kg de agua y de cemento de la fórmula descontados en el despacho (dispatch_materials, por tipo) */
   agua_kg?: number | null;
   cemento_kg?: number | null;
+  /** Materiales del despacho (para la línea "Lo filtrado": super real y teórico) y super real del camión (fase 2) */
+  materiales?: DespachoFiltrado["materiales"];
+  super_real?: number | null;
 }
 
 /** Relación agua/cemento del camión: agua de la fórmula + agua extra en planta, sobre el cemento. */
@@ -284,6 +288,8 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
         fiber_kg: kgFibraDeMateriales(d.dispatch_materials) || null,
         agua_kg: (d.dispatch_materials || []).filter((dm: any) => dm.materials?.tipo === "agua").reduce((s: number, dm: any) => s + Number(dm.quantity || 0), 0) || null,
         cemento_kg: (d.dispatch_materials || []).filter((dm: any) => dm.materials?.tipo === "cemento").reduce((s: number, dm: any) => s + Number(dm.quantity || 0), 0) || null,
+        materiales: d.dispatch_materials || null,
+        super_real: d.super_real ?? null,
         scheduled_arrival_time: d.dispatch_date,
         scheduled_departure_time: d.dispatch_date,
         actual_departure_time: d.dispatch_date,
@@ -356,6 +362,11 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
     
     return matchesSearch && matchesStatus && matchesTipo && matchesRemito && matchesCliente && matchesObra && matchesFormula && matchesCamion && matchesChofer && matchesResponsable
   })
+
+  // Línea "Lo filtrado" (spec 2026-12-28-consumo-aditivos): sigue a los filtros; sin pruebas ni por árido
+  const sumaFiltrada = sumarFiltrado(
+    filteredDispatches.map((d) => ({ quantity_m3: d.quantity_m3, is_test_dispatch: d.is_test_dispatch, fecha: d.scheduled_arrival_time, fiber_kg: d.fiber_kg, super_real: d.super_real, materiales: d.materiales })),
+  )
 
   // Calculate metrics
   const totalDispatches = dispatches.length
@@ -1011,6 +1022,15 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
               className="pl-9"
             />
           </div>
+          <p className="mt-2 text-xs text-muted-foreground">
+            {textoFiltrado(sumaFiltrada)}
+            {sumaFiltrada.pruebas > 0 && ` · sin contar ${sumaFiltrada.pruebas} de prueba o por árido`}
+            {sumaFiltrada.superTeoricoL > 0 && (
+              <span className="cursor-help" title={MSJ_CONSUMO.teorico}>
+                {" "}· 33S teórico de la fórmula (aparte): {nfConsumo(sumaFiltrada.superTeoricoL, 1)} L (?)
+              </span>
+            )}
+          </p>
         </CardHeader>
         <CardContent>
           {/* El scroll debe vivir en el contenedor propio de <Table> (containerClassName):
