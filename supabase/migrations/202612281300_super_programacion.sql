@@ -28,6 +28,11 @@
 --   ALTER TABLE public.dispatches DROP COLUMN IF EXISTS sin_super;
 --   (consumo_materiales sigue andando sin ellas: las lee con to_jsonb.)
 
+-- Todo en una transacción: en psql (autocommit) se aplica todo o nada. Para PROBARLA en BEGIN … ROLLBACK (una o dos
+-- veces seguidas), correr lo que está entre este BEGIN y el COMMIT del final: si no, el COMMIT confirma la prueba.
+-- La tabla temporal se borra antes de crearse, así la segunda corrida en la misma sesión no choca.
+BEGIN;
+
 -- ---------------------------------------------------------------------------
 -- 1–3. Columnas
 -- ---------------------------------------------------------------------------
@@ -50,6 +55,7 @@ COMMENT ON COLUMN public.dispatches.sin_super IS 'Pedido con super, pero a este 
 -- columna). Primero por despacho (un despacho con dos filas de 33S no cuenta dos veces sus m³), después por fórmula.
 -- El 33S en kg se pasa a litros (÷ 1,18); si estuviera en litros, queda igual. El nombre se reconoce como en
 -- consumo_materiales y lib/super.ts: '^\s*sikament\s*33' sin importar mayúsculas.
+DROP TABLE IF EXISTS _super_prellenado;
 CREATE TEMP TABLE _super_prellenado ON COMMIT DROP AS
 WITH por_despacho AS (
   SELECT d.id, d.formula_id, d.quantity_m3::numeric AS m3,
@@ -80,7 +86,9 @@ por_formula AS (
 SELECT pf.*, round(pf.l_m3 / 0.05) * 0.05 AS dosis
   FROM por_formula pf;
 
--- Para revisar ANTES (copiar esta salida al PR o a la consola): fórmula, planta, despachos con 33S, kg/m³ y L/m³
+-- La lista para que la revise Bautista ANTES de aplicar está en docs/specs/2026-12-28-consumo-aditivos-control.sql
+-- (sección 0: corre sola, sin las columnas nuevas). Esta es la misma, ya con la columna.
+-- Para revisar al aplicar (copiar esta salida al PR o a la consola): fórmula, planta, despachos con 33S, kg/m³ y L/m³
 -- históricos (promedio, mínimo y máximo) y la dosis que queda. "queda" = lo que hace el UPDATE de abajo.
 SELECT f.code AS formula, p.name AS planta, x.despachos, round(x.m3, 1) AS m3,
        round(x.kg_m3, 3) AS kg_m3_33s, round(x.l_m3, 3) AS l_m3, round(x.l_m3_min, 3) AS l_m3_min, round(x.l_m3_max, 3) AS l_m3_max,
@@ -123,5 +131,7 @@ BEGIN
   END LOOP;
 END $$;
 
--- Que la API (PostgREST) vea las columnas sin esperar
+-- Que la API (PostgREST) vea las columnas sin esperar (el aviso sale al confirmar)
 NOTIFY pgrst, 'reload schema';
+
+COMMIT;

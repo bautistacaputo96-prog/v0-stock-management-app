@@ -141,12 +141,15 @@ export function usarDatosCarga(plantId: string, cadaMs: number, preferido: "real
     const viaIds = [...new Set(esperan.map((x) => x.viaje_id).filter(Boolean) as string[])]
     // Si esas lecturas fallan, la pantalla sigue (solo falta el nombre de la obra)
     const sinFallar = (q: PromiseLike<{ data: unknown }>) => Promise.resolve(q).then((r: any) => ({ data: r?.data || [] }), () => ({ data: [] }))
-    const [ds, gps, ex, ps, vs] = await Promise.all([
+    // Super: los pedidos de las cargas (se piden junto con lo demás; sin la columna con_super, sinFallar da vacío)
+    const pedCargas = [...new Set(filas.map((x) => x.pedido_id).filter(Boolean) as string[])]
+    const [ds, gps, ex, ps, vs, sps] = await Promise.all([
       ids.length ? sb.from("dispatches").select("id, created_at, dispatch_date, quantity_m3, scheduled_dispatch_id, clients(name), construction_sites(name), dispatch_materials(quantity, materials(tipo))").in("id", ids) : Promise.resolve({ data: [] }),
       ids.length ? sb.from("viajes_gps").select("dispatch_id, salida_planta").in("dispatch_id", ids) : Promise.resolve({ data: [] }),
       filas.length ? sb.from("cargas_agua_extra").select("*").in("carga_id", filas.map((x) => x.id)).order("at") : Promise.resolve({ data: [] }),
       pedIds.length ? sinFallar(sb.from("scheduled_dispatches").select("id, clients(name), construction_sites(name)").in("id", pedIds)) : Promise.resolve({ data: [] }),
       viaIds.length ? sinFallar(sb.from("viajes").select("id, n").in("id", viaIds)) : Promise.resolve({ data: [] }),
+      pedCargas.length ? sinFallar(sb.from("scheduled_dispatches").select("id, con_super").in("id", pedCargas)) : Promise.resolve({ data: [] }),
     ])
     const porP = new Map(((ps.data || []) as any[]).map((p) => [p.id, p]))
     const porV = new Map(((vs.data || []) as any[]).map((v) => [v.id, v]))
@@ -163,17 +166,21 @@ export function usarDatosCarga(plantId: string, cadaMs: number, preferido: "real
       f.despacho = d ? { created_at: d.created_at, dispatch_date: d.dispatch_date, quantity_m3: Number(d.quantity_m3), cliente: d.clients?.name || "", obra: d.construction_sites?.name || "", fibra_kg: fibraKg } : null
       f.salida_gps = f.dispatch_id ? salida.get(f.dispatch_id) || null : null
     }
-    // Super: qué pedidos van con super (del pedido de la carga o del despacho). Si la lectura falla (sin la columna
-    // con_super), no aparece la etiqueta y la pantalla sigue igual
+    // Super: qué pedidos van con super. Normalmente alcanza con el pedido de la carga (leído arriba, en paralelo); solo
+    // si alguna carga no lo tiene y su despacho sí, se pide aparte. Si la lectura falla (sin la columna con_super), no
+    // aparece la etiqueta y la pantalla sigue igual
+    const conSuper = new Set(((sps.data || []) as any[]).filter((p) => p.con_super === true).map((p) => p.id))
+    const leidos = new Set(((sps.data || []) as any[]).map((p) => p.id))
     const pedidoDe = (f: CargaFila) => f.pedido_id || (f.dispatch_id ? porD.get(f.dispatch_id)?.scheduled_dispatch_id : null) || null
-    const pedSuper = [...new Set(filas.map(pedidoDe).filter(Boolean) as string[])]
-    if (pedSuper.length) {
-      const { data: sps } = await sinFallar(sb.from("scheduled_dispatches").select("id, con_super").in("id", pedSuper))
-      const conSuper = new Set(((sps || []) as any[]).filter((p) => p.con_super === true).map((p) => p.id))
-      for (const f of filas) {
-        const pid = pedidoDe(f)
-        if (pid && conSuper.has(pid)) f.con_super = true
-      }
+    const faltan = [...new Set(filas.map(pedidoDe).filter((id): id is string => !!id && !leidos.has(id)))]
+    // (si la primera lectura no trajo nada, la columna no está: no se vuelve a probar)
+    if (faltan.length && !(pedCargas.length > 0 && leidos.size === 0)) {
+      const { data: extra } = await sinFallar(sb.from("scheduled_dispatches").select("id, con_super").in("id", faltan))
+      for (const p of (extra || []) as any[]) if (p.con_super === true) conSuper.add(p.id)
+    }
+    for (const f of filas) {
+      const pid = pedidoDe(f)
+      if (pid && conSuper.has(pid)) f.con_super = true
     }
     // Fuera de la cola: cargas de despachos ya borrados y órdenes de prueba de otros días
     const ok = !(ds as any).error

@@ -543,8 +543,9 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
   }
 
   /**
-   * "No se le agregó" (spec 2026-12-28-super-programacion 2.4): si tenía litros, los saca (devuelve el stock) y marca el
-   * camión con dispatches.sin_super, con Actividad y el motivo. Así deja de figurar "Falta cargar el super".
+   * "No se le agregó" (spec 2026-12-28-super-programacion 2.4): marca el camión con dispatches.sin_super y, si tenía
+   * litros, los saca (devuelve el stock); si eso falla, la marca vuelve atrás. Actividad con el motivo. Así deja de
+   * figurar "Falta cargar el super".
    */
   async function handleSinSuper() {
     if (!superDispatch || !puede("historial", "editar") || !columnasSuper) return
@@ -555,6 +556,11 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
     setSaving(true)
     const supabase = createClient()
     try {
+      // Primero la marca y después se sacan los litros: si falla sacar los litros, se vuelve la marca atrás. Así nunca
+      // queda un camión con los litros borrados y sin la marca (no se sabría si faltó cargar o no llevó)
+      const eraSinSuper = superDispatch.sin_super === true
+      const { error: e1 } = await supabase.from("dispatches").update({ sin_super: true } as any).eq("id", superDispatch.id)
+      if (e1) throw new Error(e1.message)
       if ((Number(superDispatch.superplasticizer_liters) || 0) > 0) {
         const { error } = await supabase.rpc("ajustar_material_despacho", {
           p_dispatch_id: superDispatch.id,
@@ -564,10 +570,11 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
           p_nota: `Super: no se le agregó — remito ${superDispatch.remito || "s/n"} · ${motivo.trim()}`,
           p_motivo: motivo.trim(),
         })
-        if (error) throw new Error(error.message)
+        if (error) {
+          if (!eraSinSuper) await supabase.from("dispatches").update({ sin_super: false } as any).eq("id", superDispatch.id)
+          throw new Error(`No se pudieron sacar los litros; quedó como estaba (${error.message})`)
+        }
       }
-      const { error: e2 } = await supabase.from("dispatches").update({ sin_super: true } as any).eq("id", superDispatch.id)
-      if (e2) throw new Error(e2.message)
       logActivity({
         action: "editar",
         entity: "despacho",

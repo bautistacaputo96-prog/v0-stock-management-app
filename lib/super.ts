@@ -153,21 +153,22 @@ export function estadoSuper(x: { conSuper?: boolean | null; litros?: number | st
   return "no_va"
 }
 
-/** Litros escritos: "6,4" / "6.4" / 6.4 → número; vacío → 0; lo que no se entiende → NaN. */
+/** Litros escritos: "6,4" / "6.4" / 6.4 → número; vacío o lo que no se entiende → NaN (vacío NO es 0). */
 export function leerLitros(v: unknown): number {
   if (typeof v === "number") return v
   const t = String(v ?? "").trim()
-  if (!t) return 0
+  if (!t) return NaN
   return /^\d+(?:[.,]\d+)?$/.test(t) ? Number(t.replace(",", ".")) : NaN
 }
 
 /**
  * Revisión de los litros cargados en obra (D5):
- *   - `frena`: no deja guardar (número inválido, o más de 3 L/m³);
+ *   - `frena`: no deja guardar (vacío, número inválido, o más de 3 L/m³);
  *   - `aviso`: "¿Seguro?" en ámbar si se aparta más de 50 % de lo sugerido; deja guardar.
- * 0 no frena ni avisa (es quitar lo cargado). Sin sugerido, no avisa.
+ * Solo un 0 escrito quita lo cargado (no frena ni avisa). Sin sugerido, no avisa.
  */
 export function validarLitros(litros: unknown, m3: unknown, sugerido?: number | null): { frena?: string; aviso?: string } {
+  if (litros == null || (typeof litros === "string" && litros.trim() === "")) return { frena: MSJ_SUPER.litrosVacios }
   const l = leerLitros(litros)
   if (!Number.isFinite(l) || l < 0) return { frena: MSJ_SUPER.litrosInvalidos }
   if (l === 0) return {}
@@ -213,6 +214,7 @@ export const MSJ_SUPER = {
   noSeAgrego: "No se le agregó",
   tituloDialogo: "Super agregado en obra",
   litrosInvalidos: "Ingresá los litros agregados en obra (por ejemplo 5 o 6,4).",
+  litrosVacios: "Poné los litros; 0 si no se le agregó.",
   tope: (lM3: number) => `Revisá: son ${textoDosis(lM3)} L/m³. Lo habitual es menos de ${txt(SUPER_HABITUAL_L_M3, 1)}.`,
   aviso: (l: number, sug: number) => `¿Seguro? Son ${textoLitros(l)} L y lo sugerido es ${textoLitros(sug)} L (${l > sug ? "+" : "−"}${Math.round((Math.abs(l - sug) / sug) * 100)} %).`,
 } as const
@@ -227,13 +229,14 @@ export function pasaFiltroSuper(filtro: FiltroSuper, x: { conSuper?: boolean | n
 }
 
 /**
- * Las tres columnas del Excel del Historial: "Va con super" (Sí/No), "Super sugerido (L)" (solo si va con super y la
+ * Las tres columnas del Excel del Historial: "Va con super" (Sí/No; vacío sin la columna con_super), "Super sugerido (L)" (solo si va con super y la
  * fórmula tiene dosis) y "Super cargado (L)" (los litros; vacío si falta o no va; 0 si "No se le agregó").
  */
-export function columnasExcelSuper(x: { conSuper?: boolean | null; litros?: number | string | null; sinSuper?: boolean | null; sugerido?: number | null }): Record<string, string | number> {
+export function columnasExcelSuper(x: { conSuper?: boolean | null | undefined; litros?: number | string | null; sinSuper?: boolean | null; sugerido?: number | null }): Record<string, string | number> {
   const e = estadoSuper(x)
   return {
-    "Va con super": x.conSuper === true ? "Sí" : "No",
+    // Sin la migración 202612281300 no se sabe: vacío (no "No")
+    "Va con super": x.conSuper === true ? "Sí" : x.conSuper === false ? "No" : "",
     "Super sugerido (L)": x.conSuper === true && x.sugerido != null ? x.sugerido : "",
     "Super cargado (L)": e === "cargado" ? Number(x.litros) : e === "sin_super" ? 0 : "",
   }

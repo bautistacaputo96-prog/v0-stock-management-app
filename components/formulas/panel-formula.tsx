@@ -353,6 +353,8 @@ function CopiarDialog({ formula, origen, destinos, onClose }: { formula: Formula
           yield_m3: Number(formula.yield_m3) || 1,
           useful_life_minutes: formula.useful_life_minutes ?? null,
           plant_id: destino.id,
+          // Super sugerido (spec 2026-12-28-super-programacion): solo si la base tiene la columna (viene con "*")
+          ...("super_sugerido_m3" in formula ? { super_sugerido_m3: formula.super_sugerido_m3 ?? null } : {}),
         })
         .select()
         .single()
@@ -373,6 +375,7 @@ function CopiarDialog({ formula, origen, destinos, onClose }: { formula: Formula
           "Código": nuevoCodigo,
           "Copiada de": `${formula.code}${origen ? ` (${origen.name})` : ""}`,
           "Rinde (m³)": Number(formula.yield_m3) || 1,
+          ...(Number(formula.super_sugerido_m3) > 0 ? { "Super sugerido (L/m³)": Number(formula.super_sugerido_m3) } : {}),
           Materiales: receta.filter((r) => r.quantity > 0).map((r) => `${r.material_name} ${r.quantity}`).join(" · "),
         },
       })
