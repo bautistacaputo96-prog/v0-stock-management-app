@@ -28,6 +28,8 @@ import { cargarChoferes, type Chofer } from "@/lib/maestros"
 import { rangoDiasAR } from "@/lib/despacho"
 import { errorFibraKgM3, fibraKgM3, kgDeFibra, kgFibraDeMateriales, textoBolsitas, textoKg } from "@/lib/fibra"
 import { MSJ_CONSUMO, nf as nfConsumo, sumarFiltrado, textoFiltrado, type DespachoFiltrado } from "@/lib/consumo/consumo"
+import { MSJ_SUPER, columnasExcelSuper, estadoSuper, leerLitros, pasaFiltroSuper, sugeridoL, textoLitros, textoSugeridoCamion, validarLitros, type FiltroSuper } from "@/lib/super"
+import { cargarDosisSuper } from "@/lib/super-cliente"
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LineChart, Line, Legend } from "recharts"
 
 type Plant = { id: string; name: string }
@@ -55,9 +57,16 @@ type ScheduledDispatch = {
   /** Kg de agua y de cemento de la fórmula descontados en el despacho (dispatch_materials, por tipo) */
   agua_kg?: number | null;
   cemento_kg?: number | null;
-  /** Materiales del despacho (para la línea "Lo filtrado": super real y teórico) y super real del camión (fase 2) */
+  /** Materiales del despacho (para la línea "Lo filtrado": super real y teórico, sin replanteo) */
   materiales?: DespachoFiltrado["materiales"];
-  super_real?: number | null;
+  /** Fibra sin las filas de replanteo (para la línea "Lo filtrado", igual que el informe) */
+  fiber_kg_sin_replanteo?: number | null;
+  /**
+   * Super (spec 2026-12-28-super-programacion): el pedido va con super (scheduled_dispatches.con_super) y "No se le
+   * agregó" (dispatches.sin_super). undefined = la base todavía no tiene las columnas.
+   */
+  con_super?: boolean;
+  sin_super?: boolean;
 }
 
 /** Relación agua/cemento del camión: agua de la fórmula + agua extra en planta, sobre el cemento. */
@@ -136,6 +145,10 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
   const [sampleDispatch, setSampleDispatch] = useState<ScheduledDispatch | null>(null)
   const [superDispatch, setSuperDispatch] = useState<ScheduledDispatch | null>(null)
   const [superLiters, setSuperLiters] = useState("")
+  // Super (spec 2026-12-28-super-programacion): filtro, dosis sugerida de cada fórmula y si la base tiene las columnas
+  const [superFilter, setSuperFilter] = useState<FiltroSuper>("todos")
+  const [dosisSuper, setDosisSuper] = useState<Record<string, number | null>>({})
+  const [columnasSuper, setColumnasSuper] = useState(false)
   // Fibra agregada a un despacho ya cargado (se dosifica en kg por m³)
   const [fiberDispatch, setFiberDispatch] = useState<ScheduledDispatch | null>(null)
   const [fiberPerM3, setFiberPerM3] = useState("")
@@ -262,7 +275,9 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
       .from("dispatches")
       // "*" (y el pedido con "*") para que las columnas de la fase 1 (chofer_id, finalidad) vengan
       // cuando la migración está aplicada, sin romper la consulta si todavía no lo está.
-      .select("*, clients(name), construction_sites(name), formulas(name, code), mixers(license_plate, alquilado, empresa), dispatch_materials(quantity, material_id, materials(name, unit, tipo)), pedido:scheduled_dispatches!dispatches_scheduled_dispatch_id_fkey(*)")
+      // dispatch_materials con "*": trae es_replanteo (está en producción y no en las migraciones), para sacarlo de la
+      // línea "Lo filtrado" igual que el informe de consumo, sin romper la consulta si no existiera.
+      .select("*, clients(name), construction_sites(name), formulas(name, code), mixers(license_plate, alquilado, empresa), dispatch_materials(*, materials(name, unit, tipo)), pedido:scheduled_dispatches!dispatches_scheduled_dispatch_id_fkey(*)")
       // Días de Argentina (sin el -03:00 la base los toma en UTC y los despachos de 21 a 24 h caían en el día siguiente)
       .gte("dispatch_date", rangoDiasAR(dateFrom, dateTo).desde)
       .lte("dispatch_date", rangoDiasAR(dateFrom, dateTo).hasta)
@@ -289,7 +304,9 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
         agua_kg: (d.dispatch_materials || []).filter((dm: any) => dm.materials?.tipo === "agua").reduce((s: number, dm: any) => s + Number(dm.quantity || 0), 0) || null,
         cemento_kg: (d.dispatch_materials || []).filter((dm: any) => dm.materials?.tipo === "cemento").reduce((s: number, dm: any) => s + Number(dm.quantity || 0), 0) || null,
         materiales: d.dispatch_materials || null,
-        super_real: d.super_real ?? null,
+        fiber_kg_sin_replanteo: kgFibraDeMateriales((d.dispatch_materials || []).filter((dm: any) => dm.es_replanteo !== true)) || null,
+        con_super: d.pedido && "con_super" in d.pedido ? d.pedido.con_super === true : "sin_super" in d ? false : undefined,
+        sin_super: "sin_super" in d ? d.sin_super === true : undefined,
         scheduled_arrival_time: d.dispatch_date,
         scheduled_departure_time: d.dispatch_date,
         actual_departure_time: d.dispatch_date,
@@ -322,6 +339,10 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
       )
 
       setDispatches(combined)
+      // Super: ¿la base tiene las columnas? (sin la migración 202612281300 todo sigue como antes) y la dosis sugerida
+      const hayCols = (manualData || []).some((d: any) => "sin_super" in d)
+      setColumnasSuper(hayCols)
+      setDosisSuper(hayCols ? await cargarDosisSuper(supabase, combined.map((d) => d.formula_id)) : {})
     }
     setLoading(false)
   }
@@ -350,6 +371,7 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
         .some((field) => String(field).toLowerCase().includes(term))
     const matchesStatus = statusFilter === "all" || d.status === statusFilter
     const matchesTipo = tipoFilter === "all" || (tipoFilter === "sin" ? !d.remito_tipo && !d.is_test_dispatch : d.remito_tipo === tipoFilter)
+    const matchesSuper = !columnasSuper || pasaFiltroSuper(superFilter, { conSuper: d.con_super, litros: d.superplasticizer_liters, sinSuper: d.sin_super })
     
     // Column filters (arrays)
     const matchesRemito = columnFilters.remito.length === 0 || columnFilters.remito.includes(d.remito || "-")
@@ -360,13 +382,22 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
     const matchesResponsable = columnFilters.responsable.length === 0 || columnFilters.responsable.includes(d.created_by || "-")
     const matchesChofer = columnFilters.chofer.length === 0 || columnFilters.chofer.includes(nombreChofer(d.chofer_id))
     
-    return matchesSearch && matchesStatus && matchesTipo && matchesRemito && matchesCliente && matchesObra && matchesFormula && matchesCamion && matchesChofer && matchesResponsable
+    return matchesSearch && matchesStatus && matchesTipo && matchesSuper && matchesRemito && matchesCliente && matchesObra && matchesFormula && matchesCamion && matchesChofer && matchesResponsable
   })
 
   // Línea "Lo filtrado" (spec 2026-12-28-consumo-aditivos): sigue a los filtros; sin pruebas ni por árido
   const sumaFiltrada = sumarFiltrado(
-    filteredDispatches.map((d) => ({ quantity_m3: d.quantity_m3, is_test_dispatch: d.is_test_dispatch, fecha: d.scheduled_arrival_time, fiber_kg: d.fiber_kg, super_real: d.super_real, materiales: d.materiales })),
+    filteredDispatches.map((d) => ({ quantity_m3: d.quantity_m3, is_test_dispatch: d.is_test_dispatch, fecha: d.scheduled_arrival_time, fiber_kg: d.fiber_kg_sin_replanteo, materiales: d.materiales })),
   )
+  // Supabase devuelve como mucho 1.000 filas por consulta: con 1.000 o más, la lista (y la línea) puede estar cortada
+  const listaCortada = dispatches.length >= 1000
+
+  /** Super del camión: estado, litros sugeridos (dosis de la fórmula × m³) y litros cargados */
+  const superDe = (d: ScheduledDispatch) => {
+    const dosis = d.formula_id ? dosisSuper[d.formula_id] ?? null : null
+    const sugerido = sugeridoL(dosis, d.quantity_m3)
+    return { estado: estadoSuper({ conSuper: d.con_super, litros: d.superplasticizer_liters, sinSuper: d.sin_super }), dosis, sugerido, litros: Number(d.superplasticizer_liters) || 0 }
+  }
 
   // Calculate metrics
   const totalDispatches = dispatches.length
@@ -401,7 +432,9 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
   function openSuperDialog(dispatch: ScheduledDispatch) {
     setMotivo("")
     setSuperDispatch(dispatch)
-    setSuperLiters(dispatch.superplasticizer_liters ? String(dispatch.superplasticizer_liters) : "")
+    // Sin nada cargado: viene con el sugerido (si el pedido va con super y la fórmula tiene dosis), editable
+    const sug = dispatch.con_super ? superDe(dispatch).sugerido : null
+    setSuperLiters(dispatch.superplasticizer_liters ? String(dispatch.superplasticizer_liters) : sug ? String(sug) : "")
   }
 
   /**
@@ -462,14 +495,16 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
   async function handleSaveSuperplasticizer() {
     if (!superDispatch || !puede("historial", "editar")) return
     if (!motivoValido(motivo)) {
-      toast({ title: "Falta el motivo", description: "Escribí por qué se registra o corrige el superfluidificante.", variant: "destructive" })
+      toast({ title: "Falta el motivo", description: "Escribí por qué se registra o corrige el super.", variant: "destructive" })
       return
     }
-    const liters = Number.parseFloat(superLiters)
-    if (Number.isNaN(liters) || liters < 0) {
-      toast({ title: "Cantidad inválida", description: "Ingresá los litros agregados en obra", variant: "destructive" })
+    // Topes (D5): más de 3 L/m³ frena; lo que se aparta del sugerido solo avisa (en el diálogo)
+    const revision = validarLitros(superLiters, superDispatch.quantity_m3, superDispatch.con_super ? superDe(superDispatch).sugerido : null)
+    if (revision.frena) {
+      toast({ title: "Revisá los litros", description: revision.frena, variant: "destructive" })
       return
     }
+    const liters = leerLitros(superLiters)
     setSaving(true)
     const supabase = createClient()
     try {
@@ -484,10 +519,15 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
         p_motivo: motivo.trim(), // fase 0c-1 (la base lo deja en Actividad)
       })
       if (error) throw new Error(error.message)
+      // Estaba marcado "No se le agregó" y ahora se cargaron litros: se saca la marca
+      if (superDispatch.sin_super === true && liters > 0) {
+        const { error: e2 } = await supabase.from("dispatches").update({ sin_super: false } as any).eq("id", superDispatch.id)
+        if (e2) toast({ title: "Ojo", description: "Se guardaron los litros, pero quedó la marca «No se le agregó». Avisale a Bautista.", variant: "destructive" })
+      }
 
       toast({
         title: "Registrado",
-        description: liters > 0 ? `${liters} lts de superfluidificante en obra` : "Se quitó el registro de superfluidificante",
+        description: liters > 0 ? `${textoLitros(liters)} L de super agregados en obra` : "Se quitó el registro del super",
       })
       setSuperDispatch(null)
       loadData()
@@ -497,6 +537,50 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
         description: err instanceof Error ? err.message : "No se pudo registrar",
         variant: "destructive",
       })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  /**
+   * "No se le agregó" (spec 2026-12-28-super-programacion 2.4): si tenía litros, los saca (devuelve el stock) y marca el
+   * camión con dispatches.sin_super, con Actividad y el motivo. Así deja de figurar "Falta cargar el super".
+   */
+  async function handleSinSuper() {
+    if (!superDispatch || !puede("historial", "editar") || !columnasSuper) return
+    if (!motivoValido(motivo)) {
+      toast({ title: "Falta el motivo", description: "Escribí por qué no se le agregó super.", variant: "destructive" })
+      return
+    }
+    setSaving(true)
+    const supabase = createClient()
+    try {
+      if ((Number(superDispatch.superplasticizer_liters) || 0) > 0) {
+        const { error } = await supabase.rpc("ajustar_material_despacho", {
+          p_dispatch_id: superDispatch.id,
+          p_material: "superfluidificante",
+          p_cantidad: 0,
+          p_usuario: currentUserName(),
+          p_nota: `Super: no se le agregó — remito ${superDispatch.remito || "s/n"} · ${motivo.trim()}`,
+          p_motivo: motivo.trim(),
+        })
+        if (error) throw new Error(error.message)
+      }
+      const { error: e2 } = await supabase.from("dispatches").update({ sin_super: true } as any).eq("id", superDispatch.id)
+      if (e2) throw new Error(e2.message)
+      logActivity({
+        action: "editar",
+        entity: "despacho",
+        entityId: superDispatch.id,
+        reference: superDispatch.remito || null,
+        plantId: superDispatch.plant_id || null,
+        details: { Super: "no se le agregó", Motivo: motivo.trim() },
+      })
+      toast({ title: "Listo", description: "Quedó «Sin super» en este camión." })
+      setSuperDispatch(null)
+      loadData()
+    } catch (err) {
+      toast({ title: "Error", description: err instanceof Error ? err.message : "No se pudo marcar", variant: "destructive" })
     } finally {
       setSaving(false)
     }
@@ -524,7 +608,8 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
       "Agua extra (L)": d.extra_water_liters ?? "",
       "A/C": relacionAC(d) ? Number(relacionAC(d)!.real.toFixed(2)) : "",
       "A/C fórmula": relacionAC(d) ? Number(relacionAC(d)!.formula.toFixed(2)) : "",
-      "Superfluidificante (L)": d.superplasticizer_liters ?? "",
+      // Super (spec 2026-12-28-super-programacion): va con super, sugerido y cargado (vacío si falta; 0 si no se le agregó)
+      ...columnasExcelSuper({ conSuper: d.con_super, litros: d.superplasticizer_liters, sinSuper: d.sin_super, sugerido: superDe(d).sugerido }),
       "Fibra (kg)": d.fiber_kg ?? "",
       Origen: d.source === "manual" ? "Despacho" : "Programado",
       Observaciones: d.observations || "",
@@ -908,6 +993,19 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
           </SelectContent>
         </Select>
 
+        {columnasSuper && (
+          <Select value={superFilter} onValueChange={(v) => setSuperFilter(v as FiltroSuper)}>
+            <SelectTrigger className="w-[170px]">
+              <SelectValue placeholder="Super" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="todos">Super: todos</SelectItem>
+              <SelectItem value="con">Con super</SelectItem>
+              <SelectItem value="falta">Falta cargar</SelectItem>
+            </SelectContent>
+          </Select>
+        )}
+
         <Button variant="outline" onClick={exportToExcel} disabled={filteredDispatches.length === 0} className="gap-2">
           <Download className="h-4 w-4" />
           Exportar a Excel
@@ -1024,12 +1122,13 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
           </div>
           <p className="mt-2 text-xs text-muted-foreground">
             {textoFiltrado(sumaFiltrada)}
-            {sumaFiltrada.pruebas > 0 && ` · sin contar ${sumaFiltrada.pruebas} de prueba o por árido`}
+            {sumaFiltrada.pruebas + sumaFiltrada.sinM3 > 0 && ` · sin contar ${sumaFiltrada.pruebas + sumaFiltrada.sinM3} de prueba, por árido o de 0 m³`}
             {sumaFiltrada.superTeoricoL > 0 && (
               <span className="cursor-help" title={MSJ_CONSUMO.teorico}>
                 {" "}· 33S teórico de la fórmula (aparte): {nfConsumo(sumaFiltrada.superTeoricoL, 1)} L (?)
               </span>
             )}
+            {listaCortada && <span className="font-medium text-amber-700"> (hay más de 1.000 despachos: acortá las fechas)</span>}
           </p>
         </CardHeader>
         <CardContent>
@@ -1094,12 +1193,32 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
                             {dispatch.remito_tipo ? (
                               <span title={dispatch.remito_tipo === "R" ? "Con factura" : "Sin factura"} className={dispatch.remito_tipo === "R" ? "rounded px-1 text-[10px] font-extrabold bg-green-100 text-green-800" : "rounded px-1 text-[10px] font-extrabold bg-amber-100 text-amber-800"}>{dispatch.remito_tipo}</span>
                             ) : !dispatch.is_test_dispatch && <span className="text-muted-foreground text-[10px] font-sans font-normal">sin tipo</span>}
-                            {!!dispatch.superplasticizer_liters && (
+                            {!columnasSuper && !!dispatch.superplasticizer_liters && (
                               <Beaker
                                 className="h-3.5 w-3.5 text-purple-600 shrink-0"
                                 aria-label={`Superfluidificante en obra: ${dispatch.superplasticizer_liters} lts`}
                               />
                             )}
+                            {columnasSuper && (() => {
+                              // Super (spec 2026-12-28-super-programacion 2.4): cargado / falta cargar / sin super
+                              const sp = superDe(dispatch)
+                              const abrir = dispatch.source === "manual" && puede("historial", "editar") ? () => openSuperDialog(dispatch) : undefined
+                              const cls = "shrink-0 rounded px-1 font-sans text-[10px] font-medium leading-4"
+                              if (sp.estado === "cargado")
+                                return (
+                                  <button type="button" disabled={!abrir} onClick={abrir} className={cn(cls, "bg-purple-50 text-purple-800")} title="Super agregado en obra">
+                                    Super {textoLitros(sp.litros)} L{dispatch.con_super && sp.sugerido ? <span className="font-normal text-purple-600"> (sug. {textoLitros(sp.sugerido)})</span> : null}
+                                  </button>
+                                )
+                              if (sp.estado === "falta")
+                                return (
+                                  <button type="button" disabled={!abrir} onClick={abrir} className={cn(cls, "bg-amber-100 text-amber-800")} title="El pedido va con super: cargá cuánto se agregó en obra">
+                                    {MSJ_SUPER.falta}
+                                  </button>
+                                )
+                              if (sp.estado === "sin_super") return <span className={cn(cls, "bg-muted text-muted-foreground")}>{MSJ_SUPER.sinSuper}</span>
+                              return null
+                            })()}
                             {!!dispatch.fiber_kg && (
                               <Sparkles
                                 className="h-3.5 w-3.5 text-violet-600 shrink-0"
@@ -1171,7 +1290,7 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
                               {dispatch.source === "manual" && puede("historial", "editar") && (
                                 <DropdownMenuItem onClick={() => openSuperDialog(dispatch)}>
                                   <Beaker className="h-4 w-4 mr-2" />
-                                  Superfluidificante en obra
+                                  Super agregado en obra
                                 </DropdownMenuItem>
                               )}
                               {dispatch.source === "manual" && puede("historial", "editar") && (
@@ -1377,46 +1496,78 @@ export function DispatchHistory({ plants }: { plants: Plant[] }) {
         </DialogContent>
       </Dialog>
 
-      {/* Superfluidificante agregado en obra (se registra cuando vuelve el camión) */}
+      {/* Super agregado en obra (se registra cuando vuelve el camión; spec 2026-12-28-super-programacion 2.4) */}
       <Dialog open={!!superDispatch} onOpenChange={(open) => !open && setSuperDispatch(null)}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
+            <DialogTitle className="flex items-center gap-2 text-base">
               <Beaker className="h-5 w-5" />
-              Superfluidificante agregado en obra
+              {MSJ_SUPER.tituloDialogo} · remito {superDispatch?.remito || "s/n"}
             </DialogTitle>
           </DialogHeader>
-          {superDispatch && (
-            <div className="space-y-4 py-4">
-              <div className="p-3 rounded-lg bg-muted/50 space-y-1 text-sm">
-                <p><span className="text-muted-foreground">Remito:</span> <span className="font-medium">{superDispatch.remito || "-"}</span></p>
-                <p><span className="text-muted-foreground">Cliente:</span> <span className="font-medium">{superDispatch.clients?.name || "-"}</span></p>
-                <p><span className="text-muted-foreground">Obra:</span> <span className="font-medium">{superDispatch.construction_sites?.name || "-"}</span></p>
-                <p><span className="text-muted-foreground">Cantidad:</span> <span className="font-medium">{superDispatch.quantity_m3} m3</span></p>
+          {superDispatch && (() => {
+            const sp = superDe(superDispatch)
+            const m3 = Number(superDispatch.quantity_m3) || 0
+            const l = leerLitros(superLiters)
+            const revision = validarLitros(superLiters, m3, superDispatch.con_super ? sp.sugerido : null)
+            const sugTexto = textoSugeridoCamion(sp.dosis, m3)
+            return (
+              <div className="space-y-3 py-1 text-sm">
+                <div className="rounded-lg bg-muted/50 px-3 py-2">
+                  <p>{superDispatch.clients?.name || "-"} · {superDispatch.construction_sites?.name || "-"} · {superDispatch.quantity_m3} m³ · {superDispatch.formulas?.code || "-"}</p>
+                  {superDispatch.con_super && (
+                    <p className="mt-0.5 text-muted-foreground">El pedido va con super. {sugTexto ? sugTexto.replace(/^sugerido/, "Sugerido:") : "La fórmula no tiene super sugerido."}</p>
+                  )}
+                  {superDispatch.sin_super && <p className="mt-0.5 text-muted-foreground">Marcado: no se le agregó.</p>}
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="litros-super">Litros agregados en obra</Label>
+                  <div className="flex items-center gap-2">
+                    <Input
+                      id="litros-super"
+                      type="number"
+                      step="0.1"
+                      min="0"
+                      autoFocus
+                      placeholder="0"
+                      className="w-28"
+                      value={superLiters}
+                      onChange={(e) => setSuperLiters(e.target.value)}
+                    />
+                    {Number.isFinite(l) && l > 0 && (
+                      <span className="text-xs text-muted-foreground">
+                        ≈ {textoLitros(l * 1.18)} kg{m3 > 0 ? ` · ${(l / m3).toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} L/m³` : ""}
+                      </span>
+                    )}
+                  </div>
+                  {revision.frena ? (
+                    <p className="text-xs font-medium text-destructive">{revision.frena}</p>
+                  ) : revision.aviso ? (
+                    <p className="text-xs font-medium text-amber-700">{revision.aviso}</p>
+                  ) : null}
+                  <p className="text-xs text-muted-foreground">
+                    Se descuenta del stock de &quot;Superfluidificante (obra)&quot;. En 0 se quita el registro.
+                  </p>
+                </div>
+                <CampoMotivo value={motivo} onChange={setMotivo} id="motivo-super" ejemplo="Ej: el chofer avisó que agregaron 5 litros" />
               </div>
-              <div className="space-y-2">
-                <Label>Litros agregados en obra</Label>
-                <Input
-                  type="number"
-                  step="0.1"
-                  min="0"
-                  autoFocus
-                  placeholder="0"
-                  value={superLiters}
-                  onChange={(e) => setSuperLiters(e.target.value)}
-                />
-                <p className="text-xs text-muted-foreground">
-                  Se descuenta del stock de &quot;Superfluidificante (obra)&quot;. Dejalo en 0 para quitar el registro.
-                </p>
-              </div>
-              <CampoMotivo value={motivo} onChange={setMotivo} id="motivo-super" ejemplo="Ej: el chofer avisó que agregaron 5 litros en obra" />
+            )
+          })()}
+          <DialogFooter className="gap-2 sm:justify-between">
+            {superDispatch && columnasSuper && (superDispatch.con_super || superDe(superDispatch).litros > 0) && !(superDispatch.sin_super && superDe(superDispatch).litros === 0) ? (
+              <Button variant="outline" disabled={saving || !motivoValido(motivo)} onClick={handleSinSuper} title="Este camión no llevó super: deja de figurar «Falta cargar»">
+                {MSJ_SUPER.noSeAgrego}
+              </Button>
+            ) : <span />}
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={() => setSuperDispatch(null)}>Cancelar</Button>
+              <Button
+                disabled={saving || !motivoValido(motivo) || (!!superDispatch && !!validarLitros(superLiters, superDispatch.quantity_m3, superDispatch.con_super ? superDe(superDispatch).sugerido : null).frena)}
+                onClick={handleSaveSuperplasticizer}
+              >
+                {saving ? "Guardando..." : "Guardar"}
+              </Button>
             </div>
-          )}
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setSuperDispatch(null)}>Cancelar</Button>
-            <Button disabled={saving || !motivoValido(motivo)} onClick={handleSaveSuperplasticizer}>
-              {saving ? "Guardando..." : "Guardar"}
-            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -10,6 +10,8 @@ export type PedidoT = PedidoDia & {
   observations?: string | null
   is_urgent?: boolean
   fiber_kg_per_m3?: number | null
+  /** Va con super (se agrega en obra; spec 2026-12-28-super-programacion). No existe hasta aplicar la migración 202612281300 */
+  con_super?: boolean | null
   finalidad?: string | null
   bomba_la_pone?: "rebucret" | "cliente" | null
   bomba_empresa_id?: string | null

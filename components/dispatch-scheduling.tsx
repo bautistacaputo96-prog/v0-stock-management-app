@@ -61,6 +61,9 @@ import { FILTRO_NO_PENDIENTES, rangoPendientesAnteriores } from "@/lib/zomatik/n
 import { puedeGenerarNpSinProgramar, puedeVincularDesdePedido, puedeVincularOtraPlanta } from "@/lib/permisos"
 import { normalizarLocalidad } from "@/lib/geo-direccion"
 import { BOLSITA_FIBRA_KG, errorFibraKgM3, fibraKgM3, kgDeFibra, textoBolsitas, textoKg } from "@/lib/fibra"
+import { MSJ_SUPER, faltaColumnaSuper, sinColumnaSuper, textoSugeridoPedido } from "@/lib/super"
+import { cargarDosisSuper } from "@/lib/super-cliente"
+import { Checkbox } from "@/components/ui/checkbox"
 import { FIBRA_AVISO_ULTIMOS, avisoPedidoSinFibra, type AvisoSinFibra } from "@/lib/fibra-aviso"
 import {
   HABITUAL_LEER, avisoHabitual, avisoObraHabitual, precargaPedido, textoPrecarga, ultimoPedido, valorHabitual,
@@ -100,6 +103,8 @@ type ScheduledDispatch = {
   dispatched_m3?: number | null;
   // Fase 3 (nulos hasta aplicar la migración): tipo de remito y suspendido
   remito_tipo?: "R" | "X" | null; suspendido_at?: string | null; suspendido_motivo_tipo?: string | null;
+  // Super (spec 2026-12-28-super-programacion; no existe hasta aplicar la migración 202612281300)
+  con_super?: boolean | null;
   clients?: Client; construction_sites?: ConstructionSite; formulas?: Formula; mixers?: Mixer;
 }
 
@@ -302,6 +307,18 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     })
     return () => { vivo = false }
   }, [])
+  // ¿La base tiene scheduled_dispatches.con_super (migración 202612281300)? Mismo patrón que el bombeo: sin la columna
+  // la casilla no aparece y, si al guardar falta, se guarda sin ella
+  const [columnaSuper, setColumnaSuper] = useState<boolean | null>(null)
+  useEffect(() => {
+    let vivo = true
+    createClient().from("scheduled_dispatches").select("con_super").limit(1).then(({ error }: { error: { code?: string; message?: string } | null }) => {
+      if (vivo) setColumnaSuper(!(error && (error.code === "42703" || /con_super/.test(error.message || ""))))
+    })
+    return () => { vivo = false }
+  }, [])
+  // Dosis de super sugerida (L/m³) de cada fórmula: solo informativa (no se descuenta)
+  const [dosisSuper, setDosisSuper] = useState<Record<string, number | null>>({})
   const [cuitPrompt, setCuitPrompt] = useState("")
   const { toast } = useToast()
   // Fase 0c-1: permisos. Ajustar un pedido = programacion.editar, o cargar y que el pedido sea propio
@@ -490,6 +507,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     descarga_min: "",
     // Fase 3: "" = según obra o cliente
     remito_tipo: "" as "" | "R" | "X",
+    // Super (spec 2026-12-28-super-programacion): va con super (se agrega en obra)
+    con_super: false,
   })
   // La NP con saldo elegida en el pedido (solo con la llave del bombeo y bomba de Rebucret): su libre, para «Va a la NP
   // adicional» (sus propias reservas, al editar, no cuentan)
@@ -568,6 +587,8 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
     setClients(clientsRes.data || [])
     setMixers(mixersRes.data || [])
     setFormulas(formulasRes.data || [])
+    // Dosis de super sugerida: aparte (la consulta de fórmulas no cambia); sin la columna, {} y no se muestra nada
+    cargarDosisSuper(supabase, ((formulasRes.data || []) as Formula[]).map((f) => f.id)).then(setDosisSuper)
     setEmpresasBombeo(empresasRes)
     setLoading(false)
     // Fase 2: viajes de la semana y tiempos de cada planta (solo con el interruptor)
@@ -843,6 +864,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       viaje_min: "",
       descarga_min: "",
       remito_tipo: "",
+      con_super: false,
       ...precarga,
     })
     setViajeTocado(false)
@@ -906,6 +928,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       viaje_min: dispatch.viaje_min != null ? String(dispatch.viaje_min) : "",
       descarga_min: dispatch.descarga_min != null ? String(dispatch.descarga_min) : "",
       remito_tipo: dispatch.remito_tipo || "",
+      con_super: dispatch.con_super === true,
     })
     // Si el pedido ya tenía un viaje cargado, la ruta no lo pisa
     setViajeTocado(dispatch.viaje_min != null)
@@ -1126,6 +1149,9 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
       // Fase 3: tipo de remito del pedido. Solo se manda si cambió (así anda igual si la migración no está aplicada)
       const remitoTipo = form.remito_tipo || selectedSite?.remito_tipo || selectedClient?.remito_tipo || null
       const datosFase3 = (editingDispatch ? (editingDispatch.remito_tipo || null) !== remitoTipo : remitoTipo != null) ? { remito_tipo: remitoTipo } : {}
+      // Super: solo si la base tiene la columna y cambió (alta: solo si va con super). Así, sin la migración, nada cambia
+      const hayColSuper = columnaSuper !== false && (!editingDispatch || "con_super" in editingDispatch)
+      const datosSuper = hayColSuper && (editingDispatch ? (editingDispatch.con_super === true) !== form.con_super : form.con_super) ? { con_super: form.con_super } : {}
       let pedidoId: string | null = editingDispatch?.id || null
       // Aviso de remito aceptado con motivo: va en la misma entrada de Actividad del alta o la edición
       const avisoRemitoActividad = remitoAceptado.current || habitualAceptado.current
@@ -1160,11 +1186,16 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
           ...datosBombeo,
           ...datosFase2,
           ...datosFase3,
+          ...datosSuper,
         }
-        let { error } = await supabase.from("scheduled_dispatches").update(cambiosPedido as any).eq("id", editingDispatch.id)
-        if (error && faltanColumnasBombeo(error)) {
-          setColumnasBombeo(false)
-          ;({ error } = await supabase.from("scheduled_dispatches").update(sinColumnasBombeo(cambiosPedido) as any).eq("id", editingDispatch.id))
+        // Sin las columnas del bombeo o del super (migraciones sin aplicar): se vuelve a guardar sin ellas
+        let filaUpd: Record<string, unknown> = cambiosPedido
+        let { error } = await supabase.from("scheduled_dispatches").update(filaUpd as any).eq("id", editingDispatch.id)
+        for (let i = 0; i < 2 && error; i++) {
+          if (faltanColumnasBombeo(error)) { setColumnasBombeo(false); filaUpd = sinColumnasBombeo(filaUpd) }
+          else if (faltaColumnaSuper(error)) { setColumnaSuper(false); filaUpd = sinColumnaSuper(filaUpd) }
+          else break
+          ;({ error } = await supabase.from("scheduled_dispatches").update(filaUpd as any).eq("id", editingDispatch.id))
         }
         if (error) {
           toast({ title: "Error", description: "No se pudo actualizar", variant: "destructive" })
@@ -1189,6 +1220,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
             llegada: hora(editingDispatch.scheduled_arrival_time), descarga: editingDispatch.metodo_descarga || "", fibra: editingDispatch.fiber_kg_per_m3 ?? "",
             urgente: editingDispatch.is_urgent, observaciones: editingDispatch.observations || "", finalidad: editingDispatch.finalidad || "",
             remito: textoRemitoTipo(editingDispatch.remito_tipo || null), bomba: hayColumnasBombeo ? textoBombeo(editingDispatch) : "",
+            super: hayColSuper ? (editingDispatch.con_super ? "Sí" : "No") : "",
           },
           despues: {
             planta: plantNameById[plantToUse] || "-", cliente: nombreCli(form.client_id), obra: nombreObra(form.construction_site_id),
@@ -1196,11 +1228,12 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
             llegada: hora(arrivalTime), descarga: form.metodo_descarga, fibra: form.fiber_kg_per_m3 ? parseFloat(form.fiber_kg_per_m3) : "",
             urgente: form.is_urgent, observaciones: form.observations || "", finalidad: form.finalidad || "",
             remito: textoRemitoTipo(remitoTipo), bomba: textoBombaForm,
+            super: hayColSuper ? (form.con_super ? "Sí" : "No") : "",
           },
           etiquetas: {
             planta: "Planta", cliente: "Cliente", obra: "Obra", formula: "Fórmula", camion: "Camión", m3: "m³", llegada: "Llegada",
             descarga: "Descarga", fibra: "Fibra (kg/m³)", urgente: "Urgente", observaciones: "Observaciones", finalidad: "Finalidad",
-            remito: "Remito", bomba: "Bomba",
+            remito: "Remito", bomba: "Bomba", super: "Super",
           },
           motivo: motivo.trim(),
           extra: avisoRemitoActividad,
@@ -1231,12 +1264,17 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
           ...datosBombeo,
           ...datosFase2,
           ...datosFase3,
+          ...datosSuper,
         }
-        // Se pide el id para Actividad (fase 0c-1) y para armar los viajes (fase 2)
-        let { data: creado, error } = await supabase.from("scheduled_dispatches").insert(fila as any).select("id").single()
-        if (error && faltanColumnasBombeo(error)) {
-          setColumnasBombeo(false)
-          ;({ data: creado, error } = await supabase.from("scheduled_dispatches").insert(sinColumnasBombeo(fila) as any).select("id").single())
+        // Se pide el id para Actividad (fase 0c-1) y para armar los viajes (fase 2). Sin las columnas del bombeo o del
+        // super (migraciones sin aplicar): se vuelve a guardar sin ellas
+        let filaIns: Record<string, unknown> = fila
+        let { data: creado, error } = await supabase.from("scheduled_dispatches").insert(filaIns as any).select("id").single()
+        for (let i = 0; i < 2 && error; i++) {
+          if (faltanColumnasBombeo(error)) { setColumnasBombeo(false); filaIns = sinColumnasBombeo(filaIns) }
+          else if (faltaColumnaSuper(error)) { setColumnaSuper(false); filaIns = sinColumnaSuper(filaIns) }
+          else break
+          ;({ data: creado, error } = await supabase.from("scheduled_dispatches").insert(filaIns as any).select("id").single())
         }
         pedidoId = (creado as any)?.id || null
         if (error) {
@@ -1261,6 +1299,7 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
             ...(remitoTipo ? { Remito: textoRemitoTipo(remitoTipo) } : {}),
             ...(avisoRemitoActividad || {}),
             ...(textoBombaForm ? { Bomba: textoBombaForm } : {}),
+            ...("con_super" in filaIns ? { Super: form.con_super ? "Sí" : "No" } : {}),
           },
         })
       }
@@ -2562,6 +2601,24 @@ export function DispatchScheduling({ plants }: { plants: Plant[] }) {
                         {textoBolsitas(kgM3)} por m³{m3 > 0 && <> · pedido: <span className="font-semibold text-foreground">{textoKg(kg)} kg = {textoBolsitas(kg)}</span> ({textoKg(kgM3)} kg/m³ × {m3.toLocaleString("es-AR")} m³)</>}
                       </p>
                     ) : null}
+                  </div>
+                )
+              })()}
+              {/* Super (spec 2026-12-28-super-programacion 2.2): va con super y lo sugerido por la fórmula (solo informativo:
+                  no se descuenta; lo agregado de verdad se carga en el Historial). Sin la columna en la base, no aparece */}
+              {columnaSuper !== false && (!editingDispatch || "con_super" in editingDispatch) && (() => {
+                const dosis = form.formula_id ? dosisSuper[form.formula_id] ?? null : null
+                const sug = textoSugeridoPedido(dosis, parseFloat(form.quantity_m3) || 0, parseFloat(form.m3_por_viaje) || 8)
+                return (
+                  <div className="space-y-0.5">
+                    <label className="flex w-fit cursor-pointer items-center gap-2 text-sm">
+                      <Checkbox checked={form.con_super} disabled={soloLectura} onCheckedChange={(v) => setForm({ ...form, con_super: v === true })} />
+                      {MSJ_SUPER.casilla}
+                      <span className="cursor-help rounded-full border px-1.5 text-[11px] font-normal text-muted-foreground" title={MSJ_SUPER.ayudaCasilla}>?</span>
+                    </label>
+                    {form.con_super && form.formula_id && (
+                      <p className="pl-6 text-[12px] text-muted-foreground">{sug || MSJ_SUPER.sinDosis(selectedFormula?.code)}</p>
+                    )}
                   </div>
                 )
               })()}

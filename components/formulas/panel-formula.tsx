@@ -20,6 +20,7 @@ import { usePermisos } from "@/lib/current-user"
 import { puedeVincularFormula, puedeVincularOtraPlanta } from "@/lib/permisos"
 import { otraPlantaDelArticulo } from "@/lib/zomatik/vinculos"
 import { VincularCartel } from "@/components/zomatik/vincular-cartel"
+import { MSJ_SUPER, textoDosis } from "@/lib/super"
 import {
   celda, codigoEnPlanta, existeEnPlanta, leerCodigo, materialesEnPlanta, ordenarMateriales,
   type FormulaTabla, type RecetaContraFormula,
@@ -30,6 +31,8 @@ export type FormulaPanel = FormulaTabla & {
   useful_life_minutes?: number | null
   zomatik_articulo_codigo?: number | null
   zomatik_articulo_nombre?: string | null
+  /** Super sugerido L/m³ (spec 2026-12-28-super-programacion); no viene sin la migración 202612281300 */
+  super_sugerido_m3?: number | string | null
 }
 
 type Planta = { id: string; name: string }
@@ -95,6 +98,13 @@ export function PanelFormula({
 
       <div className="space-y-3 px-3 py-2">
         {formula.description && <p className="text-muted-foreground">{formula.description}</p>}
+        {"super_sugerido_m3" in formula && (
+          <p title={MSJ_SUPER.ayudaFormula} className="cursor-help">
+            Super sugerido:{" "}
+            {Number(formula.super_sugerido_m3) > 0 ? <span className="font-medium">{textoDosis(Number(formula.super_sugerido_m3))} L/m³</span> : <span className="text-muted-foreground">sin dosis</span>}
+            <span className="text-muted-foreground"> (?)</span>
+          </p>
+        )}
         <p className="text-muted-foreground">
           {editado ? <>Última edición {editado}{formula.updated_by ? ` por ${formula.updated_by.split("@")[0]}` : ""}</> : "Sin ediciones registradas"}
           {" · "}{usos} despacho{usos === 1 ? "" : "s"} en 90 días

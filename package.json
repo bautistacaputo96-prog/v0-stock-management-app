@@ -35,7 +35,8 @@
     "test:crons": "node --experimental-strip-types --no-warnings --import ./lib/__tests__/alias.mjs --test lib/__tests__/crons.test.mjs",
     "test:pantallas": "TZ=America/Argentina/Buenos_Aires node --experimental-strip-types --no-warnings --test lib/__tests__/pantallas.test.mjs",
     "test:seguridad": "node --experimental-strip-types --no-warnings --test lib/__tests__/seguridad.test.mjs",
-    "test:consumo": "node --experimental-strip-types --no-warnings --import ./lib/__tests__/alias.mjs --test lib/__tests__/consumo.test.mjs"
+    "test:consumo": "node --experimental-strip-types --no-warnings --import ./lib/__tests__/alias.mjs --test lib/__tests__/consumo.test.mjs",
+    "test:super": "node --experimental-strip-types --no-warnings --import ./lib/__tests__/alias.mjs --test lib/__tests__/super.test.mjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.10.0",

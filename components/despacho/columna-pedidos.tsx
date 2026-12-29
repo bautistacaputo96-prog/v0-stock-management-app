@@ -11,6 +11,7 @@ import { estadoPedido, faltaDe, hhmm, m3txt, textoMotivo, TIPO_TEXTO, type Puntu
 import { textoBomba, type EmpresaBombeo } from "@/lib/maestros"
 import { cn } from "@/lib/utils"
 import { textoBolsitas } from "@/lib/fibra"
+import { MSJ_SUPER, sugeridoL, textoDosis, textoLitros } from "@/lib/super"
 import { Buscador, coincide } from "./buscador"
 import type { PedidoT, TipoResuelto, ViajeT } from "./tipos"
 import { NpChip } from "@/components/zomatik/np-chip"
@@ -47,7 +48,7 @@ function numerosRemito(rs: { remito_numero: string | null }[] | undefined): stri
 
 export function ColumnaPedidos({
   pedidos, viajesPorPedido, totalPorPedido, tipos, empresas, puntualidad, permisos, numeroPedido, npPorPedido = {}, remitosPorPedido = {}, onRemitir, ajustesPorPedido = {}, onSinAjustar,
-  serviciosPorPedido = {}, serviciosActivo = {}, onRemitirBombeo,
+  serviciosPorPedido = {}, serviciosActivo = {}, onRemitirBombeo, dosisSuper = {}, onSuper,
   onConfirmar, onGerenciador, onEditarTotal, onVerEntregas, onSuspender, onReabrir, onFinalizar, onCancelar,
 }: {
   pedidos: PedidoT[]
@@ -72,6 +73,9 @@ export function ColumnaPedidos({
   serviciosPorPedido?: Record<string, ServicioEstado[]>
   serviciosActivo?: Record<string, boolean>
   onRemitirBombeo?: (p: PedidoT) => void
+  /** Super (spec 2026-12-28-super-programacion): dosis sugerida de cada fórmula (L/m³) y "Marcar/Quitar: va con super" */
+  dosisSuper?: Record<string, number | null>
+  onSuper?: (p: PedidoT) => void
   onConfirmar: (p: PedidoT) => void
   onGerenciador: (p: PedidoT) => void
   onEditarTotal: (p: PedidoT) => void
@@ -137,6 +141,10 @@ export function ColumnaPedidos({
               )}
               {ajusta && act && <DropdownMenuItem className="min-h-[32px]" onClick={() => onGerenciador(p)}>🚚 Viajes (gerenciador)</DropdownMenuItem>}
               {ajusta && act && <DropdownMenuItem className="min-h-[32px]" onClick={() => onEditarTotal(p)}>✏️ Editar total</DropdownMenuItem>}
+              {/* Super: solo con la columna en la base (el pedido viene con "*") y el mismo permiso que "Editar total" */}
+              {ajusta && (act || susp) && onSuper && "con_super" in p && (
+                <DropdownMenuItem className="min-h-[32px]" onClick={() => onSuper(p)}>🧪 {p.con_super ? MSJ_SUPER.quitar : MSJ_SUPER.marcar}</DropdownMenuItem>
+              )}
               <DropdownMenuItem className="min-h-[32px]" onClick={() => onVerEntregas(p)}>📋 Ver entregas</DropdownMenuItem>
               {permisos.despachar && act && <><DropdownMenuSeparator /><DropdownMenuItem className="min-h-[32px]" onClick={() => onSuspender(p)}>⏸ Suspender (lluvia, obra…)</DropdownMenuItem></>}
               {permisos.despachar && susp && <><DropdownMenuSeparator /><DropdownMenuItem className="min-h-[32px]" onClick={() => onReabrir(p)}>▶ Reabrir</DropdownMenuItem></>}
@@ -186,6 +194,11 @@ export function ColumnaPedidos({
           <div className="space-y-0.5 border-t px-2 py-1 text-[11px] leading-snug text-muted-foreground">
             <div className="text-foreground">{p.construction_sites?.name}{p.construction_sites?.address ? ` · ${p.construction_sites.address}` : ""}</div>
             <div><span className="text-foreground">{p.formulas?.code}</span>{p.finalidad ? ` · ${p.finalidad}` : ""} · llegada {hhmm(p.scheduled_arrival_time)} · {bomba || "Directo"}{Number(p.fiber_kg_per_m3) > 0 ? ` · Fibra ${m3txt(p.fiber_kg_per_m3)} kg/m³ (${textoBolsitas(Number(p.fiber_kg_per_m3))} por m³)` : ""}</div>
+            {p.con_super && (() => {
+              const d = dosisSuper[p.formula_id] ?? null
+              const l = sugeridoL(d, p.quantity_m3)
+              return <div className="text-amber-800">Super (en obra): {l != null ? `sugerido ${textoLitros(l)} L (${textoDosis(d as number)} L/m³)` : "la fórmula no tiene dosis sugerida"}</div>
+            })()}
             <div>Entregado {m3txt(desp)} de {m3txt(p.quantity_m3)} m³{!cerr && falta > 0 ? ` · falta ${m3txt(falta)}` : ""}</div>
             <div>{tipo ? `Remito ${tipo} · ${TIPO_TEXTO[tipo]}` : "Factura: se pregunta al despachar"} · {p.confirmado_at ? "👍 Confirmado" : "Sin confirmar"}</div>
             {pt && est !== "cancelado" && <div className={cn(pt.clase === "ok" ? "text-emerald-700" : pt.clase === "mal" ? "text-red-700" : "")}>{pt.texto}</div>}

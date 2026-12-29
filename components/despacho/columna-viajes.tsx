@@ -17,6 +17,7 @@ import { textoBomba, type EmpresaBombeo } from "@/lib/maestros"
 import { viajeMinDe } from "@/lib/viajes"
 import { cn } from "@/lib/utils"
 import { textoFibraCamion } from "@/lib/fibra"
+import { sugeridoL, textoLitros } from "@/lib/super"
 import { Buscador, coincide } from "./buscador"
 import type { PedidoT, TipoResuelto, ViajeT } from "./tipos"
 
@@ -31,7 +32,7 @@ export function MarcaTipo({ tipo, className }: { tipo: TipoRemito | null | undef
 
 export function ColumnaViajes({
   viajes, pedidos, totalPorPedido, tipos, empresas, enPausa, ahora, esHoy, puedeDespachar, elegido, patentes, numeroPedido,
-  onDespachar, onTocar, onPointerDown, recienSoltado, onSoltar, plantaNombre,
+  onDespachar, onTocar, onPointerDown, recienSoltado, onSoltar, plantaNombre, dosisSuper = {},
 }: {
   viajes: ViajeT[]
   pedidos: Record<string, PedidoT>
@@ -52,6 +53,8 @@ export function ColumnaViajes({
   recienSoltado: React.MutableRefObject<boolean>
   onSoltar: () => void
   plantaNombre: string
+  /** Dosis de super sugerida de cada fórmula (L/m³), para "Super: 6,4 L sugerido (en obra)" */
+  dosisSuper?: Record<string, number | null>
 }) {
   const [buscar, setBuscar] = useState("")
   // Detalle desplegable de cada viaje (Bautista 22/10): bomba, fibra si la lleva, tiempo hasta la obra y observaciones
@@ -100,12 +103,16 @@ export function ColumnaViajes({
           const o = p.construction_sites
           const mapa = o?.gps_lat != null && o?.gps_lng != null ? `https://www.google.com/maps?q=${o.gps_lat},${o.gps_lng}`
             : o?.address ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([o.address, o.localidad].filter(Boolean).join(", "))}` : null
+          // Super (spec 2026-12-28-super-programacion 2.3): solo informativo, se agrega en obra
+          const superL = p.con_super ? sugeridoL(dosisSuper[p.formula_id] ?? null, v.m3) : null
+          const superTxt = p.con_super ? (superL != null ? `Super: ${textoLitros(superL)} L sugerido (en obra)` : "Super: se agrega en obra (sin dosis sugerida)") : null
           // Lo que no entra en la tarjeta va en el tooltip (como Loop): dirección, finalidad, bomba, fibra, R/X, contacto
           const detalle = [
             o?.address ? [o.address, o.localidad].filter(Boolean).join(", ") : null,
             p.finalidad ? `Finalidad: ${p.finalidad}` : null,
             bomba ? textoBomba(p, empresas, "Bomba") : "Directo",
             Number(p.fiber_kg_per_m3) > 0 ? `Fibra ${m3txt(p.fiber_kg_per_m3)} kg/m³: ${textoFibraCamion(Number(p.fiber_kg_per_m3), Number(v.m3))}` : null,
+            superTxt,
             tipo ? `Remito ${tipo} (${TIPO_TEXTO[tipo].toLowerCase()})` : "R/X: se pregunta al despachar",
             [o?.site_contact, o?.site_phone].filter(Boolean).join(" · ") || null,
             sug ? `Camión sugerido: ${sug}` : null,
@@ -173,6 +180,7 @@ export function ColumnaViajes({
                 <div className="mt-0.5 space-y-0.5 border-t border-slate-200 pt-0.5 text-[11px] text-slate-600" onPointerDown={(e) => e.stopPropagation()}>
                   <div>{bomba ? textoBomba(p, empresas, "Con bomba") : "Sin bomba (descarga directa)"}</div>
                   {Number(p.fiber_kg_per_m3) > 0 && <div className="font-medium text-purple-700">Fibra: {textoFibraCamion(Number(p.fiber_kg_per_m3), Number(v.m3))} ({m3txt(p.fiber_kg_per_m3)} kg/m³)</div>}
+                  {superTxt && <div className="font-medium text-amber-800">{superTxt}</div>}
                   <div>Hasta la obra: {viajeMinDe(p as any)} min</div>
                   {p.observations && <div className="whitespace-pre-wrap text-slate-700">Obs.: {p.observations}</div>}
                 </div>

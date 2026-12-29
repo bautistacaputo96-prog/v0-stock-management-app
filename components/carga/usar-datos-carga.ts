@@ -63,6 +63,8 @@ export type CargaFila = {
   salida_gps?: string | null
   /** Lo programado elegido sin remito todavía (pedido_id sin dispatch_id): obra y número de viaje */
   programado?: { obra: string; cliente: string; viaje_n: number | null } | null
+  /** El pedido va con super (se agrega en obra; spec 2026-12-28-super-programacion). Sin la columna, no viene */
+  con_super?: boolean
 }
 
 export type AlertaFila = {
@@ -140,7 +142,7 @@ export function usarDatosCarga(plantId: string, cadaMs: number, preferido: "real
     // Si esas lecturas fallan, la pantalla sigue (solo falta el nombre de la obra)
     const sinFallar = (q: PromiseLike<{ data: unknown }>) => Promise.resolve(q).then((r: any) => ({ data: r?.data || [] }), () => ({ data: [] }))
     const [ds, gps, ex, ps, vs] = await Promise.all([
-      ids.length ? sb.from("dispatches").select("id, created_at, dispatch_date, quantity_m3, clients(name), construction_sites(name), dispatch_materials(quantity, materials(tipo))").in("id", ids) : Promise.resolve({ data: [] }),
+      ids.length ? sb.from("dispatches").select("id, created_at, dispatch_date, quantity_m3, scheduled_dispatch_id, clients(name), construction_sites(name), dispatch_materials(quantity, materials(tipo))").in("id", ids) : Promise.resolve({ data: [] }),
       ids.length ? sb.from("viajes_gps").select("dispatch_id, salida_planta").in("dispatch_id", ids) : Promise.resolve({ data: [] }),
       filas.length ? sb.from("cargas_agua_extra").select("*").in("carga_id", filas.map((x) => x.id)).order("at") : Promise.resolve({ data: [] }),
       pedIds.length ? sinFallar(sb.from("scheduled_dispatches").select("id, clients(name), construction_sites(name)").in("id", pedIds)) : Promise.resolve({ data: [] }),
@@ -160,6 +162,18 @@ export function usarDatosCarga(plantId: string, cadaMs: number, preferido: "real
       const fibraKg = kgFibraDeMateriales(d?.dispatch_materials)
       f.despacho = d ? { created_at: d.created_at, dispatch_date: d.dispatch_date, quantity_m3: Number(d.quantity_m3), cliente: d.clients?.name || "", obra: d.construction_sites?.name || "", fibra_kg: fibraKg } : null
       f.salida_gps = f.dispatch_id ? salida.get(f.dispatch_id) || null : null
+    }
+    // Super: qué pedidos van con super (del pedido de la carga o del despacho). Si la lectura falla (sin la columna
+    // con_super), no aparece la etiqueta y la pantalla sigue igual
+    const pedidoDe = (f: CargaFila) => f.pedido_id || (f.dispatch_id ? porD.get(f.dispatch_id)?.scheduled_dispatch_id : null) || null
+    const pedSuper = [...new Set(filas.map(pedidoDe).filter(Boolean) as string[])]
+    if (pedSuper.length) {
+      const { data: sps } = await sinFallar(sb.from("scheduled_dispatches").select("id, con_super").in("id", pedSuper))
+      const conSuper = new Set(((sps || []) as any[]).filter((p) => p.con_super === true).map((p) => p.id))
+      for (const f of filas) {
+        const pid = pedidoDe(f)
+        if (pid && conSuper.has(pid)) f.con_super = true
+      }
     }
     // Fuera de la cola: cargas de despachos ya borrados y órdenes de prueba de otros días
     const ok = !(ds as any).error

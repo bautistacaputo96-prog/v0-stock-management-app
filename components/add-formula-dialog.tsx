@@ -1,7 +1,7 @@
 "use client"
 
 import type React from "react"
-import { useState, useMemo } from "react"
+import { useState, useMemo, useEffect } from "react"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -21,6 +21,8 @@ import { logActivity } from "@/lib/activity-log"
 import { usePermisos } from "@/lib/current-user"
 import { CamposNombre, codigoDe, type ValorNombre } from "@/components/formulas/campos-nombre"
 import { PARTES_VACIAS } from "@/lib/formulas-nombre"
+import { MSJ_SUPER, SUPER_TOPE_L_M3, faltaColumnaSuper, sinColumnaSuper } from "@/lib/super"
+import { hayColumna } from "@/lib/super-cliente"
 
 type Material = {
   id: string
@@ -51,6 +53,19 @@ export function AddFormulaDialog({ materials, plantId, plantName = null, onSucce
   const [formData, setFormData] = useState({
     yield_m3: "1.0",
   })
+  // Super sugerido (L por m³; spec 2026-12-28-super-programacion): solo sugerencia, fuera de la composición. El campo
+  // aparece solo si la base tiene la columna (migración 202612281300)
+  const [superSug, setSuperSug] = useState("")
+  const [conSuper, setConSuper] = useState(false)
+  useEffect(() => {
+    if (!open) return
+    let vivo = true
+    hayColumna(createClient(), "formulas", "super_sugerido_m3").then((v) => { if (vivo) setConSuper(v) })
+    return () => { vivo = false }
+  }, [open])
+  const superTexto = superSug.trim().replace(",", ".")
+  const superNum = superTexto === "" ? null : Number(superTexto)
+  const errorSuper = superNum != null && (!Number.isFinite(superNum) || superNum < 0 || superNum > SUPER_TOPE_L_M3) ? MSJ_SUPER.errorDosis : null
   // Store quantities keyed by material_id
   const [materialQuantities, setMaterialQuantities] = useState<Record<string, string>>({})
   const { toast } = useToast()
@@ -68,6 +83,7 @@ export function AddFormulaDialog({ materials, plantId, plantName = null, onSucce
     setFormData({ yield_m3: "1.0" })
     setNombre(NOMBRE_VACIO)
     setMaterialQuantities({})
+    setSuperSug("")
   }
 
   // Get materials with quantities > 0
@@ -97,24 +113,30 @@ export function AddFormulaDialog({ materials, plantId, plantName = null, onSucce
       })
       return
     }
+    if (conSuper && errorSuper) {
+      toast({ variant: "destructive", title: "Revisá el super sugerido", description: errorSuper })
+      return
+    }
 
     setLoading(true)
 
     try {
       const supabase = createClient()
 
-      // Insert formula
-      const { data: formula, error: formulaError } = await supabase
-        .from("formulas")
-        .insert({
-          code: generatedCode,
-          name: generatedCode,
-          description: null,
-          yield_m3: Number.parseFloat(formData.yield_m3),
-          plant_id: plantId,
-        })
-        .select()
-        .single()
+      // Insert formula (con el super sugerido si se cargó; si la base no tiene la columna, se guarda sin él)
+      const filaFormula: Record<string, unknown> = {
+        code: generatedCode,
+        name: generatedCode,
+        description: null,
+        yield_m3: Number.parseFloat(formData.yield_m3),
+        plant_id: plantId,
+        ...(conSuper && superNum && superNum > 0 ? { super_sugerido_m3: superNum } : {}),
+      }
+      let { data: formula, error: formulaError } = await supabase.from("formulas").insert(filaFormula as any).select().single()
+      if (formulaError && faltaColumnaSuper(formulaError)) {
+        setConSuper(false)
+        ;({ data: formula, error: formulaError } = await supabase.from("formulas").insert(sinColumnaSuper(filaFormula) as any).select().single())
+      }
 
       if (formulaError) {
         if ((formulaError as { code?: string }).code === "23505") throw new Error(`Ya existe ${generatedCode} en esta planta`)
@@ -145,6 +167,7 @@ export function AddFormulaDialog({ materials, plantId, plantName = null, onSucce
         details: {
           "Código": generatedCode,
           "Rinde (m³)": Number.parseFloat(formData.yield_m3),
+          ...("super_sugerido_m3" in (formula || {}) && superNum && superNum > 0 ? { "Super sugerido (L/m³)": superNum } : {}),
           Materiales: formulaMaterials.map((m) => `${materials.find((x: any) => x.id === m.material_id)?.name || "?"} ${m.quantity}`).join(" · "),
         },
       })
@@ -194,6 +217,19 @@ export function AddFormulaDialog({ materials, plantId, plantName = null, onSucce
               required
             />
           </div>
+
+          {conSuper && (
+            <div className="space-y-1">
+              <Label htmlFor="alta-super" className="flex items-center gap-1">
+                {MSJ_SUPER.campoFormula}
+                <span className="cursor-help rounded-full border px-1.5 text-[11px] font-normal text-muted-foreground" title={MSJ_SUPER.ayudaFormula}>?</span>
+              </Label>
+              <div className="flex items-center gap-2">
+                <Input id="alta-super" type="number" step="0.05" min="0" max={SUPER_TOPE_L_M3} value={superSug} onChange={(e) => setSuperSug(e.target.value)} placeholder="Sin dosis" className="w-32" />
+                {errorSuper && <span className="text-xs font-medium text-destructive">{errorSuper}</span>}
+              </div>
+            </div>
+          )}
 
           {/* Materials Table */}
           <div className="space-y-3">

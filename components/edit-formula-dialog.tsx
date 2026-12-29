@@ -19,6 +19,7 @@ import { usePermisos, currentUserName } from "@/lib/current-user"
 import { CamposNombre, codigoDe, type ValorNombre } from "@/components/formulas/campos-nombre"
 import { PARTES_VACIAS, interpretarNombre } from "@/lib/formulas-nombre"
 import { materialRepetido } from "@/lib/pantallas"
+import { MSJ_SUPER, SUPER_TOPE_L_M3, textoLitros } from "@/lib/super"
 
 type Material = {
   id: string
@@ -44,6 +45,8 @@ type Formula = {
   name: string
   description: string | null
   yield_m3: number
+  /** Super sugerido en L/m³ (spec 2026-12-28-super-programacion). No viene sin la migración 202612281300 */
+  super_sugerido_m3?: number | null
   formula_materials: FormulaMaterial[]
 }
 
@@ -78,6 +81,12 @@ export function EditFormulaDialog({
     description: formula.description || "",
     yield_m3: formula.yield_m3.toString(),
   })
+  // Super sugerido (L por m³): solo sugerencia, no va en la composición. Sin la columna en la base, el campo no aparece
+  const conSuper = "super_sugerido_m3" in formula
+  const [superSug, setSuperSug] = useState(formula.super_sugerido_m3 != null ? String(formula.super_sugerido_m3) : "")
+  const superTexto = superSug.trim().replace(",", ".")
+  const superNum = superTexto === "" ? null : Number(superTexto)
+  const errorSuper = superNum != null && (!Number.isFinite(superNum) || superNum < 0 || superNum > SUPER_TOPE_L_M3) ? MSJ_SUPER.errorDosis : null
   const waterMaterial = formula.formula_materials.find((fm) => fm.materials.name.toLowerCase() === "agua")
   const [waterQuantity, setWaterQuantity] = useState(waterMaterial?.quantity.toString() || "0")
   const waterMaterialId = materials.find((m) => m.name.toLowerCase() === "agua")?.id || ""
@@ -122,6 +131,10 @@ export function EditFormulaDialog({
       return
     }
     const nombreNuevo = codigo === formula.code ? formula.name : codigo
+    if (conSuper && errorSuper) {
+      toast({ variant: "destructive", title: "Revisá el super sugerido", description: errorSuper })
+      return
+    }
 
     if (formulaMaterials.length === 0) {
       toast({
@@ -170,6 +183,7 @@ export function EditFormulaDialog({
           updated_at: new Date().toISOString(),
           // Antes: el mail de Supabase Auth, que nadie usa (siempre quedaba vacío). Fase 0c-2: la persona en sesión
           updated_by: currentUserName(),
+          ...(conSuper ? { super_sugerido_m3: superNum && superNum > 0 ? superNum : null } : {}),
         })
         .eq("id", formula.id)
 
@@ -228,10 +242,18 @@ export function EditFormulaDialog({
         entity: "formula",
         entityId: formula.id,
         reference: codigo,
-        antes: { code: formula.code, name: formula.name, description: formula.description || "", yield_m3: Number(formula.yield_m3), ...antesMat },
-        despues: { code: codigo, name: nombreNuevo, description: formData.description || "", yield_m3: Number.parseFloat(formData.yield_m3), ...despuesMat },
+        antes: {
+          code: formula.code, name: formula.name, description: formula.description || "", yield_m3: Number(formula.yield_m3),
+          ...(conSuper ? { super: formula.super_sugerido_m3 != null ? Number(formula.super_sugerido_m3) : "" } : {}),
+          ...antesMat,
+        },
+        despues: {
+          code: codigo, name: nombreNuevo, description: formData.description || "", yield_m3: Number.parseFloat(formData.yield_m3),
+          ...(conSuper ? { super: superNum && superNum > 0 ? superNum : "" } : {}),
+          ...despuesMat,
+        },
         etiquetas: {
-          code: "Código", name: "Nombre", description: "Descripción", yield_m3: "Rinde (m³)",
+          code: "Código", name: "Nombre", description: "Descripción", yield_m3: "Rinde (m³)", ...(conSuper ? { super: "Super sugerido (L/m³)" } : {}),
           ...Object.fromEntries(claves.map((k) => [k, k.slice(4)])),
         },
         motivo: motivo.trim(),
@@ -290,6 +312,22 @@ export function EditFormulaDialog({
               className="w-32"
             />
           </div>
+          {conSuper && (
+            <div className="space-y-1">
+              <Label htmlFor="edit-super" className="flex items-center gap-1">
+                {MSJ_SUPER.campoFormula}
+                <span className="cursor-help rounded-full border px-1.5 text-[11px] font-normal text-muted-foreground" title={MSJ_SUPER.ayudaFormula}>?</span>
+              </Label>
+              <div className="flex items-center gap-2">
+                <Input id="edit-super" type="number" step="0.05" min="0" max={SUPER_TOPE_L_M3} value={superSug} onChange={(e) => setSuperSug(e.target.value)} placeholder="Sin dosis" className="w-32" />
+                {errorSuper ? (
+                  <span className="text-xs font-medium text-destructive">{errorSuper}</span>
+                ) : superNum != null && superNum > 0 ? (
+                  <span className="text-xs text-muted-foreground">un camión de 8 m³: {textoLitros(superNum * 8)} L sugeridos</span>
+                ) : null}
+              </div>
+            </div>
+          )}
           <div className="space-y-2">
             <Label htmlFor="edit-description">Descripción</Label>
             <Textarea

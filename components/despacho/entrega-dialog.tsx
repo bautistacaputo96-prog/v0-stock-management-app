@@ -33,6 +33,7 @@ import { CampoMotivo, motivoValido } from "@/components/motivo"
 import { avisoTipoDespacho } from "@/lib/remito-aviso"
 import { VIGENTES, comprobanteDeNumero } from "@/lib/zomatik/np"
 import { errorFibraKgM3, textoBolsitas, textoFibraCamion } from "@/lib/fibra"
+import { textoSugeridoCamion } from "@/lib/super"
 import { cargarContexto, cargarFormulas, cargarPuesto, controlDeFormula, mandaOrdenes } from "@/lib/carga/datos"
 import type { ControlReceta } from "@/lib/carga/receta"
 import type { CamionT, PedidoT, Planta, TipoResuelto, ViajeT } from "./tipos"
@@ -68,7 +69,7 @@ const ORIGEN_TEXTO = (o: OrigenTipo | null, tipo: TipoRemito | null) => {
 }
 
 export function EntregaDialog({
-  abierta, onClose, planta, otraPlanta, viajes, totalViajes, camiones, choferes, empresas, puedeCambiarTipo, onDespachado, onRemitoListo, np, onNp,
+  abierta, onClose, planta, otraPlanta, viajes, totalViajes, camiones, choferes, empresas, puedeCambiarTipo, onDespachado, onRemitoListo, np, onNp, dosisSuper = null,
 }: {
   abierta: EntregaAbierta | null
   onClose: () => void
@@ -88,6 +89,8 @@ export function EntregaDialog({
   /** Zomatik Z2: NP del pedido (con la llave apagada no se muestra nada) */
   np?: EstadoPedidoNp | null
   onNp?: () => void
+  /** Dosis de super sugerida de la fórmula del pedido (L/m³). Solo informativa: el despacho se graba igual */
+  dosisSuper?: number | null
 }) {
   const { toast } = useToast()
   const p = abierta?.pedido || null
@@ -326,7 +329,9 @@ export function EntregaDialog({
           <div className="rounded-lg border bg-muted/40 px-3 py-1.5 text-[13px]">
             <div className="text-[14px] font-bold">{p.clients?.name} · {p.construction_sites?.name}</div>
             {p.construction_sites?.address && <div className="text-muted-foreground">{p.construction_sites.address}</div>}
-            <div className="mt-0.5"><b>{p.formulas?.code}</b>{p.finalidad ? ` · ${p.finalidad}` : ""} · {bomba || "Directo"}{Number(p.fiber_kg_per_m3) > 0 ? ` · Fibra ${m3txt(p.fiber_kg_per_m3)} kg/m³ (${textoBolsitas(Number(p.fiber_kg_per_m3))} por m³)` : ""}</div>
+            <div className="mt-0.5"><b>{p.formulas?.code}</b>{p.finalidad ? ` · ${p.finalidad}` : ""} · {bomba || "Directo"}{Number(p.fiber_kg_per_m3) > 0 ? ` · Fibra ${m3txt(p.fiber_kg_per_m3)} kg/m³ (${textoBolsitas(Number(p.fiber_kg_per_m3))} por m³)` : ""}
+              {/* Super (spec 2026-12-28-super-programacion 2.3): se agrega en obra; no pide nada ni cambia el despacho */}
+              {p.con_super && <> · <b className="text-amber-700">SUPER</b> en obra: {textoSugeridoCamion(dosisSuper, m3n) || "sin dosis sugerida (se carga en el historial)"}</>}</div>
             <div className="mt-0.5">Total <b>{m3txt(p.quantity_m3)} m³</b> · enviado <b>{m3txt(enviado)}</b> · falta <b className="text-amber-600">{m3txt(falta)}</b></div>
           </div>
 

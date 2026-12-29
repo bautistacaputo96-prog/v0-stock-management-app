@@ -701,11 +701,15 @@ function FilaCola({ k, sel, ch, corriendo, onClick }: { k: CargaFila; sel: boole
   )
 }
 
-/** Fibra del camión (25/11): kg y bolsitas de 800 g. La fibra no pasa por Indumix: se agrega a mano. */
+/**
+ * Fibra del camión (25/11): kg y bolsitas de 800 g. La fibra no pasa por Indumix: se agrega a mano. Al lado, la etiqueta
+ * SUPER si el pedido va con super (se agrega en obra, no en la planta; spec 2026-12-28-super-programacion 2.3).
+ */
 function FibraCarga({ k, grande }: { k: CargaFila; grande?: boolean }) {
   const kg = Number(k.despacho?.fibra_kg) || 0
-  if (!(kg > 0)) return null
-  return <div className={cn("font-medium text-purple-700", grande ? "text-xs" : "text-[11px]")}>Fibra: {textoKg(kg)} kg = {textoBolsitas(kg)}</div>
+  const sup = k.con_super ? <span className="rounded bg-amber-100 px-1 text-[10px] font-semibold leading-4 text-amber-800" title="El pedido va con super: se agrega en obra">SUPER</span> : null
+  if (!(kg > 0)) return sup ? <div>{sup}</div> : null
+  return <div className={cn("flex items-center gap-1.5 font-medium text-purple-700", grande ? "text-xs" : "text-[11px]")}>Fibra: {textoKg(kg)} kg = {textoBolsitas(kg)}{sup}</div>
 }
 
 function PanelDerecho(p: {

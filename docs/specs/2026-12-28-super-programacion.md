@@ -275,3 +275,19 @@ Además: `test:seguridad`, `test:despacho` y los de Zomatik pasan; `tsc` sin err
   lo sugerido.
 - **D6:** la dosis sugerida de cada fórmula es **la de 33S que tenía esa fórmula** (prellenado de la migración con la
   dosis histórica ÷ 1,18, redondeada a 0,05 L). Se corrige en Fórmulas.
+
+## 10. Notas de la implementación (28/12, obrero)
+
+- Se publica **junto con la fase 1** desde `feat/super-programacion`. `consumo_materiales` tiene **una sola definición**,
+  en `202612281200_consumo_materiales.sql` (con `DROP FUNCTION IF EXISTS` antes, por si cambia la salida): ya no lee
+  `dispatches.super_real/super_sugerido` (fase 2 vieja); devuelve `super_sugerido` = Σ `formulas.super_sugerido_m3` × m³,
+  `super_real` y `despachos_con_real` de los camiones con super real cargado **y** dosis sugerida (los mismos camiones),
+  más `despachos_pedido_con_super` y `despachos_super_sin_cargar`. Todo lo de la 1300 se lee con `to_jsonb`.
+  La 1300 **no** redefine la función.
+- «Superfluidificante (obra)» (lts) ya existe en Canning y en Hudson (verificado por el coordinador): la 1300 **no** crea
+  materiales; su control final lista el material por planta.
+- El prellenado se calcula primero por despacho (un despacho con dos filas de 33S no cuenta dos veces sus m³), sin
+  replanteo, pasa a litros según la unidad del 33S y **no toca** las fórmulas cuya dosis quede fuera de (0, 3] (las
+  frenaría el CHECK). El `SELECT` previo lista fórmula, planta, despachos, kg/m³ y L/m³ (promedio, mínimo y máximo).
+- El super se reconoce por nombre igual en SQL y en JS: `^\s*(sikament\s*33|superfluidificante)` y `^\s*sikament\s*33`,
+  sin importar mayúsculas.

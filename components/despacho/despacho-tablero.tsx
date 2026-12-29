@@ -28,6 +28,7 @@ import { CampoMotivo, motivoValido } from "@/components/motivo"
 import { NuevoBadge } from "@/components/nuevo-badge"
 import { currentUserName, usePermisos } from "@/lib/current-user"
 import { logActivity } from "@/lib/activity-log"
+import { cargarDosisSuper } from "@/lib/super-cliente"
 import { cargarChoferes, cargarEmpresasBombeo, type Chofer, type EmpresaBombeo } from "@/lib/maestros"
 import { parametrosDePlanta, PARAMETROS_BASE } from "@/lib/planificador"
 import { cargarTiemposGps, type TiemposGps } from "@/lib/gps-viajes"
@@ -247,6 +248,15 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
     setCargando(false)
   }, [planta, dia, esHoy])
 
+  // Dosis de super sugerida de las fórmulas de los pedidos con super (solo cuando cambian; sin la columna, {})
+  const [dosisSuper, setDosisSuper] = useState<Record<string, number | null>>({})
+  const formulasConSuper = [...new Set(pedidos.filter((p) => p.con_super).map((p) => p.formula_id))].sort().join(",")
+  useEffect(() => {
+    if (!formulasConSuper) return
+    let vivo = true
+    cargarDosisSuper(createClient(), formulasConSuper.split(",")).then((d) => { if (vivo) setDosisSuper((m) => ({ ...m, ...d })) })
+    return () => { vivo = false }
+  }, [formulasConSuper])
   useEffect(() => {
     cargar()
     const t = setInterval(() => { if (document.visibilityState === "visible") cargar() }, 30_000)
@@ -558,6 +568,16 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
   }
 
   // ── Pedido ──
+  // Super (spec 2026-12-28-super-programacion 2.2): "Marcar / Quitar: va con super", con el permiso de "Editar total"
+  async function marcarSuper(p: PedidoT) {
+    if (!ajustaPedido(p) || !("con_super" in p)) return
+    const va = !p.con_super
+    const { error } = await createClient().from("scheduled_dispatches").update({ con_super: va } as any).eq("id", p.id)
+    if (error) { toast({ title: "No se pudo cambiar", description: error.message, variant: "destructive" }); return }
+    setPedidos((ps) => ps.map((x) => (x.id === p.id ? { ...x, con_super: va } : x)))
+    logActivity({ action: "editar", entity: "pedido", entityId: p.id, reference: `${p.clients?.name || "-"} · ${p.construction_sites?.name || "-"}`, plantId: p.plant_id, details: { Super: va ? "no → sí" : "sí → no", Origen: "Despacho" } })
+    toast({ title: va ? "Pedido con super" : "Se quitó el super del pedido", description: va ? "Se agrega en obra. Lo agregado se carga en el Historial." : p.clients?.name })
+  }
   async function confirmarPedido(p: PedidoT) {
     if (!ajustaPedido(p)) return
     const conf = !p.confirmado_at
@@ -694,7 +714,7 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
         viajes={pendientes} pedidos={pedidosPorId} totalPorPedido={totalPorPedido} tipos={tipos} empresas={empresas} enPausa={enPausa}
         ahora={ahora} esHoy={esHoy} puedeDespachar={puedeDespachar} elegido={selViaje} patentes={patentes} numeroPedido={numeroPedido}
         onDespachar={despacharViaje} onTocar={tocarViaje} onPointerDown={arrastre.empezar} recienSoltado={arrastre.recienSoltado}
-        onSoltar={soltarSeleccion} plantaNombre={plantaObj.name}
+        onSoltar={soltarSeleccion} plantaNombre={plantaObj.name} dosisSuper={dosisSuper}
       />
     ),
     camiones: (
@@ -717,6 +737,8 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
         serviciosPorPedido={remitos.servicios}
         serviciosActivo={remitos.serviciosActivo}
         onRemitirBombeo={setBombeo}
+        dosisSuper={dosisSuper}
+        onSuper={marcarSuper}
         permisos={{ despachar: puedeDespachar, ajusta: (p) => ajustaPedido(p), cancelar: puedeCancelar, gerencial: esGerencial }}
         onConfirmar={confirmarPedido}
         onGerenciador={(p) => setGerenciar({ ...(p as any), plant_id: p.plant_id || planta })}
@@ -827,6 +849,7 @@ export function DespachoTablero({ plants, onPantallaVieja }: { plants: Planta[];
           camiones={camiones} choferes={choferes} empresas={empresas} puedeCambiarTipo={puedeCambiarTipo}
           onDespachado={despachado} onRemitoListo={setRemitoListo}
           np={np.porPedido[entrega.pedido.id]} onNp={np.recargar}
+          dosisSuper={dosisSuper[entrega.pedido.formula_id] ?? null}
         />
       )}
 
