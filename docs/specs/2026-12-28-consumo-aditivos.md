@@ -432,3 +432,14 @@ corregir el 33S teórico ya descontado (queda como está, marcado).
 5. `propuestaServicios` propone el super solo si el pedido es con bomba.
 6. El 33S estuvo en fórmulas hasta el 03/11 y se descontó en todos esos despachos: el stock de 33S de esos meses no
    refleja lo que se usó de verdad.
+
+## Decisiones de Bautista (28/12, tarde) — mandan sobre lo anterior
+
+- **El super es el Sikament 33S.** «Superfluidificante (obra)» es el mismo producto cargado en litros (1,18 kg/L).
+  En la fase 2 se unifica en el material «Sikament 33S» de cada planta (recuento previo); hasta entonces los
+  informes los muestran juntos como «Super (33S)».
+- Es un ítem de la fórmula que **no se usa siempre**: la mayoría de las veces no va y, cuando va, **se agrega en
+  obra**. Por eso la dosis de 33S de la fórmula es solo **sugerencia** (formulas.super_sugerido_m3), nunca se
+  descuenta sola (confirma el diseño de la fase 2).
+- **Primero se programa la fase 1 (informes).** A1 (unidad), A3–A6 de la fase 2 quedan con la recomendación y se
+  confirman con Bautista antes de programar la fase 2.
