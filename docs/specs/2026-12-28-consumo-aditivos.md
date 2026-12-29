@@ -1,6 +1,8 @@
 # Superfluidificante: sugerido al programar, total real por camión, y consumo por período, cliente y obra (28/12/2026)
 
 Estado: **especificación, sin OK del dueño.** Rama `feat/consumo-aditivos` desde `origin/main` (2473fcd).
+
+La fase 2 se reemplazó por `docs/specs/2026-12-28-super-programacion.md` (simplificada, sin tocar `registrar_despacho`).
 Dos migraciones nuevas **SIN APLICAR** (secciones 2.6 y 3.4). Repo público: en ejemplos, «Cliente A», «Obra 1».
 
 Pedidos de Bautista (28/12):
