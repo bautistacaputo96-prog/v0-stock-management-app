@@ -22,6 +22,7 @@ import {
 } from "@/lib/consumo/consumo"
 import { BarraFiltros, EstadoCarga, Pestanas, ResumenTotal, TablaConsumo, bajarExcel, useConsumo, useFiltrosConsumo, usePlantas, type Planta } from "@/components/consumo/consumo-comun"
 import { EvolucionMaterial } from "@/components/consumo/evolucion-material"
+import { usePermisos } from "@/lib/current-user"
 
 type Props =
   | { modo: "materia-prima"; plants?: Planta[] }
@@ -39,6 +40,9 @@ export function ConsumoPanel(props: Props) {
   const clienteId = esCliente ? props.cliente.id : null
   const [vista, setVista] = useState<Vista>(esCliente ? "grupos" : "tiempo")
   const [clave, setClave] = useState(CLAVE_SUPER)
+  // La flecha a /clientes solo para quien puede ver Clientes (si no, la página lo rebota)
+  const { puede } = usePermisos()
+  const puedeVerClientes = puede("clientes", "ver")
 
   const base = { desde: f.rango.desde, hasta: f.rango.hasta, plantas: f.plantas, cliente: clienteId }
   // La lista de materiales del período (y el resumen): una fila por material, liviana
@@ -76,6 +80,7 @@ export function ConsumoPanel(props: Props) {
           Consumo
         </Button>
       )
+    if (!puedeVerClientes) return null
     return (
       <Link href={`/clientes?cliente=${id}`} className="inline-flex items-center text-muted-foreground hover:text-foreground" title="Ver el cliente">
         <ChevronRight className="h-4 w-4" />
@@ -93,6 +98,7 @@ export function ConsumoPanel(props: Props) {
         material={material.clave}
         onMaterial={setClave}
         onExcel={actual.estado === "ok" && actual.filas.length > 0 ? excel : undefined}
+        cargando={lista.estado === "cargando" || actual.estado === "cargando"}
       />
       {lista.estado === "falta" ? (
         <EstadoCarga estado="falta" />

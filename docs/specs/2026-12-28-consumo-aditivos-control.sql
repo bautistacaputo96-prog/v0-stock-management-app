@@ -3,7 +3,7 @@
 -- Mismas reglas que consumo_materiales: día argentino, sin pruebas ni por árido, quantity_m3 > 0, sin filas de replanteo.
 
 -- 1. Super real y teórico, en litros (kg ÷ 1,18). Teórico = Sikament 33S de despachos anteriores al 04/11/2026.
-SELECT CASE WHEN lower(btrim(m.name)) LIKE 'sikament 33%'
+SELECT CASE WHEN m.name ~* '^\s*sikament\s*33'
              AND (d.dispatch_date AT TIME ZONE 'America/Argentina/Buenos_Aires')::date < DATE '2026-11-04'
             THEN 'super_teorico' ELSE 'super_real' END AS clase,
        round(sum(CASE WHEN m.unit ILIKE 'l%' THEN dm.quantity ELSE dm.quantity / 1.18 END), 1) AS litros,
@@ -16,7 +16,7 @@ SELECT CASE WHEN lower(btrim(m.name)) LIKE 'sikament 33%'
    AND coalesce(nullif(to_jsonb(dm)->>'es_replanteo', '')::boolean, false) = false
    AND d.dispatch_date >= ('2026-06-01'::timestamp AT TIME ZONE 'America/Argentina/Buenos_Aires')
    AND d.dispatch_date <  ('2026-12-29'::timestamp AT TIME ZONE 'America/Argentina/Buenos_Aires')
-   AND lower(btrim(m.name)) ~ '^(sikament 33|superfluidificante)'
+   AND m.name ~* '^\s*(sikament\s*33|superfluidificante)'
  GROUP BY 1;
 
 -- 2. 90E (material propio, en kg; nunca dentro del super)

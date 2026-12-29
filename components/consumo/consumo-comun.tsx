@@ -9,6 +9,7 @@ import { useEffect, useState, type ReactNode } from "react"
 import * as XLSX from "xlsx"
 import { format } from "date-fns"
 import { createClient } from "@/lib/supabase/client"
+import { useToast } from "@/hooks/use-toast"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -70,19 +71,29 @@ export function useConsumo(args: ArgsConsumo | null): { estado: EstadoConsumo; f
   return r
 }
 
-/** Las plantas (si no vienen de la página). */
+/** Las plantas (si no vienen de la página). Si no se pueden leer, avisa (el filtro queda en "Todas las plantas"). */
 export function usePlantas(dadas?: Planta[]): Planta[] {
   const [plantas, setPlantas] = useState<Planta[]>(dadas || [])
+  const { toast } = useToast()
   useEffect(() => {
     if (dadas && dadas.length > 0) {
       setPlantas(dadas)
       return
     }
-    createClient()
-      .from("plants")
-      .select("id, name")
-      .order("name")
-      .then(({ data }: { data: Planta[] | null }) => setPlantas(data || []))
+    let vivo = true
+    const avisar = () => {
+      if (vivo) toast({ variant: "destructive", title: "No se pudieron leer las plantas", description: "El informe muestra todas las plantas juntas. Probá de nuevo en un rato." })
+    }
+    Promise.resolve(createClient().from("plants").select("id, name").order("name"))
+      .then(({ data, error }: { data: Planta[] | null; error: unknown }) => {
+        if (error) avisar()
+        else if (vivo) setPlantas(data || [])
+      })
+      .catch(avisar)
+    return () => {
+      vivo = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dadas])
   return plantas
 }
@@ -117,6 +128,7 @@ export function BarraFiltros({
   onMaterial,
   onExcel,
   extra,
+  cargando,
 }: {
   f: FiltrosConsumo
   plantas: Planta[]
@@ -128,6 +140,8 @@ export function BarraFiltros({
   onMaterial?: (clave: string) => void
   onExcel?: () => void
   extra?: ReactNode
+  /** Recargando (spinner chico al lado de los filtros) */
+  cargando?: boolean
 }) {
   const grupos = new Map<TipoMaterial, MaterialDisponible[]>()
   for (const m of materiales || []) grupos.set(m.tipo, [...(grupos.get(m.tipo) || []), m])
@@ -205,6 +219,7 @@ export function BarraFiltros({
         </Button>
       )}
       <Ayuda texto={`${MSJ_CONSUMO.ayuda} ${MSJ_CONSUMO.porM3} ${MSJ_CONSUMO.teorico}`} />
+      {cargando && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" aria-label="Cargando" />}
     </div>
   )
 }
@@ -241,15 +256,20 @@ function columnas(m: MaterialDisponible): Columna[] {
       { id: "m3Con", titulo: "m³ c/ super", celda: (f) => (f.m3Con ? nf(f.m3Con, 1) : "—") },
       { id: "cantidad", titulo: `Real ${u}`, celda: (f) => (f.cantidad ? fmtCantidad(f.cantidad) : "—") },
       { id: "porM3", titulo: `${u}/m³`, ayuda: "Sobre los m³ de los camiones con super", celda: (f) => nf(f.porM3, 2) },
-      { id: "sugerido", titulo: `Sugerido ${u}`, ayuda: "Lo que sugería la fórmula en los camiones con super cargado (cuando se cargue por camión)", celda: (f) => fmtCantidad(f.sugerido) },
-      { id: "realVsSugerido", titulo: "Real vs sug.", celda: (f) => textoPorcentaje(f.realVsSugerido) },
+      { id: "sugerido", titulo: `Sugerido ${u}`, ayuda: MSJ_CONSUMO.sugerido, celda: (f) => fmtCantidad(f.sugerido) },
+      { id: "realVsSugerido", titulo: "Real vs sug.", ayuda: MSJ_CONSUMO.sugerido, celda: (f) => textoPorcentaje(f.realVsSugerido) },
+      { id: "sinCargar", titulo: "Sin cargar", ayuda: MSJ_CONSUMO.sinCargar, celda: (f) => (f.pedidoConSuper ? `${f.sinCargar} de ${f.pedidoConSuper}` : "—") },
       { id: "teorico", titulo: `Teórico ${u}`, ayuda: MSJ_CONSUMO.teorico, gris: true, celda: (f) => (f.teorico ? fmtCantidad(f.teorico) : "—") },
     ]
   const cols: Columna[] = [
     { id: "m3", titulo: "m³", celda: (f) => nf(f.m3, 1) },
     { id: "despachos", titulo: "Camiones", celda: (f) => f.despachos },
-    { id: "cantidad", titulo: `Total ${u}`, ayuda: "Lo que descontó el sistema", celda: (f) => fmtCantidad(f.cantidad) },
-    { id: "porM3", titulo: `${u}/m³`, ayuda: "Sobre todos los m³, en seco (como la fórmula)", celda: (f) => nf(f.porM3, dec(f.porM3)) },
+    m.tipo === "arido"
+      ? { id: "cantidad", titulo: `Total ${u} (húmedo, lo descontado)`, ayuda: "Lo que descontó el sistema del stock: en la arena fina, con la humedad del día", celda: (f) => fmtCantidad(f.cantidad) }
+      : m.tipo === "agua"
+      ? { id: "cantidad", titulo: `Total ${u}`, ayuda: MSJ_CONSUMO.agua, celda: (f) => fmtCantidad(f.cantidad) }
+      : { id: "cantidad", titulo: `Total ${u}`, ayuda: "Lo que descontó el sistema", celda: (f) => fmtCantidad(f.cantidad) },
+    { id: "porM3", titulo: m.tipo === "arido" ? `${u}/m³ (seco)` : `${u}/m³`, ayuda: "Sobre todos los m³, en seco (como la fórmula)", celda: (f) => nf(f.porM3, dec(f.porM3)) },
     { id: "referencia", titulo: `Fórmula hoy ${u}/m³`, ayuda: MSJ_CONSUMO.referencia, gris: true, celda: (f) => nf(f.referencia, dec(f.referencia)) },
   ]
   if (m.tipo === "agua") cols.push({ id: "aguaExtraL", titulo: "Agua extra L/m³", ayuda: "Agua extra en planta, por m³", celda: (f) => nf(f.m3 > 0 ? f.aguaExtraL / f.m3 : null, 1) })
@@ -337,6 +357,12 @@ export function ResumenTotal({ total, material }: { total: FilaTabla; material: 
       <p className="text-xs">
         <span className="font-semibold">Real: {fmtCantidad(total.cantidad)} {u}</span> en {total.despachosCon} {total.despachosCon === 1 ? "camión" : "camiones"}
         {total.porM3 != null && ` · ${nf(total.porM3, 2)} ${u}/m³ en esos camiones`}
+        {total.pedidoConSuper > 0 && (
+          <span className={cn(total.sinCargar > 0 && "text-amber-700")}>
+            {" "}
+            · Camiones con super: {total.pedidoConSuper} · sin cargar: {total.sinCargar} <Ayuda texto={MSJ_CONSUMO.sinCargar} />
+          </span>
+        )}
         {total.teorico > 0 && (
           <span className="text-muted-foreground">
             {" "}

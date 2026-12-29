@@ -9,6 +9,7 @@ import { useMemo, useState } from "react"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { cn } from "@/lib/utils"
 import {
+  CLAVE_SUPER,
   MSJ_CONSUMO,
   decimalesPorM3,
   materialesDisponibles,
@@ -67,13 +68,15 @@ function Contenido({ cliente, obra }: { cliente: { id: string; name: string }; o
   const serie = useMemo(() => (material ? seriesEnElTiempo(datos.filas, material.clave, agrupar, material.unidad) : null), [datos.filas, material, agrupar])
   const tabla = useMemo(() => (material ? tablaPorGrupo(datos.filas, material.clave) : null), [datos.filas, material])
   const resumen = useMemo(() => (vista === "tiempo" ? resumenMateriales(datos.filas, agrupar) : []), [datos.filas, agrupar, vista])
+  // Camiones de la obra cuyo pedido va con super y cuántos no tienen cargado lo agregado (spec super-programacion 2.6)
+  const superTotal = useMemo(() => tablaPorGrupo(datos.filas, CLAVE_SUPER).total, [datos.filas])
 
   const titulo = vista === "formula" ? "Fórmula" : vista === "mes" ? "Mes" : ({ dia: "Día", semana: "Semana", mes: "Mes", despacho: "Despacho" } as Record<string, string>)[f.verPor] || "Período"
   const excel = () => bajarExcel(datos.filas, titulo, agrupar, `consumo_obra_${obra.name.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}_${f.rango.desde}_${f.rango.hasta}`)
 
   return (
     <div className="space-y-3">
-      <BarraFiltros f={f} plantas={plantas} verPor={vista === "tiempo"} conDespacho onExcel={datos.estado === "ok" && datos.filas.length > 0 ? excel : undefined} />
+      <BarraFiltros f={f} plantas={plantas} verPor={vista === "tiempo"} conDespacho onExcel={datos.estado === "ok" && datos.filas.length > 0 ? excel : undefined} cargando={datos.estado === "cargando"} />
       <Pestanas opciones={VISTAS} valor={vista} onCambio={setVista} />
       <EstadoCarga estado={datos.estado} vacio={datos.filas.length === 0} />
       {datos.filas.length > 0 && materiales.length === 0 && <p className="text-sm text-muted-foreground">Los despachos del período no tienen materiales cargados.</p>}
@@ -95,6 +98,11 @@ function Contenido({ cliente, obra }: { cliente: { id: string; name: string }; o
             ))}
           </div>
 
+          {superTotal.pedidoConSuper > 0 && (
+            <p className={cn("text-xs", superTotal.sinCargar > 0 && "text-amber-700")}>
+              Camiones con super: {superTotal.pedidoConSuper} · sin cargar: {superTotal.sinCargar} <Ayuda texto={MSJ_CONSUMO.sinCargar} />
+            </p>
+          )}
           {vista === "tiempo" && serie && (
             <>
               <div className="rounded-md border p-2">

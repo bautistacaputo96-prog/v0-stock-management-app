@@ -11,7 +11,7 @@
  *   - Por m³ del super: sobre los m³ de los camiones con super. Por m³ del resto: sobre todos los m³ del grupo, en seco
  *     (como la fórmula: en la arena fina el total descontado es húmedo).
  */
-import { NOMBRE_SUPER, UNIDAD_SUPER, DENSIDAD_SUPER_KG_L, superDeMateriales, diaAR } from "@/lib/super"
+import { NOMBRE_SUPER, UNIDAD_SUPER, DENSIDAD_SUPER_KG_L, esSuper, superDeMateriales, diaAR } from "@/lib/super"
 
 export type Agrupar = "dia" | "semana" | "mes" | "despacho" | "cliente" | "obra" | "formula" | "total"
 export type Clase = "material" | "super_real" | "super_teorico"
@@ -32,9 +32,16 @@ export type FilaConsumo = {
   m3_con: number
   despachos_con: number
   referencia: number | null
+  /**
+   * Sugerido contra real (spec 2026-12-28-super-programacion 2.6), de los camiones del grupo con super real cargado y
+   * fórmula con dosis sugerida: Σ dosis × m³, Σ litros reales y cuántos camiones son. Sin dosis cargadas: null / 0.
+   */
   super_sugerido: number | null
   super_real: number | null
   despachos_con_real: number
+  /** Camiones del grupo cuyo pedido va con super, y de esos los que todavía no tienen el super cargado */
+  despachos_pedido_con_super: number
+  despachos_super_sin_cargar: number
 }
 
 /** Textos de las pantallas de consumo. */
@@ -42,10 +49,13 @@ export const MSJ_CONSUMO = {
   falta: "Falta activar el informe en la base. Avisale a Bautista.",
   error: "No se pudo cargar el consumo. Probá de nuevo en un rato.",
   vacio: "No hay despachos en ese período.",
-  ayuda: `Lo que descontó el sistema (fórmula × m³ y lo cargado a mano), no la balanza. Super = 33S + de obra, en litros (kg ÷ ${String(DENSIDAD_SUPER_KG_L).replace(".", ",")}). Sin pruebas ni por árido.`,
+  ayuda: `Lo que descontó el sistema (fórmula × m³ y lo cargado a mano), no la balanza. El agua es la de la fórmula (no descuenta stock). Super = 33S + de obra, en litros (kg ÷ ${String(DENSIDAD_SUPER_KG_L).replace(".", ",")}). Sin pruebas ni por árido.`,
   teorico: "El 33S estaba en la fórmula hasta el 03/11/2026 y se descontaba en todos los despachos, se pidiera o no. Es teórico: no es lo que se usó.",
   porM3: "Super: sobre los m³ de los camiones con super. Resto: sobre todos los m³, en seco (como la fórmula).",
   referencia: "Dosis de hoy de la fórmula de cada despacho, por los m³ de cada uno.",
+  sugerido: "Super sugerido de la fórmula × m³, en los camiones con super cargado cuya fórmula tiene dosis sugerida (se compara con lo cargado en esos mismos camiones).",
+  sinCargar: "Camiones cuyo pedido va con super y todavía no tienen cargado en el Historial cuánto se agregó en obra (ni «No se le agregó»).",
+  agua: "Agua de la fórmula × m³ (el agua no descuenta stock). El agua extra en planta va aparte.",
 } as const
 
 export const CLAVE_SUPER = "super"
@@ -77,6 +87,8 @@ export function normalizarFilas(raw: any[] | null | undefined): FilaConsumo[] {
     super_sugerido: numONull(r.super_sugerido),
     super_real: numONull(r.super_real),
     despachos_con_real: num(r.despachos_con_real),
+    despachos_pedido_con_super: num(r.despachos_pedido_con_super),
+    despachos_super_sin_cargar: num(r.despachos_super_sin_cargar),
   }))
 }
 
@@ -105,7 +117,7 @@ export const NOMBRE_TIPO: Record<TipoMaterial, string> = {
 /** Tipo por el nombre, con las mismas reglas que clasificar_material de la base (el informe no trae el tipo). */
 export function tipoPorNombre(nombre: string | null | undefined): TipoMaterial {
   const n = (nombre || "").trim().toLowerCase()
-  if (n === NOMBRE_SUPER.toLowerCase() || /^(sikament\s*33|superfluidificante)/.test(n)) return "super"
+  if (n === NOMBRE_SUPER.toLowerCase() || esSuper(n)) return "super"
   if (n.startsWith("arena") || n.startsWith("piedra")) return "arido"
   if (n.startsWith("cpc") || n.startsWith("cemento")) return "cemento"
   if (n === "agua" || n.startsWith("agua ")) return "agua"
@@ -223,14 +235,20 @@ export type FilaTabla = {
   /** Super: lo teórico (33S en la fórmula hasta el 03/11), en litros. Aparte, nunca sumado. */
   teorico: number
   despachosConTeorico: number
-  /** Super, fase 2: Σ sugerido y Σ real de los camiones con super cargado; diferencia real/sugerido − 1 */
+  /** Super: Σ sugerido y Σ real de los camiones con super cargado y dosis sugerida; diferencia real/sugerido − 1 */
   sugerido: number | null
   realCargado: number | null
   despachosConReal: number
   realVsSugerido: number | null
+  /** Super: camiones cuyo pedido va con super y, de esos, los que no tienen el super cargado */
+  pedidoConSuper: number
+  sinCargar: number
 }
 
-type Grupo = { grupo: string; etiqueta: string; periodo: string | null; m3: number; despachos: number; aguaExtraL: number; sugerido: number | null; realCargado: number | null; despachosConReal: number }
+type Grupo = {
+  grupo: string; etiqueta: string; periodo: string | null; m3: number; despachos: number; aguaExtraL: number
+  sugerido: number | null; realCargado: number | null; despachosConReal: number; pedidoConSuper: number; sinCargar: number
+}
 
 /** Los totales de cada grupo (vienen repetidos en cada fila del grupo: se toman una vez). */
 export function gruposDe(filas: FilaConsumo[]): Grupo[] {
@@ -247,6 +265,8 @@ export function gruposDe(filas: FilaConsumo[]): Grupo[] {
       sugerido: f.super_sugerido,
       realCargado: f.super_real,
       despachosConReal: f.despachos_con_real,
+      pedidoConSuper: f.despachos_pedido_con_super,
+      sinCargar: f.despachos_super_sin_cargar,
     })
   }
   return [...out.values()]
@@ -281,6 +301,8 @@ function armarFila(g: Grupo, filasMat: FilaConsumo[], esSup: boolean): FilaTabla
     realCargado: esSup ? g.realCargado : null,
     despachosConReal: esSup ? g.despachosConReal : 0,
     realVsSugerido,
+    pedidoConSuper: esSup ? g.pedidoConSuper : 0,
+    sinCargar: esSup ? g.sinCargar : 0,
   }
 }
 
@@ -326,6 +348,8 @@ export function tablaPorGrupo(filas: FilaConsumo[], clave: string): { filas: Fil
     realCargado: esSup ? realCargado : null,
     despachosConReal: esSup ? out.reduce((s, f) => s + f.despachosConReal, 0) : 0,
     realVsSugerido: esSup && sugerido != null && sugerido > 0 && realCargado != null ? realCargado / sugerido - 1 : null,
+    pedidoConSuper: esSup ? out.reduce((s, f) => s + f.pedidoConSuper, 0) : 0,
+    sinCargar: esSup ? out.reduce((s, f) => s + f.sinCargar, 0) : 0,
   }
   return { filas: out, total }
 }
@@ -525,6 +549,9 @@ export function filasExcel(filas: FilaConsumo[], titulo: string, agrupar: Agrupa
       "Fórmula hoy por m³": f.referencia ?? "",
       [`Super sugerido (${UNIDAD_SUPER})`]: f.super_sugerido ?? "",
       [`Super real cargado (${UNIDAD_SUPER})`]: f.super_real ?? "",
+      "Camiones con sugerido": f.despachos_con_real || "",
+      "Camiones con pedido con super": f.despachos_pedido_con_super,
+      "Camiones con super sin cargar": f.despachos_super_sin_cargar,
     }
   })
 }
@@ -539,18 +566,21 @@ export type DespachoFiltrado = {
   /** Fecha del despacho (ISO) */
   fecha: string
   fiber_kg?: number | null
-  /** dispatches.super_real (fase 2; sin ella, undefined) */
-  super_real?: number | null
-  materiales?: { quantity?: number | string | null; materials?: { name?: string | null; unit?: string | null; es_super?: boolean | null } | null }[] | null
+  materiales?: { quantity?: number | string | null; es_replanteo?: boolean | null; materials?: { name?: string | null; unit?: string | null; es_super?: boolean | null } | null }[] | null
 }
 
-export type SumaFiltrado = { camiones: number; m3: number; pruebas: number; superL: number; camionesSuper: number; superTeoricoL: number; fibraKg: number }
+export type SumaFiltrado = { camiones: number; m3: number; pruebas: number; sinM3: number; superL: number; camionesSuper: number; superTeoricoL: number; fibraKg: number }
 
-/** Totales de lo filtrado en el Historial, sin pruebas ni por árido. El super teórico va aparte. */
+/**
+ * Totales de lo filtrado en el Historial, con las mismas reglas que el informe (consumo_materiales): sin pruebas ni
+ * por árido, sin camiones de 0 m³ y sin filas de replanteo. El super teórico va aparte. `fiber_kg` tiene que venir ya
+ * sin replanteo.
+ */
 export function sumarFiltrado(despachos: DespachoFiltrado[]): SumaFiltrado {
   let camiones = 0
   let m3 = 0
   let pruebas = 0
+  let sinM3 = 0
   let superL = 0
   let camionesSuper = 0
   let superTeoricoL = 0
@@ -560,15 +590,19 @@ export function sumarFiltrado(despachos: DespachoFiltrado[]): SumaFiltrado {
       pruebas++
       continue
     }
+    if (!(num(d.quantity_m3) > 0)) {
+      sinM3++
+      continue
+    }
     camiones++
     m3 += num(d.quantity_m3)
     fibraKg += num(d.fiber_kg)
-    const s = superDeMateriales(d.materiales, diaAR(d.fecha), d.super_real ?? null)
+    const s = superDeMateriales(d.materiales, diaAR(d.fecha))
     superL += s.real
     superTeoricoL += s.teorico
     if (s.real > 0) camionesSuper++
   }
-  return { camiones, m3: r3(m3), pruebas, superL: r3(superL), camionesSuper, superTeoricoL: r3(superTeoricoL), fibraKg: r3(fibraKg) }
+  return { camiones, m3: r3(m3), pruebas, sinM3, superL: r3(superL), camionesSuper, superTeoricoL: r3(superTeoricoL), fibraKg: r3(fibraKg) }
 }
 
 /** "Lo filtrado: 40 camiones · 320 m³ · Super 12 L en 3 camiones · Fibra 96 kg" */
